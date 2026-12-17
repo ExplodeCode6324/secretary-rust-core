@@ -1,0 +1,43 @@
+# 工作记录索引 / Work records
+
+## 中文
+
+每轮工作在 `docs/fix/YYYY-MM-DD-issueN-topic/` 或 `docs/fix/YYYY-MM-DD-prN-topic/` 中保存记录；日期采用 Master 所在时区。专题工作可以使用 `YYYY-MM-DD-topic/`。目录中的中英文记录应对应同一范围、状态和结论。
+
+小型任务可使用 `record.zh-CN.md` 与 `record.en.md` 两份文档，合并记录计划、实施、验证和复核。复杂任务按实际需要拆分文件。记录至少包含：
+
+- Issue/PR、仓库、工作分支、目标分支、来源版本及 Master 已确认的范围。
+- 计划、关键取舍、实际修改、验证入口与结果、证据和覆盖范围。
+- 独立复核结论、尚未完成的复核或验证、最终提交或可定位提交的 PR 链接。
+
+审计、设计和计划类任务记录来源、版本、覆盖、证据关联、链接和双语核对结果；程序测试与真实模型测量按当前 Issue 的实际范围执行。原始日志、原始成绩和证据保留其原文，不为双语展示改写事实。
+
+本索引只汇总状态和入口，详细需求以对应 Issue 或正式设计文档为准。每轮交付同步更新状态，明确文档完成、待复核、待合并等不同进度。
+
+### 归档
+
+成组工作结束且引用可以安全更新时，将原目录移入 `docs/fix/archive/`，保留目录、文件名、原语言和证据正文；同步索引和所有受影响链接。外部引用暂时无法安全迁移时保留原路径，待具备条件再归档。私有原始材料保存在经确认的私有归档位置，公共记录只保留可公开的身份和证据说明。
+
+## English
+
+Store each round under `docs/fix/YYYY-MM-DD-issueN-topic/` or `docs/fix/YYYY-MM-DD-prN-topic/`, using Master's timezone for the date. Topic-based work may use `YYYY-MM-DD-topic/`. Chinese and English records must describe the same scope, status, and conclusions.
+
+Small tasks may use `record.zh-CN.md` and `record.en.md` to combine the plan, implementation, validation, and review. Split files only when useful. Each record includes:
+
+- Issue/PR, repository, working and target branches, source versions, and the scope already confirmed by Master.
+- Plan, key decisions, actual changes, validation entry points and results, evidence, and coverage.
+- Independent review conclusions, pending review or validation, and the final commit or a PR link identifying it.
+
+Audit, design, and planning tasks record checks of sources, versions, coverage, evidence links, document links, and bilingual consistency. Run program tests and live model measurements according to the current issue's actual scope. Preserve raw logs, scores, and evidence in their original language without rewriting facts for bilingual presentation.
+
+This index summarizes status and entry points. Detailed requirements remain in the relevant issue or formal design document. Update the status at each delivery, distinguishing completed documentation, pending review, and pending merge.
+
+### Archiving
+
+Once a group of work is complete and references can be updated safely, move its original directory into `docs/fix/archive/`. Preserve directory and file names, original languages, and evidence contents, and update the index and all affected links. Keep the original path while external references cannot be migrated safely. Store private source material in the verified private archive; public records retain only publishable identities and evidence descriptions.
+
+## 当前记录 / Current records
+
+| 日期 / Date | 工作 / Work | 中文 / Chinese | English | 状态 / Status |
+| --- | --- | --- | --- | --- |
+| 2026-12-18 | [PR #6：目标与工作流修订 / Goals and workflow corrections](https://github.com/ExplodeCode6324/secretary-rust-core/pull/6) | [记录](2026-12-18-pr6-goals-workflows/record.zh-CN.md) | [Record](2026-12-18-pr6-goals-workflows/record.en.md) | 文档完成，草稿待正式独立复核 / Documentation complete; draft awaiting formal independent review |
