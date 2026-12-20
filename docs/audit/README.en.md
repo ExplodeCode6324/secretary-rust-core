@@ -29,6 +29,27 @@ Round 0 regraded 49 observations across both systems (24 pass, 15 fail, 10 still
 
 Except for the historical portion of B05 and the separate material in B11, findings here concern the S₁ batch. Each distinguishes sealed observations, mechanisms established by source and remaining evidence gaps. Paths are relative to [Core source][src] or the [measurement directory][measure]. The recovery recommendations apply to future isolated candidates. Never resend historical requests with unknown outcomes.
 
+### Status and responsibility index
+
+M denotes legacy main, F the frozen Core and R the S₁ runner. Section 1 identifies S₀ and S₁. Present means the named source retains the path. Historical denotes a batch-specific observation or statistic without implying a fix elsewhere. Unverified means the cause or recurrence on another version needs evidence.
+
+| ID | Version and responsibility | Status |
+|---|---|---|
+| B01 | M, F product budget | Present, observed on F |
+| B02a / B02b | F + R product recovery, measurement host, external transport | Protective paths present, service internals unverified |
+| B03 | M, F product usage merge and R evidence checks | Present, reproduced frame by frame on F + R |
+| B04 | F capacity policy, R scenario coverage | Mechanism present, long-load concentration and missing C16 coverage historical to S₁ |
+| B05 / B05a | S₀, F product maintenance, model and budget | Historical S₀ cycle definition, observed F validation failures, semantic responsibility unverified |
+| B05b | F diagnostics and R observation | Present, truncation alone can block verification |
+| B06 | F operations and R effect verification | R rejection conditions present, orphan origin unverified |
+| B07 / B08 | S₁ ProkBot and R adaptation and observation | Interface mismatch and in-flight drift observed, external root cause unverified |
+| B09 | R host guards and external transport | Guards present, individual false positives and upstream causes unverified |
+| B10 | R scoring and external judge | Rules present, service failure distribution historical to S₁ |
+| B11 | f5d83459 measurement and external service | Separate historical batch, debit unverified |
+| X01 / X02 | S₀, S₁ measurement and resource adaptation | Historical intersection, first-call gap verified, reason for change unverified |
+| X03 / X04 / X05 | S₀, S₁ model evidence gathering and judgment, plus R scoring for X04 | Individual cases verified, recurrence across versions unverified |
+| A06 and A02–04 patches | M → F product and observation | P13 fixed extra trim eligibility and orphan replies. P14 wrapper diagnostics and P16 layout feedback improved. See A for residual risks. |
+
 ### B01–02 · Three paths to a recovery block
 
 The [arm ledger](recovery.csv) classifies final Session snapshots. All 36 arms retained 1 claimed input each. It links the first error event to the last transaction by arm and derives recovery_mode from session-recovery.ts 9–32. No recovery was attempted in a running domain.
@@ -73,6 +94,8 @@ The [job ledger](exits.csv) links the native commit, subsequent request tx, seq,
 | Inclusion in later Main requests | Of 3850 uniquely linked successful Main requests, 2347 contained items and commitments matching an earlier revision in the same session, covering 158/167 commits. | Later inclusion was observed for 30/31 commits. In arm 107, later inclusion of 1 commit remains unconfirmed. Of 216 verified observations, 57 showed inclusion by cutoff (30 pass, 13 fail, 14 undecided). |
 | At answer time | Of 399 observations, 268 had a unique exact match between the answer and nonempty message text with a link to the actual request via the call ID following `message:`. Of these, 242 carried committed working memory from 102 distinct commits. This rule cannot establish inclusion for the rest. | Of 216 observations, 53 had exact snapshots and 1 linked by unique revision. Among the 42 with rolling unknown, the respective counts were 38 and 1. In another 2 the commit came after the answer and 1 lacked a corresponding answer event. The 40 showing inclusion by cutoff cannot all be counted at answer time. |
 
+**Answer-time linkage.** The 57 S₁ observations with inclusion at cutoff split into before 13, once 4 and unknown 40. Rows 164, 166 (before) and 279 (unknown) have no corresponding answer event. This leaves 11 + 4 + 39 = 54 answer links, with 28 passes, 13 failures and 13 undecided. Of the 42 unknowns, the other 2 committed after answering and had no subsequent use by cutoff. S₀’s 242 linked observations had 156 passes, 81 failures and 5 infrastructure failures after integration. These are selected subsets with different binding and scoring rules.
+
 The S₀ replay matched the [legacy Context][oldctx] header format. It checked journal payloads, Context session and revision, commit before request, a unique digest match between model.payload and the transmitted request, and a complete HTTP 200 receipt. The batches differ in linkage rules and observation scope. Delivering working memory does not establish that it influenced the answer. X05 directly illustrates that it cannot guarantee correctness.
 
 **B05a Model and validation boundary.** S₁ terminal records retained 138 validation errors, including 38 unauthorized new constraints, 27 placement errors, 21 invalid item IDs, 3 duplicate IDs, 1 invalid constraint source and 48 others. Of the committed jobs, 3 had failed previously. Retain candidates, feedback and terminal states by job. Have software supply IDs and source mappings. Apportioning responsibility among prompts, budgets and models requires checking the allowed inputs, returned data and validator version segment by segment. Error counts alone cannot measure capability.
@@ -114,10 +137,10 @@ These are recommendations and acceptance questions. WP02 will determine the form
 [src]: https://github.com/ExplodeCode6324/Secretary/tree/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src
 [runner]: https://github.com/ExplodeCode6324/secretary-benchmark/tree/cb4e21586cd97893950680e9f1779d3cc55f9c46
 [measure]: https://github.com/ExplodeCode6324/secretary-benchmark/tree/cb4e21586cd97893950680e9f1779d3cc55f9c46/test_case/online/benchmark/measurement
-[report]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/921fc2d89b3a31fe6afeb8d2c3ca1064a072caa5/docs/fix/evidence/issue8-first-baseline/report.md
-[classification]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/921fc2d89b3a31fe6afeb8d2c3ca1064a072caa5/docs/fix/evidence/issue8-first-baseline/classification.zh-CN.md
+[report]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/921fc2d89b3a31fe6afeb8d2c3ca1064a072caa5/docs/fix/evidence/issue8-first-baseline/report.en.md
+[classification]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/921fc2d89b3a31fe6afeb8d2c3ca1064a072caa5/docs/fix/evidence/issue8-first-baseline/classification.en.md
 [rows]: https://github.com/ExplodeCode6324/secretary-benchmark/tree/921fc2d89b3a31fe6afeb8d2c3ca1064a072caa5/evidence/issue8-first-baseline
 [zero]: https://github.com/ExplodeCode6324/Secretary/tree/873b66f4b906ff53a62476ff5dd1466649c427f7
 [oldctx]: https://github.com/ExplodeCode6324/Secretary/blob/873b66f4b906ff53a62476ff5dd1466649c427f7/src/pi_secretary/src/context.ts#L55-L107
 [history]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/921fc2d89b3a31fe6afeb8d2c3ca1064a072caa5/docs/fix/evidence/issue7-measurement/H.md
-[lm]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/ce0e47c176afb69f078fc5ae4d15d201abccc2c5/docs/fix/fix_20261217_longmem.md
+[lm]: https://github.com/ExplodeCode6324/secretary-benchmark/blob/ce0e47c176afb69f078fc5ae4d15d201abccc2c5/docs/fix/fix_20261217_longmem.en.md

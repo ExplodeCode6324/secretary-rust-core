@@ -41,4 +41,4 @@ Once a group of work is complete and references can be updated safely, move its 
 | 日期 / Date | 工作 / Work | 中文 / Chinese | English | 状态 / Status |
 | --- | --- | --- | --- | --- |
 | 2026-12-18 | [PR #6：目标与工作流修订 / Goals and workflow corrections](https://github.com/ExplodeCode6324/secretary-rust-core/pull/6) | [记录](2026-12-18-pr6-goals-workflows/record.zh-CN.md) | [Record](2026-12-18-pr6-goals-workflows/record.en.md) | 文档完成，草稿待正式独立复核 / Documentation complete; draft awaiting formal independent review |
-| 2026-12-20 | [#3 WP01](https://github.com/ExplodeCode6324/secretary-rust-core/issues/3) · [审计](../audit/README.md) / [Audit](../audit/README.en.md) | [记录](2026-12-20-issue3-wp01/record.zh-CN.md) | [Record](2026-12-20-issue3-wp01/record.en.md) | 审计候选，待复核与 Master 裁决 / Audit candidate awaiting review and Master's decision |
+| 2026-12-20 | [#3 WP01](https://github.com/ExplodeCode6324/secretary-rust-core/issues/3) · [审计](../audit/README.md) / [Audit](../audit/README.en.md) | [记录](2026-12-20-issue3-wp01/record.zh-CN.md) | [Record](2026-12-20-issue3-wp01/record.en.md) | 审计候选，待 Master 裁决 / Audit candidate awaiting Master’s decision |
