@@ -19,6 +19,9 @@ Supervisor consumes time-bounded probes, progress and real failures on a separat
 | turn_id, step, wait, dependency, next_action | Explain user, authorization, capability, quota, capacity and reconciliation waits with available direct controls |
 | request_id, attempt_id, checkpoint, context_status, manifest, budget | Distinguish simulation, committed eviction, sent request and reads. Expand authorized gaps and pages |
 | task_id, execution_id, action_id, effect, process, holds, proofs | Separate outcome, holds, effect and process. Show verification routes or explicit unknowns |
+| input_seq, potential_scope, pending_ranges, verified_through | Show blocking basis and input.review to authorized readers only. Separate pending assessment, missing evidence and authorization waits |
+| free_bytes, low, high, batch_bytes, observation_gap | Distinguish [low-space](../system/persistence.en.md) observation stops, recovery probes and authoritative write loss. Keep failed sampling or gap recording unknown |
+| reader_age, wal_pages, checkpointed_pages, busy | Measure progress within one WAL generation. Rebaseline on rollover or truncation. Limit reads and investigate sustained stalls. Verify continuing writes separately |
 
 Hang Working view and index while Main reaches capacity. Diagnostics must show three separate issues, preserving input, original reads and remediation controls. Eligible history with working readback can still leave safely. Verify health epoch change, resumed request and grouped errors after repair. Then lose writes and confirm independent diagnostics report nonacceptance with no new dispatch.
 

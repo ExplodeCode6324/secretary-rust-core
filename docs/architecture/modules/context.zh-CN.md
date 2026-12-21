@@ -8,6 +8,14 @@
 
 Context 按 Main 会话或原生 Execution 持有驻留修订、退出映射、来源区间与请求检查点。[运行时](agent-runtime.zh-CN.md) 传入角色、轮次、步骤、受保护组、工具集和配置版本。停放轮次保有自己的检查点，续办按最新修订重算尚未发送的内容，不能用一个轮次的窗口覆盖另一个。外部 Agent 的内部历史由其自身管理。[维护](maintenance.zh-CN.md) 独立固定来源，不得靠删除待处理内容缩短工作量。
 
+### 一个窗口如何接回停放的轮次
+
+同一 Main 会话只有一个当前 Residency。原生 Execution 各有自己的窗口。未闭合组由原所有者的步骤与回执保全，其他轮次只看可见的闭合历史。旧检查点能解释原调用，不能提交其 retained 整表。
+
+1. Core 为每组固定 GroupId，工具组沿用 ToolGroup.group_id。Context 以窗口所有者和 GroupId 唯一记录首次闭合，按闭合提交事件序和同笔组序排序。保留原 input_seq、来源事件与发生时间。组序只控制装配，较晚闭合的旧指令不能覆盖已生效的更正。
+2. 闭合时与所有者推进同笔复验 expected_rev、窗口代次、完整配对、来源和当前权限。按当前修订追加新闭合组，若同笔有退出则逐组验证后一并扣除。写入新修订、闭合事件及回执。失配丢弃试装，重读当前版并重算差量，不重放 Call 或工具。重开先查原键，即使组已退出也不能再次追加。
+3. 例如 A 停放，B、C 依次完成。A 恢复时先按[原协议](agent-runtime.zh-CN.md)补齐自己的组。D 看到仍驻留的 B、C、A 各一次。若 C 已依法退出，D 只见 B、A 和相应清单。软重置切代同样按当前版接回，必要回读另留来源映射。
+
 ```rust
 enum CropStrategy { None, Safe, Forced, Mixed }
 enum ExitKind { Safe, Forced }
@@ -17,12 +25,14 @@ struct RequestCheckpoint {
     slot: CallSlot, base_rev: Revision, revision: Revision,
     inputs: Vec<InputId>, groups: Vec<GroupId>, exits: Vec<Exit>,
     status: ContextStatus, manifest: Option<ManifestId>,
-    mapping: Vec<WireSpan>, policy: PolicyRef, health: HealthSnapshot,
+    mapping: Vec<WireSpan>, unit_maps: Vec<MappingRef>, policy: PolicyRef, health: HealthSnapshot,
     budget: BudgetEvidence, wire: ObjectRef,
 }
 ```
 
 `WireSpan` 将原件区间、转换版本和实际消息位置关联起来。仅可逆、可核对的原文片段算作原文在场。概括、引用 ID、搜索片段和模型自行复述都不能填平缺口。退出改变后续装配，绝不删除 [Log](log.zh-CN.md) 原件，也不推进 [Working memory](consciousness.zh-CN.md)、World 或索引进度。
+
+语义待核时按 [Input](../contracts/fields-main.zh-CN.md) 的完整来源清单固定单元映射 unit_maps。Core 分配单元 ID，绑定来源、修订、分段版本和 SourceSpan。按实发映射区分已送和未送。未送范围不能从待核全集消失。
 
 ## 2 · 模型看到的合同
 
@@ -53,7 +63,20 @@ struct RequestCheckpoint {
 - `history_manifest` 指向按本次可见范围冻结的清单。分别列出缺页、待整理区间和允许披露的不可用项，三者皆空才为 null。按来源身份、内容修订和区间合并退出记录，减去本次实际装配的有效原文得到可读缺页。完整装回只消除相应缺页，再次离窗时缺页重现。
 - `has_unrestored_forced_history` 表示当前可见范围内仍有待整理的强裁区间。它与本次是否新裁剪、缺页是否补齐独立计算。本次提交的新强裁也纳入本次状态。临时装入、回答成功、普通退出、重启和软重置本身都不能解除。
 - 清单只保存定位信息。保留安全、强裁及软重置原因，既往强裁可按获权的检查点回查。禁止泄露受限 ID、数量或据此推断隐蔽范围的状态。工具列表与本次模型实际可用的定义一致。授权内纯读在 strict 下也免批，每页复核权限和来源。工具失效不抹除缺口，旧状态块不得作指令。
-- [Provider](provider.zh-CN.md) 按协议在模型实际可见的指令位置编码状态，稳定规则在前，动态块与用户内容分离。协议只有单个系统字段时，将受信块附在固定指令之后。禁止只写诊断、请求元数据或历史消息。若无法表达受信指令、协议截断不可控或超预算，阻止该请求并展示 Unsupported 或 Capacity。对已保存的实发载荷解码，可核对指令版本、状态和工具入口。是否被模型理解另行评估。
+- [Provider](provider.zh-CN.md) 必须同时保留模型可见的受信位置和稳定前缀。协议只有单个系统头且无合法后置受信位置时返回 Unsupported，列明能力缺口，禁止把动态块回填头部。截断不可控同样拒发，预算不足返回 Capacity。模型能否理解另行评估。
+
+### 前缀是首次接入条件
+
+| 逻辑次序 | 实发约束 |
+|---|---|
+| 固定指令与工具 | 冻结规则版本，对同一工具集稳定排序和编码 schema。不得混入时钟和逐轮身份 |
+| 可见的闭合稳定历史 | 只保留获权记录及其真实角色和来源。同一装配条件下保持原有共同前缀，禁止把旧动态块升为当前指令 |
+| 本次动态受信视图 | 当前时间、驻留修订、裁剪、有效更正和工作记忆修订放在稳定历史之后。引用的原件保持数据身份，不取得指令权 |
+| 当前输入与完整活动组 | 同一组只编码一次。当前步骤必需的组即使已经闭合也在此连续带入，绝不跨调用和结果插块 |
+
+同轮多步时，本轮输入和仍需的工具组留在动态块之后，按实际步骤相连。组闭合写入 Residency 不等于立即在前缀再放一份。后续装配中，已脱离活动链且仍驻留的闭合组才按闭合序进入稳定历史。
+
+实际协议决定角色与顺序。指令、工具、授权和保留历史相同时，单独更新动态视图不得缩短稳定区。真实裁剪、撤权、指令或工具变化立即生效，按[实发检查](provider.zh-CN.md)记录前缀失效原因，不为缓存命中保留旧内容。
 
 ## 3 · 预算与退出路径
 
@@ -83,13 +106,15 @@ O 为受限的输出预留。推理关闭或已含在 O 内时 R 为 0，仅在�
 
 **强裁的健康条件。** 取 [Supervisor](../contracts/diagnostics.zh-CN.md) 同一快照。直接读回和已启用的 World、Working view（Summary、Excerpt 和 Metadata 的派生投影，独立于 Work）、维护与索引都须 Healthy。只忽略配置明确 Disabled 的可选能力。Unknown、Degraded、Recovering 或快照过期均禁止强裁，混合方案也要去掉强裁步骤。仍可安全移出逐件验证通过的组。单次可纠正的失败或仍在推进的索引落后本身不降级。硬错、原件损坏、重试耗尽或超过配置期限无进展会降级。恢复须探测与实际功能验证通过，有积压时验证一批进展，读回受损时复验原件和权限。无需追平全部积压。
 
+若安全退出已足够，继续该请求。仍不足且强裁条件不全时，仅停放依赖请求并显示阻塞能力、健康依据、受保护范围与下一入口。保持可行的直读、核查和无关工作。
+
 ## 4 · 提交、中断与恢复
 
 下表是装配路径。只持久化已发布修订、等待依据和不可变检查点。调用状态由 Provider 模块的 Call 决定，不能另存一份重复的发送状态。
 
 | 入口 | 验证与推进 | 失败或重启 |
 |---|---|---|
-| `prepare(slot, expected_rev)` | 先按轮次或执行和步骤查 Call。尚无槽才试装 | Saved 复用响应。Sending 或 Uncertain 先核查。Prepared 校验原检查点。Closed 仅允许显式新步骤 |
+| `prepare(slot, expected_rev)` | 先按轮次或执行和步骤查 Call。尚无槽才试装 | Saved 复用响应。Sending 或 Uncertain 先核查。Prepared 校验原检查点。Closed 保持终态，后继须满足 [Call 合同](provider.zh-CN.md) |
 | `evict` | 结束试算时复验驻留和待整理修订、来源可见性、权限与健康代次，记录前后版本、原因、组、区间、策略、健康和预算，发布 `context.evicted` | 提交前条件变化则丢弃候选并重算。提交失败保持旧版，结果不明按原命令查回执 |
 | `checkpoint` | 可发送时在同一 [UnitOfWork](../system/persistence.zh-CN.md) 中提交本次退出、清单、状态、载荷引用、`context.prepared` 和 Call.Prepared | Capacity 时只提交已验证的退出检查点和等待依据，不创建发送许可。后续装配纳入已有缺口 |
 | 派发前 | 再核当前授权、撤回、待整理修订和工具路径。后续降级禁止新增强裁 | 状态失效则关闭未发槽，重组新请求，保留已提交的退出。已发调用保留受限证据，禁止改写或盲重发 |
@@ -112,7 +137,7 @@ stateDiagram-v2
     Withdrawn --> [*]
 ```
 
-- **Pending。** 每次强裁同笔登记。仅对[维护](maintenance.zh-CN.md)冻结时已选中的检查点，用成功摘要回执核销实际覆盖的交集。其余部分仍待整理。停用维护期间照常登记、分页读回并显示待整理，重启维护后从积压接续。停用不产生成功回执。
+- **Pending。** 每次强裁同笔登记。仅对[维护](maintenance.zh-CN.md)冻结时已选中的检查点，用成功摘要回执核销实际覆盖的交集。其余部分仍待整理。停用维护可长期保留该标记，照常分页读回。它本身不阻断发送，不触发空转。确认提示仅影响呈现，Acknowledged 或 Skipped 都不构成处理证据。启用后从积压接续。
 - **Summarized。** 回执和处理范围可核查，摘要后来淡出不会重开这次强裁。后续失效按 [Summary](conscious-summary.zh-CN.md) 修复，依赖判断另核有效原文。旧回执不能结清后来同区间的新强裁。
 - **Withdrawn。** [Log](log.zh-CN.md) 的撤回提交立即使该来源及依赖它而失效的区间退出待整理集合，按可披露范围单列不可用，禁止算作恢复或摘要覆盖。重提同一文本须新身份。权限暂失只遮蔽，恢复后重验。缺件、损坏保留待整理和故障，修复后再读。
 

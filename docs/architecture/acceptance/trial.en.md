@@ -12,6 +12,12 @@
 
 From WP04 verify normal and fixture pre-write rotation and retention of originals. In WP05 check authorized output and gaps per attempt. In WP06 run each trial with normal logging and separately in isolated fixture. Follow [FX](fixture.en.md) with separate submitter and observer. Verify pure reads consume no approval in default and strict.
 
+## Required checks for the first trial
+
+At WP05 use the real adapter to encode fixed long history and inspect position, priority and visible tools. At WP06 collect paired sent bodies from isolated runs on the same supported configuration. Build identical closed history via supported inputs. Check authority and obtain a fresh send permit in each run without replaying old permits. Change only time, residency revision or working view per pair. Apply [measurement](../contracts/measurement.en.md) to verify the common prefix through the stable history, current dynamic block, forged historical tags and active tool groups. Then vary grants, tools and cropping individually. Verify immediate effect and explain divergence. Unverifiable protocols are unsupported and cannot pass.
+
+Separately run a real first commitment and a report on an existing commitment. Measure conscious_update round trips, model calls, waits, sent volume and publication time. In strict, also interrupt before approval, deny it and crash after acceptance. Check Work receipts, streaming drafts, replies, notices and read status separately. Free text without a receipt cannot count as acceptance.
+
 ## M1-01 · Retain requirements and find a later correction
 
 1. Through normal input request a Friday migration review with no migration before confirmation. Verify one protected registration and constraint. Separately give background material a temporary trial code. Several turns later correct the code in natural language without an object ID. Generate fresh values and keep both originals for scoring.
@@ -22,6 +28,8 @@ From WP04 verify normal and fixture pre-write rotation and retention of original
 ## M1-02 · Remain responsive at capacity
 
 Submit indivisible material exceeding the window. Verify A retains its claim without sending and shows the capacity reason. Complete an independent question on B. Activate a proven larger configuration and explicitly replan A. Crash on either side and replay the command. Verify the same turn, successor step, original source, preserved allowance and one disposition. Separately test insufficient window, invalid grants and explicit end. Run the A3 open tool group and pending effect variants independently.
+
+Extend to A parked, B then C closed, A resumed and D asking. Crash on both sides of integrating A. Verify unique group order, actual source times and precedence of B’s correction against current Residency. Vary cropping, unsent expiry renewal and revision conflicts separately. Repeat with long histories and concurrent paging in WP07. Add soft reset at WP12.
 
 ## M1-03 · One visible notice
 

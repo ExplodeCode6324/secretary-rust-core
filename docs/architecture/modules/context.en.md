@@ -8,6 +8,14 @@
 
 Context owns residency revisions, eviction maps, source ranges and request checkpoints per Main session or native Execution. [Runtime](agent-runtime.en.md) supplies role, turn, step, protected groups, tool set and settings version. A parked turn keeps its own checkpoint. On continuation rebase unsent content on the latest revision without overwriting another turn's window. External agents own their internal history. [Maintenance](maintenance.en.md) freezes sources independently and may not shorten work by deleting pending content.
 
+### Returning a parked turn to the shared window
+
+Each Main session has one current Residency. Each native Execution has its own window. Owner steps and receipts preserve unfinished groups. Other turns see only visible closed history. Old checkpoints explain their calls and cannot publish their retained lists wholesale.
+
+1. Core binds a stable GroupId per group, using ToolGroup.group_id for tools. Context records first closure uniquely per window owner and GroupId. Sort by closure commit event sequence and ordinal within the commit. Keep original input_seq, source events and occurrence times. Assembly order cannot give older instructions closing later precedence over effective corrections.
+2. At closure, recheck expected_rev, window generation, complete pairing, sources and access atomically with owner progress. Append newly closed groups to the current revision and subtract any co-committed exits only after individual verification. Record the new revision, closure event and receipt. On conflict discard the plan, reload and recompute the delta without replaying calls or tools. Look up the original key on restart. Even evicted groups cannot be appended twice.
+3. Suppose A parks and B then C finish. A resumes by completing its own group under the [original protocol](agent-runtime.en.md). D sees retained B, C and A once each. If C was legally evicted, D sees B, A and the corresponding manifest. Resume against the current revision after soft reset too. Map any necessary rereads separately.
+
 ```rust
 enum CropStrategy { None, Safe, Forced, Mixed }
 enum ExitKind { Safe, Forced }
@@ -17,12 +25,14 @@ struct RequestCheckpoint {
     slot: CallSlot, base_rev: Revision, revision: Revision,
     inputs: Vec<InputId>, groups: Vec<GroupId>, exits: Vec<Exit>,
     status: ContextStatus, manifest: Option<ManifestId>,
-    mapping: Vec<WireSpan>, policy: PolicyRef, health: HealthSnapshot,
+    mapping: Vec<WireSpan>, unit_maps: Vec<MappingRef>, policy: PolicyRef, health: HealthSnapshot,
     budget: BudgetEvidence, wire: ObjectRef,
 }
 ```
 
 A `WireSpan` associates a source range and transformation version with the actual message position. Only verifiable, reversibly encoded original segments count as present. Summaries, source IDs, search snippets and model paraphrases cannot fill a gap. Eviction changes future assembly, never deletes [Log](log.en.md) originals and never advances [Working memory](consciousness.en.md), World or index progress.
+
+For semantic review, freeze unit_maps against the complete [Input](../contracts/fields-main.en.md) source manifest. Core assigns unit IDs and binds provenance, revision, segmentation version and SourceSpan. Distinguish delivered and undelivered units via actual send mappings. Undelivered ranges remain in the assessment universe.
 
 ## 2 · Model-visible contract
 
@@ -53,7 +63,20 @@ A `WireSpan` associates a source range and transformation version with the actua
 - `history_manifest` identifies a frozen manifest for this request's visibility. It lists missing pages, ranges pending summarization and disclosable unavailable entries separately. Only an empty result across all three gives null. Union exits by source identity, revision and range, then subtract valid originals actually assembled to find readable missing pages. Loading a full range removes the corresponding gap until it leaves the window again.
 - `has_unrestored_forced_history` indicates visible forced ranges still awaiting summarization. Compute it independently of new cuts and page presence. Include newly committed forced exits in this request's status. Temporary loading, successful answers, ordinary eviction, restart and soft reset alone cannot clear it.
 - Manifests store locators only. Preserve safe, forced and reset causes. Authorized readers can trace prior forced exits by checkpoint. Do not reveal restricted IDs, counts or status that discloses hidden ranges. Match tools to those available in the current request. Authorized pure reads need no approval even in strict mode. Recheck rights and sources per page. Losing a tool preserves gaps. Old status blocks cannot instruct this request.
-- [Provider](provider.en.md) encodes the status in a model-visible instruction position under the protocol. Stable rules come first and dynamic input stays separate from user text. With one system field append the trusted block to the fixed instructions. Diagnostics, request metadata or historical messages alone do not qualify. Block the request with Unsupported or Capacity if trusted instructions cannot be represented, truncation is uncontrolled or the request exceeds budget. Decoding the saved sent payload must recover the instruction version, status and tool entries. Evaluate model understanding separately.
+- [Provider](provider.en.md) must preserve both a model-visible trusted position and the stable prefix. For a single system header without a valid later trusted position return Unsupported and name the missing capability. Never move the dynamic block back into the header. Reject uncontrolled truncation. Insufficient budget yields Capacity. Evaluate model understanding separately.
+
+### Prefix stability is required at first integration
+
+| Logical order | Actual send constraint |
+|---|---|
+| Fixed instructions and tools | Freeze rule versions and encode schemas in deterministic order for the same tool set. Omit clocks and per-turn identities here |
+| Visible stable closed history | Retain authorized records with actual roles and provenance. Preserve the common prefix under unchanged assembly conditions. Never promote old dynamic blocks to current instructions |
+| Current trusted dynamic view | Place current time, residency revision, crop status, effective corrections and working memory revision after stable history. Referenced originals remain data without instruction authority |
+| Current input and intact active groups | Encode a group once. Keep groups needed for the current step contiguous here even after closure. Never insert a block between calls and results |
+
+Within a multi-step turn keep its input and still-needed tool groups together after the dynamic block in step order. Recording closure in Residency does not duplicate the group in the prefix. Only retained closed groups outside the active chain join stable history in closure order on later assemblies.
+
+The actual protocol determines roles and order. With unchanged instructions, tools, grants and retained history, dynamic updates alone must preserve the entire stable region. Apply real cropping, revocations and instruction or tool changes immediately. Record prefix invalidation reasons in [send inspection](provider.en.md) without retaining stale content for cache hits.
 
 ## 3 · Budget and eviction path
 
@@ -83,13 +106,15 @@ Accept a cut only if it preserves protocol and strictly lowers the complete esti
 
 **Health required for forced eviction.** Use one [Supervisor](../contracts/diagnostics.en.md) snapshot. Direct readback and every enabled World, Working view (the derived projections of Summary, Excerpt and Metadata, separate from Work), maintenance and index capability must be Healthy. Ignore only explicitly configured Disabled optional capabilities. Unknown, Degraded, Recovering or stale snapshots prohibit forced steps, including in mixed plans. Individually verified groups remain eligible for safe eviction. A correctable failure or advancing index lag alone does not degrade health. Hard errors, damaged originals, retry exhaustion or no progress within the configured deadline do. Recovery requires a passing probe and functional verification, one advancing batch when backlogged and rechecking damaged originals and grants after readback failures. Full catch-up is unnecessary.
 
+Proceed when safe eviction suffices. If it falls short and forced eviction is ineligible, park only the affected request. Show the blocking capability, health evidence, protected scope and next entry. Preserve feasible direct reads, verification and unrelated work.
+
 ## 4 · Commit, interruption and recovery
 
 The table specifies assembly flow. Persist only published revisions, wait evidence and immutable checkpoints. Call in the Provider module determines invocation state. Do not duplicate dispatch state.
 
 | Entry | Validation and progress | Failure or restart |
 |---|---|---|
-| `prepare(slot, expected_rev)` | Resolve Call first by turn or execution and step. Only assemble a fresh slot when absent | Reuse Saved. Verify Sending or Uncertain first. Validate original checkpoint for Prepared. Closed permits only an explicit new step |
+| `prepare(slot, expected_rev)` | Check Call by turn or execution and step before planning an empty slot | Reuse Saved. Verify Sending or Uncertain first. Validate the original checkpoint for Prepared. Closed remains terminal. Successors require the [Call contract](provider.en.md) |
 | `evict` | At the end of planning recheck residency and pending revisions, source visibility, grants and health epoch. Record revisions, cause, groups, ranges, policy, health and budget. Emit `context.evicted` | Changed preconditions invalidate the plan. Recompute. Failed commit retains the old revision. Resolve ambiguity by original command receipt |
 | `checkpoint` | When admissible, commit any exits, manifest, status, payload reference, `context.prepared` and Call.Prepared in one [UnitOfWork](../system/persistence.en.md) | For Capacity commit only verified exit checkpoints and wait evidence. No send permit. Later assemblies include existing gaps |
 | Before dispatch | Recheck grants, withdrawal, pending revision and tool paths. Later degradation bars new forced steps | If status becomes stale, close the unsent slot and reassemble, preserving committed exits. Keep restricted evidence of sent calls without rewriting or blind resend |
@@ -112,7 +137,7 @@ stateDiagram-v2
     Withdrawn --> [*]
 ```
 
-- **Pending.** Register with the forced exit. Apply successful summary receipts only to proven intersections with checkpoints selected at [maintenance](maintenance.en.md) freeze. Remaining fragments stay pending. While maintenance is disabled, continue tracking, paging and displaying pending ranges. Resume the backlog when enabled. Disabling maintenance produces no successful receipt.
+- **Pending.** Register atomically on every forced exit. Settle only the actual intersection covered by a successful summary receipt for checkpoints selected at [maintenance](maintenance.en.md) freeze. Keep other spans pending, even indefinitely when maintenance is disabled. Allow paged readback. The flag alone neither blocks sends nor triggers polling loops. Acknowledging a notice changes presentation only. Neither Acknowledged nor Skipped proves processing. Resume backlog work upon enablement.
 - **Summarized.** Retain the receipt and verified ranges. Later fading does not reopen this exit. Repair invalidated summaries through [Summary](conscious-summary.en.md) and check valid originals for dependent decisions. An old receipt cannot settle a later forced exit of the same range.
 - **Withdrawn.** Once [Log](log.en.md) commits withdrawal, exclude the source and ranges invalidated by dependency on it from pending immediately. Mark unavailable where disclosable. Never credit recovery or summary coverage. Resubmission requires a new identity. Temporary loss of access masks entries until grants are rechecked. Missing or corrupt objects retain pending status and a fault. Read again after repair.
 

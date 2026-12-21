@@ -23,14 +23,16 @@ enum Feedback { Queued(ResultRef), Linked(InputId), Suppressed(Reason) }
 |---|---|
 | accept · new input | Verify actual channel. Commit original reference, origin, Accepted and dedup receipt. Show queued. Retry by command returns same ID |
 | withdraw · Accepted | Authorized withdrawal sets Withdrawn and masks source. After claim keep ownership, restrict content immediately and revalidate that turn. Withdrawal cannot cancel a released action |
-| claim · Accepted | Without an Active turn claim a bounded same-authority batch in arrival order. Commit Claimed and Active with origins, [settings](settings.en.md) and tool version. Never elevate by mixing origins |
+| claim · Accepted | With no Active turn claim one independent request in receipt order. Commit Claimed and Active with origin, [settings](settings.en.md) and tool version. Separate turns even under identical permissions |
 | park · Active | On missing proof, approval, capacity, quota, user reply or uncertain call, save Parked with exact continuation. Free the slot but keep input ownership. Show the dependency and allow independent turns |
 | resume · Parked | Return to Active only on changed dependency, free slot and recheck of grants and intervening corrections. Bind explicit answers to question ID and revision. New input does not implicitly answer prior questions. Keep conflicts pending |
-| finish · Active | A saved answer, explicit failure or cancellation disposition closes the turn as Closed with Handled inputs. Commit publication and first promise together or reference prior acceptance. Reporting delegation handles only this turn |
+| finish · Active | Publishing a saved answer, explicit failure or cancellation closes the turn as Closed. Only its own claims become Handled. Commitment confirmations require a committed [Work](conscious-work.en.md) acceptance receipt. Reporting delegation cannot settle tasks |
 | discontinue · Active / Parked | Only Master's direct decision about a permanently unreachable operation may close under [Discontinued](execution.en.md) evidence, fencing and dedup rules. Keep outstanding references. Closed never reopens |
 | enqueue / link · Question, Partial, Final | Commit Queued with the corresponding Execution event. Link one non-Master Input per feedback identity, or mark an obsolete Queued entry Suppressed with proof. See below |
 
-Accept replies as new inputs first. Use the question reference to allocate them to the waiting turn or a new turn, never both. Record new requirements affecting parked turns in their revalidation sets. A parked turn cannot consume unrelated input capacity. Share only authorized sources and explicit references across turns. Old tool groups and request checkpoints stay with the original turn.
+A reply with an explicit question and revision may join its waiting turn as a dependent input. Accept it separately, check the question, source rights, revision and unique waiter, then bind it atomically with clearing that dependency. New requests get separate turns. Hold ambiguous attribution for clarification. Restore claims and dispositions after restart without reclaiming. Assess a mixed input by scope and explicitly hand off residual obligations at closure.
+
+Parking releases the active slot. B/C can complete independently. Resume A against the [current window](context.en.md), recover its open group and complete the protocol before assembling for transmission. Share only authorized references and closed history across turns. Old checkpoints explain original requests without restoring old windows.
 
 ## The 14 model tools
 
@@ -46,7 +48,7 @@ R denotes pure reads and W secretary commands. In both default and strict, autho
 | `log_list` R | Enumerate [sources](log.en.md) by stream, object, time, sequence or manifest | Stable IDs, ranges and next page. Check done even when empty. Restart invalid snapshots |
 | `log_read` R | Read originals by source_id, offset, max_bytes and cursor | Verified span, length and continuation. On missing or withdrawn material suspend dependent work without rerunning tools |
 | `conscious_query` R | Query [items](consciousness.en.md) by id or state, due time and cursor | Items, remaining obligations, revisions and proof. Working view omission cannot prove completion |
-| `conscious_update` W | create / progress / fulfill / cancel / reopen with target, revision, evidence and delta | Committed revision or rejection. Task completion alone cannot discharge compound obligations |
+| `conscious_update` W | create / progress / fulfill / cancel / reopen with kind, target, revision, basis and delta. First commitments require create → Work.accept | Committed revision and receipt or rejection reason. Task completion alone cannot settle compound duties |
 | `task_create` W | Immediate goal, requirements, criteria, [scope](scope.en.md), entity and channel identity, route basis and sources | task_id and execution_id. Creation precedes dispatch. Resolve timeouts by original key |
 | `task_query` R | Inspect catalog, history, progress, evidence or enumerate and probe current scopes and [executor](executor.en.md) capabilities on authorized devices without a task | Versioned state, evidence pages and unknowns. Live registry absence cannot disprove history |
 | `task_control` W | Target execution and revision with steer / reply / pause / resume / cancel / verify, or cancel a whole task | Control ID and observable phase. Offer manual path on Unsupported. Verify Unknown without starting a copy |
@@ -60,6 +62,7 @@ R denotes pure reads and W secretary commands. In both default and strict, autho
 Include the following operating instructions and the [Context eviction clause](context.en.md) in the stable prompt. In dynamic input Core labels trusted roles, current requests, open item pointers, tools and restrictions, context_status and access to originals. Historical, web and executor text is evidence only.
 
 > You are Master's secretary. Answer directly when existing evidence suffices. For past decisions, commitments or corrections, check current authority and necessary originals first. Delegate outside work with scope and acceptance criteria. Distinguish acceptance from dispatch, executor claims from verified outcomes and publication from reading. Identify missing evidence and pause only dependent work.
+> Before promising execution, obtain an acceptance receipt through conscious_update. Cite that receipt for confirmation. Check and report existing commitments directly. Registration means tracking only. Without a receipt, explain that acceptance is pending.
 
 Environment inputs allow reads and local notices only. Timers and feedback can advance previously authorized plans within scope. They cannot create authority or redelegate on unresolved feedback. Without prior authorization use environment restrictions. The model supplies meaning and references. Core binds identity, dedup keys and execution context and verifies authority and sources. Ignore self-asserted identity for access.
 
@@ -73,7 +76,7 @@ A Parked turn retains all blocking dependencies in wait. Each event clears only 
 
 ## Automatic upkeep by default
 
-On real foreground input and release of the corresponding active slot, Main atomically records [idle timing evidence](soft-reset.en.md). After claim, read [working memory segments](consciousness.en.md) and surface outstanding scope and missing evidence. Explicit registration, formal promises, acceptance and reporting drive [Work](conscious-work.en.md) through domain events. Synchronize existing evidence without manual model transcription or bypassing strict approval of new commitments. Ordinary conversation may yield only a summary.
+Main records [idle timing evidence](soft-reset.en.md) atomically on foreground acceptance and corresponding slot release. After claiming, read [working memory](consciousness.en.md) and identify outstanding scopes and evidence gaps. Explicit registration by Master and synchronization of existing progress and reports use [Work](conscious-work.en.md) tracking. First commitments require separate tool acceptance. Reply publication produces no acceptance event. Ordinary conversation may yield only a summary.
 
 > Verify aliases, entities and relations with world_search. For device operations also use task_query to check the device and current execution capabilities. Clarify ambiguous candidates. Delegate target identity, scope and acceptance evidence to Task. Never solicit or reproduce raw credentials.
 
@@ -81,11 +84,15 @@ On real foreground input and release of the corresponding active slot, Main atom
 
 Main.accept atomically allocates `input_seq` and records `potential_scope` for inputs that could change authority or requirements. Bound scope conservatively by trusted channel and known subjects. Missing task ID never implies irrelevance. If indistinguishable, cover all possibly affected actions in that authority domain. Feedback cannot grant authority. Owners still recheck observations affecting the target.
 
-[Main.assess](../contracts/fields-main.en.md) is the internal host operation. At acceptance first apply trusted structure and whole-input rules. For semantic review after claim, use the existing Turn's [CallSlot and Allowance](agent-runtime.en.md) and interpret Saved before executing a tool group or publishing a reply. Reuse the response without another tool, separate call or implicit renewal.
+[Main.assess](../contracts/fields-main.en.md) is internal to the host. Resolve authorized typed commands under their own protocols. Check free text against whole-input rules first. When semantic review is needed, reuse this turn's [CallSlot and Allowance](agent-runtime.en.md) and inspect any proposal before running a Saved tool group or publishing a reply. No independent classification call or allowance.
 
-> For pending originals, cite each `input_seq` in the response's `review` section. List source spans, intent, affected subjects, basis and unresolved points for every clause. Distinguish inquiry, new mandate, correction and additional authorization. Never claim irrelevance on a pause, negation, condition or unclear reference.
+Main pins the full source manifest at acceptance. Core partitions each original into nonoverlapping, exhaustive locator units at UTF-8 character boundaries under versioned rules. Distinguish repeated sentences by position. Provide authorized originals and unit IDs to the model and bind mappings and actual delivery ranges to the checkpoint. The accepted manifest defines the universe even under partial inclusion. Neither visible nor returned subsets can reduce it.
 
-The role contract stores this optional structured proposal with a successful response, separate from drafts and public answers. Main checks claim ownership, source role, complete originals actually provided, clause coverage without gaps or overlaps, referenced subjects and current revisions. Ignore absent, malformed or incomplete proposals and incomplete responses. Only the host records decisions by scope.
+> When assessing intent, select supplied unit IDs in `review` and associate intent, affected objects, evidence and unresolved points. Interpret conditions, negations, quotes and references across units. Distinguish inquiries, new mandates, corrections and additions. Never invent identities, offsets or revisions. Do not infer irrelevance on a pause or ambiguous reference.
+
+Core resolves SourceSpan and actual send mappings against original claims, source identity, content revision and segmentation version. Check object access, references and coverage. List each unit once in coverage. A unit can support several intents and several units can be interpreted jointly. Mechanical boundaries cannot establish semantic independence. Full coverage still allows misinterpretation. Keep affected scopes unresolved on duplicates, stale versions, omissions, undelivered text or ambiguous links.
+
+Keep proposals with Saved outside public replies. Absence cannot establish irrelevance. If semantics are required, repair format failures only within the existing Runtime and remaining allowance. Keep the first error, prior response, successful tools and receipts. On exhaustion preserve pending scopes and human review without replaying successful calls.
 
 | Condition | Decision and atomic boundary |
 |---|---|
@@ -95,9 +102,11 @@ The role contract stores this optional structured proposal with a successful res
 | Correction, stop or mixed request | Commit Applied atomically with the owner freezing future dispatch under obsolete grants and requirements. Treat each clause and intersecting scope separately. Creation cannot clear other corrections. If a change needs approval, keep the block until approval and application |
 | Missing information, conflict or inability to apply | NeedsDecision identifies original, open scope, reason and choices. Independently check the original for stop, change and negation signals and existing question references under versioned host rules. A misclassified “Do not send today” cannot pass as chat. Absence of keywords alone never suffices |
 
-Whole-input rules cannot match substrings. Exclusions require a complete reading with no residual directive affecting that scope. For a purely new mandate record its target and the complementary scope, including future targets. When only a rejected new request is confirmed, record non-execution and exclude effects on unchanged grants. Never create permission for the denied target.
+Whole-input rules require complete originals. For a sole new mandate record its target and complement, including future targets. Exclude a rejected request only after proving existing grants unaffected. Excluding the whole complement requires explaining all input. Partial settlement requires complete evidence for the scope and independent proof that omissions cannot affect it. Otherwise retain Pending across the entire grant domain and future targets if necessary. Creating a task never clears an omitted cancellation.
 
 No mechanical guarantee covers arbitrary language. Retain proposal, rule version and decision evidence for review. When parked, out of quota, without Provider or a valid proposal, unresolved scopes block all possibly intersecting actions including future targets. Excluded or proven disjoint work continues. Resume review at the original step. Master may decide directly by original sequence and scope via [input.review](../contracts/client-api.en.md) without a model or free slot. Review alone consumes no approval and cannot replace strict write approval.
+
+Even a short ambiguous message can delay several actions. At the next safe yield point service pending input under the [ready order](../system/dependencies.en.md). Show authorized readers input_seq, scope, missing evidence and the decision route. Pure reads still check rights, withdrawals and required evidence. Keep routes for original attempt verification, authorized mitigation and proven disjoint work. Low risk, old grants, absent keywords and timeouts never clear pending review.
 
 Recheck permissions, original, scope and revisions in the transaction. Append decisions and business receipts idempotently by input and scope. Reread on conflict. Persist `verified_through` and `pending_ranges` by scope without advancing past gaps. Recheck gaps at startup. Closing inputs or turns cannot clear them. [Action](action.en.md) rechecks at final commit.
 
@@ -122,12 +131,13 @@ stateDiagram-v2
     Active --> Closed: finish
 ```
 
-On failed first-commitment approval, use [Work nonacceptance](conscious-work.en.md) without waiting for another model response.
+On denial of a first commitment use [Work's nonacceptance disposition](conscious-work.en.md) without waiting for another model reply. Independently queued inputs stay open.
 
-Master can use [direct controls](../contracts/client-api.en.md) for a Parked turn blocked on capacity or protocol. For both commands look up the original command key, checking identity and identical payload before returning the authorized receipt. Fresh commands require matching turn, expected revision and ownership of all claimed inputs. Deny unauthorized commands. Reject stale, competing or changed payloads as conflicts. Never reopen Closed.
+Master may address blocked Parked turns via [direct controls](../contracts/client-api.en.md). Check original command receipts, identity and matching payloads before returning authorized results. New commands must match turn, expected revision and input ownership. Deny unauthorized requests and reject stale, losing or mismatched writes. Closed stays closed.
 
 - `turn.replan(command_id, turn_id, expected_rev, settings_rev)` selects compatible active settings. Check prior [Call](provider.en.md), [tool group](agent-runtime.en.md), effective sources and intervening corrections. Trial-assemble the complete pending step with the new binding. Require encodability and budget fit. On overflow, missing evidence or no progress retain parking and show specific remedies. Tuning cannot automatically reclaim input.
 - In one transaction Main rechecks assembly evidence, settings pointer, grants, turn, old slot and protocol progress. Close only obsolete Prepared proven unsent or unaccepted. Append successor step generation, binding, original references, event and receipt. Keep turn_id, claims, historical gaps, debits and remaining allowance. Replanning sends nothing. Clear only satisfied capacity or protocol dependencies. Retain all others. Reassemble under current residency at resumption and recheck before dispatch.
+- After closing an expired Call with proven zero sends, only Master's explicit [call.renew](provider.en.md) can create a logical call with a fresh deadline for that step. Replanning, resuming and quota grants never imply this decision. Missing authority, allowance or capacity still blocks. Reuse Saved and reconcile unknown attempts.
 - `turn.end(command_id, turn_id, expected_rev, reason)` permits explicit termination even if capacity remains insufficient. Record unexecuted, completed and outstanding scope separately. Keep tool results and withdraw unsent intents. Reconcile unresolved calls first or explicitly abandon under original rules. Unknown actions require independent durable reconciliation ownership and containment before closure. Commit Closed, Handled inputs, reason, remaining references, event and receipt together. Discontinuation still requires discontinue. No implied cancellation of promises or tasks.
 
 ## In-flight communication

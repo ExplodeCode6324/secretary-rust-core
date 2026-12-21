@@ -10,10 +10,10 @@ Bring the [trial](trial.en.md) forward to WP06. Use ordinary commands, actual ty
 
 | Package and ordering | Runnable result and first cases | Remaining checks |
 |---|---|---|
-| WP04 | [Writes, reopen and originals](../contracts/fields-store.en.md) · T01, T06, T12 | Idempotent entry and no restricted disclosure. Empty-directory restore at M1, independent takeover at WP15 |
-| WP05 ← WP04 | [Live calls and recovery](../contracts/fields-runtime.en.md) · T02, T05, T12, A3 | Save successful responses from at least one live service. Label fault replay separately |
-| WP06 ← WP05 | [Minimum Main](../contracts/fields-main.en.md), native loop, necessary settings and window, Work and notices · M1-01 through M1-03, T02, T03, T05, T06, T07, T11, T14, A3 | Hands-on trial. Full M1, delegation and semantic benefits remain unproven |
-| WP07 ← WP06 | Complete T01, T02, T03, T05, T06, T12 and A3, client and minimal bridge | M1 integration covers switching, paging, diagnostics, independence from semantics and offline restore. Preserve Log baseline |
+| WP04 | [Writes, restart and originals](../contracts/fields-store.en.md) · T01, T06, T12, FX | Protect writes at low space. Check format refusal and request closure. Restore to empty storage at M1, independent takeover at WP15 and interruptions at first real upgrade |
+| WP05 ← WP04 | [Live calls and recovery](../contracts/fields-runtime.en.md) · T02, T05, T12, A3 | Save a real online reply. Inspect encoded prefixes, tool groups and trusted placement. Renew unsent expiry. Separate replays |
+| WP06 ← WP05 | [Minimal Main](../contracts/fields-main.en.md), native loop, settings, window, Work and notices · M1-01 through M1-03, T02, T03, T05, T06, T07, T11, T14, A3 | Require long-history prefixes, shared residency, per-input resolution, single acceptance and drafts. Full M1, delegation and semantic gains remain unproven |
+| WP07 ← WP06 | Complete T01, T02, T03, T05, T06, T12, WAL cases in T13 and A3, client and minimal bridge | M1 checks switching, concurrent slow reads, diagnostics, no semantic dependencies and offline restore. Keep Log baseline. Repeat mutable paging as Work and Task become available |
 | WP08 ← WP07 | Immediate tasks and scope · T07, T08, T09, A1, A2, A4 | Native authorization, controls, waits and reconciliation |
 | WP09 ← WP08 | External delegation · T07–T09, A1, A2, A4 | M2 uses an actual external Agent for capabilities, questions, delivery and contact loss |
 | WP10 needs WP08, delivered after WP09 | Scheduling and wakes · T07, T10, T13, T14, A1, A2 | M3 actual restarts, missed triggers and single-slot contention |
@@ -33,7 +33,7 @@ Bring the [trial](trial.en.md) forward to WP06. Use ordinary commands, actual ty
 
 | Suite | Responsibility and assertions |
 |---|---|
-| [FX-01 through FX-31](fixture.en.md) | All module decisions and evidence · N01–N24, particularly T12 |
+| [FX-01 through FX-34](fixture.en.md) | Module decisions and observation evidence · N01–N24, especially T12 and T13 |
 | [T01, T02, T03, T05, T06](foundation.en.md) | Store, Call, Context, Runtime · N01, N02, N03, N05, N12, N14, N15, N18 |
 | [T07, T08, T09, T10, T14](operations.en.md) | Task, Action, Scope, Executor, Scheduler · N06, N07, N08, N13, N16, N17, N18, N23, N24 |
 | [T04, T11, T12, T13](memory.en.md) | Work, World, Maintenance, Log, Index · N04, N09, N10, N11, N14, N15, N17, N19–N23 |
@@ -48,7 +48,7 @@ Trace [N assertions](../contracts/invariants.en.md) to [WP01](../../audit/README
 |---|---|---|---|
 | XG-01 | WP13 combine T02 slot contention, T07 pending effect and T13 backlog | No duplicate dispatch, lost input or starvation of runnable paths | Clear in both orders. Inspect each queue and first-failure chain |
 | XG-02 | WP14 toggle semantics on one revision. Compare different tools separately end to end | Control model, order, window, base tools, grants, Work and source visibility. Separate any changed control | Report coverage, common judgeable cases, errors and cost per [measurement](../contracts/measurement.en.md), retaining gaps |
-| XG-03 | WP14 change request layout only. Separately vary history length, pages or maintenance input | Preserve status, scope and grants. No presumed cache or complexity factor | Collect stable prefix, usage splits, capacity refusals, tail latency, WAL/CAS growth and unknowns from M1 |
+| XG-03 | WP05 inspect actual encoding. WP06 compare layouts on fixed long history. WP14 vary history, page size or maintenance input separately | Require stable prefix and trusted semantics together. Assume no hit rate or multiplier | From first trial capture common prefix, native cache data, first byte and tail latency, capacity denial, WAL/CAS deltas and unknowns |
 | XG-04 | WP15 simulate unfenced prior instance, unverified grants or effects and repeated takeover command | No concurrent activation or stale dispatch. Repeat command cannot change generation twice | Take over by scope. Check T01-08, prior cursors, pending operations and read-only fallback |
 
 [wp2]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/4

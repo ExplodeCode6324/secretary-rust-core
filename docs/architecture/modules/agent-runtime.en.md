@@ -21,12 +21,19 @@ The graph selects work on advance. Only Turn or Execution owns the durable posit
 flowchart TD
   R[Resolve step] -->|No slot| B[Build Context]
   R -->|Prepared| S[Check and send]
+  S -->|Expired with no send| E[Close and wait for Master]
+  R -->|ExpiredUnsent| E
+  E -->|call.renew validated and successor prepared| R
   R -->|Sending after crash or Uncertain| V[Verify attempt]
   R -->|Saved| P[Interpret saved response]
   B -->|Prepared| S
   S -->|Saved| P
   P -->|Complete calls| T[Resolve each tool receipt]
-  T -->|Group complete| N[Commit next step]
+  T -->|All results settled| G[Commit closure delta and step]
+  G -->|Committed| N[Next step]
+  G -->|Revision conflict| D[Reload residency and reuse receipts]
+  D -->|Revalidated| G
+  D -->|Missing proof or retry limit| W
   N --> R
   P -->|Final| F[Validate and publish via owner]
   V -->|Response recovered| P
@@ -43,7 +50,7 @@ flowchart TD
 | Saved text | Check stop reason and role result contract. Refusal or truncation cannot run tools. Main validates answers and promises. Execution checks task outcomes. Publish by owner and response ID and fill only missing publications |
 | Saved tool group | Validate completeness, unique IDs, frozen schema and arguments before processing in order. Unknown tools, permission changes and malformed arguments produce typed rejections without guessed commands. Accompanying prose is draft only |
 | Interrupted group | Resolve each original receipt, recheck visibility and complete protocol. Reauthorize unsent work and reconcile uncertainty. Never send a partial group or skip a wait to execute later calls |
-| Closed group | Commit ordered result links, position advance and owner revision together. Reevaluate window, tools and evidence next step. When guidance or withdrawal affects saved calls preserve originals, explicitly reject pending work and replan |
+| Group complete | Commit a [closure delta](context.en.md) by GroupId against current residency revision together with ordered results, step advancement and owner revision. On conflict recompute against latest revision without changing Call, Saved or tool receipts. If guidance or withdrawal invalidates saved calls, preserve originals, reject outstanding items explicitly and replan |
 
 ## Dispatch and feedback
 
@@ -54,7 +61,9 @@ flowchart TD
 
 ## Model visibility and acceptance
 
-Stable rules come from the role chapter and Context. Dynamic inputs include trusted origin, active scope, current instructions, required evidence, tool results and unread ranges. Models may plan and request tools without changing grants, rewriting Core IDs or converting uncertainty to success. Declared promises in final output need structured acceptance or prior receipt. In strict mode new acceptance follows the same approval as conscious_update, even in final text. [Main](main.en.md) consumes any required approval and records Work atomically with first commitment publication. Park while approval is pending. On denial, revocation, expiry or mismatch withhold the draft and close with a nonacceptance notice.
+Partition fixed instructions and dynamic views per [Context](context.en.md). Models cannot change grants, allocate identities or declare unresolved results successful. For semantic review models select unit IDs supplied by Core. The host checks originals, segmentation revision and complete coverage. Repair malformed Saved output within the original bounded turn while preserving pending ranges and successful tools. Never resend the original call or start a separate classification loop.
+
+[Main](main.en.md) first accepts commitments only through conscious_update → Work.accept, atomically consuming required approval under current policy and writing the acceptance receipt. Park pending approval. Close with a nonacceptance explanation on denial, revocation, expiry or mismatch. Draft streams cannot confirm commitments. Final replies may cite only committed receipts. Existing commitments need no repeat approval. Unregistered text grants nothing automatically. Separate turns for independent inputs prevent denial from clearing other responsibilities.
 
 **Crash exercise.** One response creates a task then issues a local notice. Crash after task commit before its protocol result. Find the original task by key on restart. Never create a second one. If the notice now requires approval, wait at the second call. After a matching decision complete or return denial and supply both results in order before another request. Inspect business counts, approval, protocol messages and actual request independently.
 
@@ -79,3 +88,5 @@ struct Allowance {
 When turn A parks, freeze its open group, original order, per-call outcomes and continuation point. Independent turn B assembles only its own groups and visible closed history, excluding A's dangling calls and orphan results. Even identical tool names and tool_call_id in B cannot provide matches for A. If shared remote conversation state prevents isolation, disable that continuation mechanism and re-encode each turn from saved material. If independent encoding fails, return Unsupported and show compatible settings and [replan or end](main.en.md).
 
 On A's return interpret Saved first with A's original checkpoint and protocol. Reuse receipts, reconcile uncertainty and check unexecuted items individually. If continuation requires a larger window, local verification and pairing may finish under the old protocol without a model request or bypassing dependencies. Wait if closure is still impossible. Before sending check grants, originals and amendments under the current window generation. Encode the complete group contiguously. Relevant B conclusions may enter only by sourced reference outside the group and cannot replace A's checkpoint. Inspect the actual body for exact call, order and result matches. Missing, duplicate, mismatched or unsupported pairs prevent sends. Retain the checkpoint and offer evidence repair, switching or termination.
+
+A's old retained list is evidence only. Recheck committed exits and soft reset against current Residency and deduplicate by GroupId. Recompute only the affected delta if A's commit conflicts. Unfinished groups remain with their owning steps under original identities and cannot enter outgoing requests until complete. Context preserves original input order and source times on closure. Closure order cannot establish instruction precedence.

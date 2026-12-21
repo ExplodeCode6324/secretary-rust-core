@@ -7,8 +7,10 @@
 | Fault and basis | Pause and remaining work | Recovery owner and evidence |
 |---|---|---|
 | Lost writes or unclear commit A01 | Stop acceptance, confirmation and new dispatch. Existing effects may continue. Preserve verified reads and process status | Store restores exclusivity, verifies database and originals and looks up receipts. Action reconciles dispatched work and Scope decides release per hold |
+| Low observation headroom | Stop runtime log writes, preserve originals and independent alerts. Continue business while authoritative writes work | At recovery watermark with successful preflight, probe a new segment and record provable gaps |
 | Original or readback failure A06 B04 | No forced eviction or removal of affected sources. Other groups remain eligible for safe eviction. Pause dependent requests | Log restores from backup and checks access, digest and real pages for the affected ID |
 | Model, network or configuration B01 B02a B02b B09 B11 | Pause the step. Distinguish quota, rejection, uncertain send and incompatibility. Keep other turns and manual controls | Call reuses success or retries within bounds after proof of nonacceptance. Verify or explicitly abandon uncertainty, preserving unknown cost. Settings repairs version issues |
+| Proven unsent expiry | Close original call and retain claim. Automatic retry and quota grants do not extend deadlines | Only [call.renew](../modules/provider.en.md) can authorize one revalidated successor. Preserve step and receipts |
 | World, working view or maintenance B05 B05a | Use only verifiable versions. Omit invalid views and disable forced eviction on failure. Main uses Log, conscious::work and domains | Owners rebuild decisions into current state or fill gaps and recheck versions and sources before publication |
 | Index failure A04 A06 | Suspend indexed recall and forced eviction. Keep direct reads, conversation and safe eviction | Index catches up idempotently from committed watermark or switches to verified generation |
 | Unknown effect B06 | Block duplicates, conflicting writes and dependent settlement. Allow queries, unrelated timers and Main | Action checks before and after state, trusted receipts or evidence in the same session for none, partial or full effect |
@@ -16,7 +18,7 @@
 
 ## Reopen order
 
-1. Start independent [process diagnostics](../contracts/diagnostics.en.md) before checking domain lock, schema, WAL and essential tables. Distinguish initialization, original restart and [offline restore](persistence.en.md). Never replace a missing known database with an empty domain. On corruption serve verified read-only ranges.
+1. Start independent [diagnostics](../contracts/diagnostics.en.md). Check the domain lock, active directory pointer and format compatibility per the [storage contract](persistence.en.md) before WAL and key tables. Distinguish creation, restart, format upgrade and offline restore. Never replace a missing database with an empty domain. Offer only verified read-only access on failure.
 2. Load active Settings, withdrawals, outstanding Action records and Scope holds and fences. Reconstruct conflict checks before new dispatch. If scope is ambiguous, withhold affected capabilities conservatively. Check command receipts before retries. Queries and diagnostics remain available while fencing recovers.
 3. Recover [Main](../modules/main.en.md) active slot, waiting turns, Input, Feedback and [Work](../modules/consciousness.en.md) through indexes. Atomically park Active work with unresolved dependencies and retain its inputs. Inspect [Call](../modules/provider.en.md) slots for sends and saved replies, check individual tool receipts and then rebuild unsent requests. Reassembly retains forced gaps.
 

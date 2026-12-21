@@ -20,7 +20,8 @@ sequenceDiagram
     U->>M: Original request
     M->>C: Resolve recipient and corrections
     C-->>M: Authorized source spans
-    M->>I: Accept delivery and reporting obligations
+    M->>I: conscious_update to Work.accept for delivery and reporting
+    I-->>M: Committed acceptance receipt
     M->>S: Register TaskSpec and due rule
     S-->>M: Task and schedule receipt
     M-->>U: Confirm exact scope and time
@@ -34,6 +35,8 @@ sequenceDiagram
 ```
 
 1. **要求与接受。** [Main](../modules/main.zh-CN.md) 受理原文并分配 Input。若“明早”缺少可用时区或约定时点，先澄清。核对[事项](../modules/consciousness.zh-CN.md)、[事实](../modules/world.zh-CN.md)和[历史](../modules/log.zh-CN.md)后才能固定目标。若历史被强裁，[Context](../modules/context.zh-CN.md) 在实际请求给出缺口和读取入口。接受承诺须登记交付和汇报两个条件。
+
+   经 conscious_update 把条件交给 [Work](../modules/conscious-work.zh-CN.md)，收到接受回执才可正式确认。流式草稿不能代替接受，未接受也不应结掉独立查询。原请求包含交付和汇报两个相关条件，独立输入分别认领。
 2. **委托与触发。** 用 schedule_create 原子创建[任务](../modules/task.zh-CN.md)和[计划](../modules/scheduler.zh-CN.md)。不额外调用 task_create。若此时崩溃，仅有承诺时显示“尚未安排”，有回执才显示具体时间。到期后核对条件并生成唯一执行，派发前复查新更正。收件人已变则冻结旧目标，重新确定范围。
 3. **工具与效果。** [Execution](../modules/execution.zh-CN.md) 经 [Scope](../modules/scope.zh-CN.md) 取得资源，由 [Action](../modules/action.zh-CN.md) 记录派发意图。[内置 Executor](../modules/executor.zh-CN.md) 用自己的工具整理并发送。外部接单只能证明已交付委托。若收到清单正文但发送回执丢失，保留已完成部分，Main 可报告“已整理，发送待核查”。
 4. **反馈与结清。** 取得匹配渠道、目标和内容版本的回执后，执行才可按约定结算。Main 取得非 Master 反馈，重新核对原要求和最新结果，发布报告。凭效果与报告两份证明结清。报告后、结清前断电，按发布键查原报告再补结清，禁止重复发送。

@@ -42,7 +42,7 @@ stateDiagram-v2
 ```
 
 1. **Submit.** Pin the start via snapshot, subscribe to sync and submit via main.accept. Persist the external question mapping to domain, takeover, principal and command_id. Bind input_id and authorized transaction token on receipt. Resolve disconnects by the original key. Remain uncertain until absence is proven. End tracking on generation or takeover changes without cross-domain resubmission.
-2. **Receive.** Follow input_id through claim set, turn_id and disposition in sync to the committed public MainLog answer event. Deduplicate by that event and collect the complete authorized answer projection and version, paging large replies at the same revision. Preserve batched membership and shared answers. Leave individual attribution undecidable if ambiguous. Never match by timing or text. Previews, notices, feedback, tool results and provider completion cannot establish a public reply. Preserve park reasons and distinguish withdrawal, rejection, no-answer disposition, restricted answer and timeout. A deadline ends observation only. Record late results separately without cancelling work.
+2. **Collect.** Follow input_id → turn_id → disposition → published MainLog reply. Independent requests have separate turns and dispositions. Deduplicate by publication event and collect one revision across pages. Never match by order or wording. Track drafts, tool results, acceptance receipts, notices, feedback and model output separately from official answers. Separate parking, withdrawal, refusal, no reply, restricted and timed out. Cutoff ends observation only. Record late outcomes separately.
 3. **Trace.** The observer follows committed logs via sync and reads evidence.list by input, causal event and object revision across turns and derived work. Bound evidence at the prespecified cutoff by snapshot watermark and log segment ends. For each assertion record support, contradiction or UNKNOWN with evidence. Count pending work, incomplete records and failed results separately. An answer can be valid with insufficient evidence of internal use. An answer does not establish delegated completion.
 
 ## Log contract
@@ -66,6 +66,8 @@ Project stored results from immutable responses and permitted ranges on demand. 
 ## Required detail by module
 
 Decision and attempt fields apply to each row. Reference requests and stored results. The preceding section defines the sole visible output extension. Version event types, stages and completeness conditions by module. Mark absent capabilities unsupported.
+
+Cross-module checks use original inputs and event causality. In authorized views correlate unit coverage, turn dispositions, draft visibility, Work acceptance and disputes, GroupId closure order, shared residency revisions, prefix checks and invalidations, expired call predecessors and renewal decisions, outcome occurrences and individual Actions. Use the sources below and [Store diagnostics](diagnostics.en.md) without replaying decisions or adding writer interfaces.
 
 | Module | Required questions and evidence |
 |---|---|

@@ -4,6 +4,8 @@
 
 Ordinary [Main](main.en.md) replies enter MainLog. Proactive master_notify uses Notification.queue to commit a local inbox entry and visible event. Both reference published content without implicit external push or grants to other material. [Execution](execution.en.md) requests Main to commit Feedback atomically. Required notices publish automatically as specified below. Main reports other results separately.
 
+Keep streamed drafts and unaccepted commitments out of notifications. Confirm commitments only against a committed [Work](conscious-work.en.md) acceptance receipt, scope and current visibility. The receipt grants no notice rights. Verify confirmation display, proactive publication and Master read separately.
+
 ```rust
 struct Notice { id: NoticeId, origin: Ref, purpose: Ref, occurrence: Ref, body: ObjectRef, related: Vec<VersionRef> }
 enum Receipt { ChannelAccepted(ChannelId, Proof), Presented(ClientId), Read(PrincipalId) }

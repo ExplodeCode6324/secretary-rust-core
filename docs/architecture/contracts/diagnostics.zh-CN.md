@@ -19,6 +19,9 @@ Supervisor 在独立控制路径消费有期限的探针、进度和实际失败
 | turn_id, step, wait, dependency, next_action | 解释是等待用户、授权、能力、配额、容量或操作核查，提供可用的直接入口 |
 | request_id, attempt_id, checkpoint, context_status, manifest, budget | 分开展示试算、实际退出、实发和回读证据。按权限展开缺口和下一页 |
 | task_id, execution_id, action_id, effect, process, holds, proofs | 分开结论、资源占用、外效和进程。可核查时列明入口，否则标注未知 |
+| input_seq, potential_scope, pending_ranges, verified_through | 仅向获权方展示阻断依据与 input.review 入口，区分语义待核、证据缺失和等待授权 |
+| free_bytes, low, high, batch_bytes, observation_gap | [低水位](../system/persistence.zh-CN.md)停写、恢复探测与权威失写分列。无法取样或记录缺口时保留未知 |
+| reader_age, wal_pages, checkpointed_pages, busy | 按同一 WAL 代比较推进，换代或截断重新取基线。持续无进展触发限读与核查，独立验证写入继续 |
 
 验收同时挂起 Working view 与索引，令主会话达到容量上限。诊断须显示三个独立问题，保留输入、只读原件和修复入口。读页可用的旧组仍可安全退出。修复后验证健康代次变化、受影响请求继续及重复错误合并。再模拟不可写，确认独立出口能报告未受理且不产生新派发。
 

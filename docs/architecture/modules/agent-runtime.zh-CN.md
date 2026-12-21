@@ -21,12 +21,19 @@ trait AgentRuntime {
 flowchart TD
   R[Resolve step] -->|No slot| B[Build Context]
   R -->|Prepared| S[Check and send]
+  S -->|Expired with no send| E[Close and wait for Master]
+  R -->|ExpiredUnsent| E
+  E -->|call.renew validated and successor prepared| R
   R -->|Sending after crash or Uncertain| V[Verify attempt]
   R -->|Saved| P[Interpret saved response]
   B -->|Prepared| S
   S -->|Saved| P
   P -->|Complete calls| T[Resolve each tool receipt]
-  T -->|Group complete| N[Commit next step]
+  T -->|All results settled| G[Commit closure delta and step]
+  G -->|Committed| N[Next step]
+  G -->|Revision conflict| D[Reload residency and reuse receipts]
+  D -->|Revalidated| G
+  D -->|Missing proof or retry limit| W
   N --> R
   P -->|Final| F[Validate and publish via owner]
   V -->|Response recovered| P
@@ -43,7 +50,7 @@ flowchart TD
 | Saved 文本 | 先检查终止原因和角色结果合同。拒绝或截断不触发工具。Main 校验答复与承诺，任务交 Execution 验收。发布键为所有者和响应 ID，断电后只补未发布项 |
 | Saved 工具组 | 校验所有调用的完整性、唯一 ID、冻结 schema 和参数，按原顺序处理。未知工具、权限变化或坏参数给类型化拒绝，禁止回退到猜测的命令。并存正文仅作草稿 |
 | 组内断电 | 逐项查原回执，复查可见性，补齐协议。未派发项重验现权，未明项核查。不可拆组发送或绕过等待先执行后项 |
-| 组已闭合 | 同笔保存有序结果引用、步骤前移和所有者修订。新步骤重新评估窗口、工具和依据。指导或撤回改变已存调用时保留原件，未做部分明确拒绝再重新规划 |
+| 组已闭合 | 以 GroupId 与当前驻留修订提交[闭合增量](context.zh-CN.md)，同笔保存有序结果、步骤前移和所有者修订。竞争失败从最新修订重算，原 Call、Saved 和工具回执不变。指导或撤回改变已存调用时保留原件，未做部分明确拒绝后重拟 |
 
 ## 工具分派和反馈
 
@@ -54,7 +61,9 @@ flowchart TD
 
 ## 模型可见边界和验收
 
-固定系统规则取自角色章和 Context，动态输入包括受信来源、有效工作范围、当前指令、必要依据、工具结果及未读范围。模型可规划和请求工具，不能修改权限、复写 Core 的标识或将未决结果标为成功。最终答复中声明的承诺必须有结构化接受项或已有回执。strict 下新增接受与 conscious_update 遵守相同审批，不得借文本绕过。 [Main](main.zh-CN.md) 在首次承诺发布时同笔消费所需批准并登记 Work。审批未决则停放。拒绝、撤销、过期或失配时不发布草稿，按未接受说明结案。
+固定指令和动态视图按 [Context](context.zh-CN.md) 分区。模型不能改权限、分配身份或将未决结果标为成功。语义待核时由模型选择 Core 提供的单元 ID，宿主复核原件、分段版本与完整覆盖。Saved 格式错误沿原轮有界纠错，保留未决范围和已成功工具，禁止重发原调用或另起分类循环。
+
+[Main](main.zh-CN.md) 首次承诺只经 conscious_update → Work.accept，按当前策略同笔消费必要批准并写接受回执。待批停放，拒绝、撤销、过期或失配按未接受说明结案。流式草稿不能确认承诺。最终答复只能引用已提交回执，已有承诺不重复审批，未登记文字不自动产生授权。独立输入分轮，拒绝不清除其他轮的责任。
 
 **断点练习。** 同一响应先创建任务，再发本地通知。创建已提交，协议结果未写完时断电。重开先按原键找到任务，禁止新建第二个。若通知此时需要批准，停在第二项。收到匹配决定后完成或返回拒绝，按原顺序交齐两项再产生下一请求。分别检查业务行数、审批、协议消息和实际请求。
 
@@ -79,3 +88,5 @@ struct Allowance {
 轮 A 停放时固定其未闭合组、原始调用顺序、逐项执行结果和继续位置。独立轮 B 只装入自己的组与可见的闭合历史，不装入 A 的悬空调用或孤立结果。B 即使使用同名工具、相同 tool_call_id，也不能提供 A 的配对结果。若协议依赖共享远端会话而无法隔离，禁用该续接方式，按各轮已存内容重新编码。无法独立编码时返回 Unsupported，展示兼容配置和[重拟或结束](main.zh-CN.md)入口。
 
 A 恢复时，先按其原检查点和原协议解释 Saved。已有回执直接复用，未决先核查，未做项逐一验权。需要换窗才能继续时，可以先按原协议在本地完成核查和配对，不为此发模型请求或越过其他依赖。尚不可闭合则继续等待。下一次发送前在当前窗口代次核权限、原件与更正，整组连续编码。B 的相关结论只可在组外按来源引用，不能覆盖 A 检查点。对最终编码反查调用、顺序及结果全匹配。缺项、重复、错配或不受支持时不发，保留检查点并展示补证、切换或结束路径。
+
+A 的旧 retained 只供核查。对当前 Residency 复验已提交退出与软重置，再按 GroupId 去重。A 合入时失配只重算本次增量。未闭合组按原身份保留在所属步骤，补齐前不得进入任何待发请求。Context 关闭组时保留原输入序和来源时间，不能把闭合顺序当成指令生效顺序。

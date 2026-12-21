@@ -20,7 +20,8 @@ sequenceDiagram
     U->>M: Original request
     M->>C: Resolve recipient and corrections
     C-->>M: Authorized source spans
-    M->>I: Accept delivery and reporting obligations
+    M->>I: conscious_update to Work.accept for delivery and reporting
+    I-->>M: Committed acceptance receipt
     M->>S: Register TaskSpec and due rule
     S-->>M: Task and schedule receipt
     M-->>U: Confirm exact scope and time
@@ -34,6 +35,8 @@ sequenceDiagram
 ```
 
 1. **Request and acceptance.** [Main](../modules/main.en.md) accepts the original as Input. Clarify “tomorrow morning” if time zone or exact time is unresolved. Check [items](../modules/consciousness.en.md), [facts](../modules/world.en.md) and [history](../modules/log.en.md) before fixing the target. After forced eviction [Context](../modules/context.en.md) exposes gaps and read paths in the actual request. Acceptance records both delivery and reporting criteria.
+
+   Submit both criteria to [Work](../modules/conscious-work.en.md) via conscious_update. Require the acceptance receipt for confirmation. Streaming drafts cannot accept, and refusal cannot dispose of independent queries. Delivery and reporting are linked criteria of this request. Claim independent inputs separately.
 2. **Delegation and trigger.** Use schedule_create to create [task](../modules/task.en.md) and [schedule](../modules/scheduler.en.md) atomically. Do not also call task_create. After a crash show “unscheduled” if only the obligation exists. Show a time only with a receipt. Check conditions at due time and create a unique execution. Recheck corrections before dispatch. A changed recipient freezes the old target pending new scope.
 3. **Tools and effects.** [Execution](../modules/execution.en.md) obtains resources through [Scope](../modules/scope.en.md). [Action](../modules/action.en.md) records dispatch intent. The [native Executor](../modules/executor.en.md) prepares and sends via its own tools. External job acceptance proves delegation only. If the list arrives without a send receipt, retain partial progress. Main can report “Prepared, delivery awaiting verification.”
 4. **Feedback and discharge.** Settle against the agreed criteria only with matching channel, target and content revision evidence. Main receives non-Master feedback, checks original requirements and latest result and publishes a report. Discharge against both proofs. If interrupted after reporting, look up publication by key and finish discharge without resending.
