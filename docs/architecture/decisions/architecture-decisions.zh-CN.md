@@ -1,10 +1,56 @@
-# 旧保证如何进入 Rust Core
+# 架构决策记录
 
-[架构入口](README.md) · [English](legacy.en.md) · [实现审计](../audit/implementation.zh-CN.md) · [故障与反馈](../audit/README.md)
+[总览](../README.md) · [English](architecture-decisions.en.md) · [审计证据](../../audit/README.md) · [实现差异](../../audit/implementation.zh-CN.md) · [性能](../../audit/performance.zh-CN.md)
+
+本页集中记录历史原因和替代保证。D 编号对应架构选择，后附工具、规则原号和旧状态的逐项去向。新系统的运行合同以链接中的规格为准。任何改变保证的修订都须同步修改对应决定、模块和验收断言。
+
+依据为 [旧 main][M]、[送测版][F]、[WP01 反馈](../../audit/README.md)与[封存核验](../../fix/2026-12-21-issue4-wp02/record.zh-CN.md)。A、B、P、X 编号沿用审计。故障数字限对应批次。下表代价是设计判断，性能与记忆收益待测。
+
+## 取舍与代价
+
+| ID · 原意和证据 | 决定及替代保证 | 承担的代价 |
+|---|---|---|
+| D01 · 旧 [#150][old] [#151][split] 拟以更名和迁移保留连续性。P04–05 暴露启动及写入成本 | 保留用户流程，废弃旧库更名、运行依赖及 DTO 兼容前置。采用[独立 Rust 进程](../system/dependencies.zh-CN.md) | 不自动导入原域，进程故障需要整体重启 |
+| D02 · A01 的 helper 和 ACK 保护持久确认，但回复丢失仍要对账 | 重写为 [SQLite 事务与不可变 CAS](../system/persistence.zh-CN.md)，保留单写和幂等 | 跨介质需发布协议和一致快照，单写需限制长事务 |
+| D03 · A02、B01–02b、B11 的全会话阻断保护未决输入，却牵连无关对话 | 保留唯一 [Main](../modules/main.zh-CN.md)，重写为按轮停放和[原生循环](../modules/agent-runtime.zh-CN.md)。实际业务操作交任务 | 续办要核对停放后的新输入，委托增加一次交接 |
+| D04 · A01、X02 需要区分执行细节、主线和原件 | 保留逻辑分流。[Log](../modules/log.zh-CN.md) 强化跨流定位、原文分页与执行器离线读取 | 长期保留目录和引用，每页重新检查访问权 |
+| D05 · A06、B04 普通退出等完整周期及索引，强裁却可缺回读依据 | 废弃周期门槛。[Context](../modules/context.zh-CN.md) 逐组证明可回读，强裁仅放宽近期保护。降级禁强裁 | 必要内容放不下时单步暂停 |
+| D06 · [送测提示][hint] 仅通告可能发生裁剪。29 次退出中 28 次混合。X02 的 10 个退步样本答前未见读页，因果未证 | 重写为[请求内可见缺口](../modules/context.zh-CN.md)、稳定指令、跨轮清单及关键决定的证据检查 | 占用请求预算，增加必要读页，不能保证模型理解 |
+| D07 · A04 的事项、承诺、投影与驻留共用工作记忆。遗漏可能被误当不存在 | [conscious](../modules/consciousness.zh-CN.md) 内分 Items 和 Board。保留首次接受证据，废弃独立 Ledger 命名和看板写权威的路径 | 上层只能通过事项命令修改义务，视图须核修订 |
+| D08 · A04、X03、X05 中历史陈述、纠正和当前事实可能分歧 | [World](../modules/world.zh-CN.md) 持久记录接受、双时点与补偿，禁止从摘要重判已接受事实 | 争议保留待定，派生内容需跟踪依赖 |
+| D09 · B05、B05a、P03 模型填机械字段、失败重试及维护耦合 | [维护](../modules/maintenance.zh-CN.md) 分段增量，Core 配 ID。[索引](../modules/index.zh-CN.md) 独立追赶，无强制向量服务 | 需展示缺段与过期版本，语义冲突不能机械修复 |
+| D10 · A03 的多种等待和初始化分支负责防止漏派重派 | [Task](../modules/task.zh-CN.md) 拥有目标，[Scheduler](../modules/scheduler.zh-CN.md) 仅触发，统一等待原因并持久去重 | 重叠与漏触发需 Master 决定 |
+| D11 · A07、B07–08 的程序退出和外部回执表达能力不同 | [Execution](../modules/execution.zh-CN.md) 按验收条件裁定，[Executor](../modules/executor.zh-CN.md) 声明真实能力，保留原生身份 | 无法证明内部步骤，失联可能需人工处理 |
+| D12 · A03、B06 重复目标、未知效果、进程和许可相互影响 | [Action](../modules/action.zh-CN.md) 分开效果与进程，[Scope](../modules/scope.zh-CN.md) 唯一管占用。允许停止跟进，保留隔离 | 风险长存时原目标仍不可重用 |
+| D13 · B03、P01–03 多帧缺字段、估算偏差与重试放大 | [Provider](../modules/provider.zh-CN.md) 按帧协议取证，预算与发送同体，响应先存，未知不补零 | 每种协议需独立校验，估算仍会误差 |
+| D14 · A05 设置申请可能依赖语义重建 | [Settings](../modules/settings.zh-CN.md) 切生效版本，已发按原版，派发验现权 | 保留历史解码能力，不兼容工作单独隔离 |
+| D15 · A01、B05b 展示截断导致证据不全 | [客户端](../contracts/client-api.zh-CN.md) 固定快照分页，[通知](../modules/notification.zh-CN.md) 区分发布、展示和已读，[诊断](../contracts/diagnostics.zh-CN.md) 独立 | 需支持重同步与全量取证 |
+| D16 · B09–11、X01–05 的执行、评分和适配缺口不同 | [测量](../contracts/measurement.zh-CN.md) 与业务隔离，保留所有分母和未知 | 可能没有可比较的配对成绩 |
+
+## 旧 Main 工具的去向
+
+[旧 main][mt] 与[送测版][ft] 静态定义各 16 项。下表将它们映射到 [14 项新工具](../modules/main.zh-CN.md) 和直接管理入口。名字不构成兼容承诺。
+
+| 原入口 | 新入口和边界 |
+|---|---|
+| memory_state, memory_update | conscious_query, conscious_update。看板离线仍可用 |
+| memory_candidate_resolve | 事项走 conscious_update，事实走 world_propose。须批准的决定经管理端 |
+| memory_search, memory_list, memory_read | world_search 与 log_recall 分域，log_list、log_read 确保无索引直读 |
+| memory_propose_change, memory_undo_change | world_propose 提案及补偿，按现权审查 |
+| scope_import, scope_query | 授权管理端导入，task_query 发现许可范围 |
+| task_propose, task_query, task_control | task_create, task_query, task_control。无隐式重派 |
+| schedule_wakeup, cancel_wakeup | schedule_create, schedule_control，新增 schedule_query |
+| MasterInteract | master_notify 只发布本地通知 |
+
+[hint]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/instructions.ts#L23
+[mt]: https://github.com/ExplodeCode6324/Secretary/blob/6b12f72597a1ca78cfd7f071fb059225f49cfe5e/src/pi_secretary/src/main-tools.ts
+[ft]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/main-tools.ts
+[old]: https://github.com/ExplodeCode6324/Secretary/issues/150
+[split]: https://github.com/ExplodeCode6324/Secretary/issues/151
 
 按旧 [main 规则][M] 和 [冻结规则][F] 的原编号裁定。两版各 26 条，第 12、13 条的范围有变化。main 要求新退出具备完整周期证明，冻结版限定为普通退出，另为超窗裁剪举证。[冻结提示与退出说明][P] 和 [诊断合同][D] 中的压力判定、移出与实际请求分别取证。下表规定 WP03 应继承的验收语义，不宣称 Rust 已通过旧测试。
 
-**保留**指保留语义并重新实现。**重写**指调整行为或责任边界。**废弃**指取消原约束，表内仍指出需要独立保护的事实。A、B、X、P 编号指向 WP01。目标合同分别见[存储](storage.zh-CN.md)、[运行时](runtime.zh-CN.md)、[记忆](memory.zh-CN.md)及[验收](acceptance.zh-CN.md)。
+**保留**指保留语义并重新实现。**重写**指调整行为或责任边界。**废弃**指取消原约束，表内仍指出需要独立保护的事实。A、B、X、P 编号指向 WP01。目标合同分别见[存储](../system/persistence.zh-CN.md)、[运行时](../modules/execution.zh-CN.md)、[记忆](../modules/context.zh-CN.md)及[验收](../contracts/invariants.zh-CN.md)。
 
 ## 逐条裁定
 
@@ -29,8 +75,8 @@
 | 17 通知 | 重写 · A01 B02b | Notification 分开记录渠道接受、逐客户端展示和首次已读。外发若启用走 Action，取消固定四次重发，渠道失联不伪造已读。 |
 | 18 迁移表 | 废弃 · A01 A03 | 取消运行时读取旧 JSON 状态对作为准入。各领域以类型化命令检查前态、修订和证据，拒绝非法组合，离线还原也核验关系。 |
 | 19 执行指导 | 重写 · A03 A07 B08 | Execution 关联指导和受影响轮次。内置在继续前核对旧响应及新指导，外部分记可证阶段。缺确认保留未知，禁止捏造采用或统一判失败。 |
-| 20 事项承诺 | 重写 · A04 B05a | Ledger 从首次接受起独立保存来源、修订和剩余义务。稳定操作去重，任务进展不自动结清。终态重开须更新的 Master 依据。 |
-| 21 有界投影 | 保留 · A04 B05b | Consciousness 可省略，Ledger 允许按版本查全。只读不刷新活动。删除固定槽数与字节数，跨页仍须证明完整性。 |
+| 20 事项承诺 | 重写 · A04 B05a | conscious::Items 从首次接受起独立保存来源、修订和剩余义务。稳定操作去重，任务进展不自动结清。终态重开须更新的 Master 依据。 |
+| 21 有界投影 | 保留 · A04 B05b | conscious::Board 可省略，conscious::Items 允许按版本查全。只读不刷新活动。删除固定槽数与字节数，跨页仍须证明完整性。 |
 | 22 条件 | 保留 · A03 P04 | Schedule 根据实际观察区分满足、不满足、未知，派发前复查。结果、原因、指纹与证据不变时不改修订或重复通知。 |
 | 23 冻结读取 | 保留 · A04 A06 X03 | Log 与 World 固定成员范围，逐页重验权限、撤回与完整性。空页可续，历史引用、缓存和索引不能复活撤回正文。Task 不继承 Main 读权。 |
 | 24 补读 | 重写 · A04 X02 | 维护区分补充阅读与必读范围。缺读须标明，发布前重核依据。读过不证明已接受事实、已处理全部来源或已经退出。 |
@@ -52,10 +98,10 @@
 | Authorization · PENDING / APPROVED / REJECTED / REVOKED / EXPIRED / CONSUMED | Approval 受理后凭匹配决定授予或拒绝。撤销与到期同归 Invalidated 并留原因。派发事务消费一次，失效或已消费均须重新申请。 |
 | AttachmentImport · PENDING / READY / FAILED | 可选导入由 Log 来源入口管理。预留后验证 CAS 才可引用，明确失败释放预留，存疑按原 ID 对账。未启用则明确拒绝。 |
 | Feedback · QUEUED / DELIVERED / HANDLED / SUPPRESSED | Main 排队后原子关联唯一输入，处理进度读该输入。无效提示记原因抑制，避免维护第二份已处理状态。 |
-| MemoryItemState · OPEN / COMPLETED / CANCELLED | Ledger 的 Open 可按证据追加进展。范围结清转 Fulfilled，有权撤销转 Cancelled。重开见第 20 条。 |
-| MemoryCommitment · OPEN / COMPLETED / CANCELLED | 同由 Ledger 按第 20 条迁移。承诺保留接受依据与履行条件，不能由看板或任务终态代替。 |
+| MemoryItemState · OPEN / COMPLETED / CANCELLED | conscious::Items 的 Open 可按证据追加进展。范围结清转 Fulfilled，有权撤销转 Cancelled。重开见第 20 条。 |
+| MemoryCommitment · OPEN / COMPLETED / CANCELLED | 同由 conscious::Items 按第 20 条迁移。承诺保留接受依据与履行条件，不能由看板或任务终态代替。 |
 
-[图片附件][I] 若启用，继续预留容量、校验原件、保护在途输入。沿用 K=0，后续新轮只见元数据，显式复用才重新送图。撤回前核实无在途交付及冲突。诊断保留只读与稳定请求证据，废弃配置升级必等记忆重算、旧 DTO 和副本同步前置（A05）。新增的直接读回、局部恢复、真实能力及完整分页保证见[验收](acceptance.zh-CN.md)。
+[图片附件][I] 若启用，继续预留容量、校验原件、保护在途输入。沿用 K=0，后续新轮只见元数据，显式复用才重新送图。撤回前核实无在途交付及冲突。诊断保留只读与稳定请求证据，废弃配置升级必等记忆重算、旧 DTO 和副本同步前置（A05）。新增的直接读回、局部恢复、真实能力及完整分页保证见[验收](../contracts/invariants.zh-CN.md)。
 
 [M]: https://github.com/ExplodeCode6324/Secretary/blob/6b12f72597a1ca78cfd7f071fb059225f49cfe5e/docs/invariants.md
 [F]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/docs/invariants.md

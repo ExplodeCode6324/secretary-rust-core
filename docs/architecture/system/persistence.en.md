@@ -1,6 +1,6 @@
-# Authority, transactions and offline recovery
+# Transactions, authority and originals
 
-[Architecture](README.en.md) · [中文](storage.zh-CN.md) · [Basis A01–05](../audit/implementation.en.md)
+[Architecture](../README.en.md) · [中文](persistence.zh-CN.md) · [D01–D02](../decisions/architecture-decisions.en.md)
 
 ## Who can establish a fact
 
@@ -12,21 +12,21 @@ One local Rust process serves one data domain. An owner is the sole module that 
 | Log | append adds MainLog, TaskLog or system events and source_id. withdraw versions withdrawal | Order and source catalog are original records. Isolate dependencies on missing originals. Append failure blocks writes |
 | Main | accept, claim, park, finish own the single session, Input, Turn and Feedback. Claim binds a turn, settlement includes reply or explicit disposition | Inspect open queue and checkpoints by session. Retain claimed inputs on failure |
 | Context | checkpoint / evict commit residency revision, group mapping and request basis | Restore from sources and last valid map. Missing groups pause this request |
-| Call | prepare, send intent, save own logical call, attempts, stop and actual response. prepare binds Context | Retrieve original request and response by slot. Uncertainty blocks dependents only |
+| Call | prepare, send intent, save, reconcile own logical call, attempts, stop and actual response. prepare binds Context or a maintenance segment | Retrieve original request and response by slot. Uncertainty blocks dependents only |
 | Scope | import / revise version resource boundaries and allowed roots. Only Scope writes root and target holds via acquire / quarantine / release | Read fixed root and current grants. Invalid scope pauses affected access |
 | Task | create / close record objective, acceptance, execution links and outcome | Core history joins Task and Execution rows. Unclear objectives block new runs |
 | Execution | create / observe / finish own run, native session, guidance, control progress, fixed root reference and delivery evidence. Main queues feedback at settlement | Query snapshot and TaskLog by execution_id. Contact loss fences affected runs and resources |
-| Action (Operation) | plan / dispatch / reconcile own dispatch, effect and process evidence including external executor start and control | Query intent, attempts and proof by action_id. Pending verification blocks duplicates and conflicts |
-| Approval | request / decide / consume bind operation, display digest, policy and resource revision. Consume with dispatch intent | Read decision and scope. Reevaluate expired or mismatched approvals |
+| Action (Operation) | plan / commit_local / dispatch / reconcile / settle own dispatch, effect and process evidence including external executor start and control | Query intent, attempts and proof by action_id. Pending verification blocks duplicates and conflicts |
+| Approval | request / decide / consume bind operation, display digest, policy and resource revision. Consume with local execution or dispatch intent | Read decision and scope. Reevaluate expired or mismatched approvals |
 | Schedule | arm / tick / cancel own schedule, occurrence and Wake. Fire with Execution creation or Main enqueue | Recover via due index and unique keys. Pausing leaves live work intact |
 | Settings | stage / activate own settings and instruction revisions, applications and active pointer | Resolve old request basis by version. Isolate incompatible dependencies |
-| Ledger | accept / revise / resolve own important non-task items and commitments. First acceptance commits with published commitment | Query directly by source or open obligation. No commitment claim on write failure |
+| conscious::Items | accept / revise / resolve own important non-task items and commitments. Commit acceptance no later than publication | Query directly by source or open obligation. No commitment claim on write failure |
 | World | accept / correct / retract append sourced decisions and current version including routes | Read as of a point and check current validity. Rebuild from decisions. Suppress untrusted facts on fault |
 | Maintenance | stage / advance store jobs, source sets, segments and validation progress | Recover saved steps by job. Keep gaps on failure |
-| Consciousness | publish swaps working view and coverage revision atomically | Rebuild from Ledger, tasks, Log and available World. Optional |
-| Index | build / swap own derived generation and watermark. Advance only with successful batches | Rebuild from source and fact versions. Enumerate directly when absent |
+| conscious::Board | publish swaps working view and coverage revision atomically | Rebuild from conscious::Items, tasks, Log and available World. Optional |
+| Index | build / advance / swap own derived generation and watermark. Advance only with successful batches | Rebuild from source and fact versions. Enumerate directly when absent |
 | Notification | queue / acknowledge store notice, channel acceptance, presentation per client and first read. Outbound sends use Action | Inspect actual receipts by notice. Keep local messages on channel failure |
-| Supervisor | observe / probe publish in-process health epochs. Best-effort system events on transitions | Rebuild from live probes and faults, start Unknown. See [fault contract](acceptance.en.md) |
+| Supervisor | observe / probe publish in-process health epochs. Best-effort system events on transitions | Rebuild from live probes and faults, start Unknown. See [fault contract](../contracts/diagnostics.en.md) |
 
 ## Commit protocol
 
@@ -35,19 +35,6 @@ One local Rust process serves one data domain. An owner is the sole module that 
 - Write large objects to private temporary files on the same filesystem. Compute SHA-256 and length, sync the file, atomically publish without replacement into digest-addressed CAS, then sync the directory and newly created parents. Reject links, non-regular files and path escapes. Verify existing objects too. Hold publication protection through settlement. Originals are immutable. References include digest, length, format and role. Verify before returning content.
 - Inside `BEGIN IMMEDIATE`, authenticate principal and domain, then look up unique (domain_id, principal, command_id). Matching route, canonical intent digest and expected version return the receipt subject to current access. Changed payload conflicts. For new requests recheck expected_rev, sources, grants, resources, references and unique business keys. Install row changes, Log events, reference edges, follow-up work and receipt, then COMMIT before acknowledgement or notification. Never wait on models, file transfer or children inside the transaction. Long commands return an acceptance receipt with an object ID. Query the object for outcome.
 - On ambiguous commit quarantine the connection, reopen and inspect receipt and transaction by original key. Re-enter only after proving no commit. Reconcile dispatched effects separately. Unreferenced objects establish no state. Initially collect offline only with writes stopped and no publishers, backups or readers. Mark the full reference closure, quarantine orphans and rescan before deletion. Retain uncertain, unexpired or incompletely catalogued objects.
-
-## Logs and readback
-
-Each transaction has one tx_seq. Each event receives a unique increasing domain-wide event_seq, causal links and subject IDs. Write once to the owning stream. MainLog holds delegation, progress and result links. TaskLog holds the entire observable history under task_id and optional execution_id. System events cover configuration and faults. Join streams by correlation_id and event links, merge by event_seq. The executor registry lists current capabilities only. After removal navigate Task → Execution → event → source_id → original. Interpret native IDs only within an adapter and instance.
-
-- `log.list(stream, session_id?, task_id?, execution_id?, [from,to), after_seq?, cursor?, limit)` uses relational indexes. Filter by Core ingestion time in UTC, always sort by sequence. Pin a committed upper bound on page one. Protect cursors against tampering and bind domain, restore epoch, principal, filters, grant scope, bound and last scanned key. Return original membership count, visible entries or permitted gap markers, next and done. Never disclose out-of-scope members or counts. Empty pages can advance. Changed grant scope, expired snapshots or forks return ResyncRequired.
-- `log.read(source_id, offset, max_bytes, cursor?)` pins identity and content version. Return total length, digest, actual byte range and next offset. Respect character boundaries and report minimum viable size on undersized text pages. Recheck origin, grants, withdrawal and source dependencies on each page. Withdrawal advances visibility generation atomically. Retain restricted originals and withdrawal records. Caches, old pages, summaries, tool results and exports cannot bypass controls. Invalidate and rebuild unsent requests containing stale references. Sent requests remain restricted audit material. Report MissingObject with permitted locators for actual gaps.
-
-## Configuration preserves the past
-
-Settings takes immutable candidates from Master (configuration, instructions, tool schemas, authorization policy and compatibility versions, with secret references only). Staged allows validation or withdrawal. Record rejection as Rejected and keep the old version. After validation compare the prior active revision, check local support and required settings, switch the pointer and emit the version event in one transaction. Preserve read-only history. Rebase conflicting submissions. Recover by pointer and receipt, leaving pending candidates inactive. Roll back by validating a new revision of known-good content. Never silently weaken or revert authorization.
-
-A new turn pins the active version when claimed. Executions and maintenance segments retain their own bindings. Tuning never waits for synchronous rebuilding. Old turns resolve saved responses and results under their original protocol. Each new dispatch rechecks current grants, scope, sources and capabilities at the durable dispatch-intent commit. This orders policy switches. Later revocation blocks future dispatch and requires separate cancellation and verification for released attempts. Isolate incompatible unreleased work and show the missing version. Supply a compatible reader or explicitly end and replan under the new version. Keep attempts and reconcile outstanding effects.
 
 ## Offline restore and reactivation
 

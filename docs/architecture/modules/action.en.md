@@ -1,0 +1,45 @@
+# Action · Authorization, effect and verification of one operation
+
+[Architecture](../README.en.md) · [中文](action.zh-CN.md) · [D12](../decisions/architecture-decisions.en.md)
+
+Action is the sole Operation record. Approval owns authorization decisions. Evidence separately establishes authorization, release for delivery, known effects and process termination. [Call](provider.en.md) owns model requests. Business tools and [Executor](executor.en.md) start and control use this module.
+
+```rust
+enum Approval { Pending, Granted(Decision), Denied, Invalidated(Reason), Consumed(AttemptId) }
+enum Action {
+    Planned(Intent), Aborted(Reason), InFlight(Attempt),
+    Reconciling(Attempt, Gap), Settled(KnownEffect, EvidenceSet),
+}
+enum KnownEffect { Applied, NotApplied, Partial(Coverage), NoEffectRequired }
+enum Process { NotApplicable, Unknown, Running(Instance), Stopped(Proof) }
+```
+
+## Identity and authorization
+
+`plan` binds action_id, principal, invocation identity, canonical argument digest, sources and revisions, target preimage, expected effect, checks and deadline. A model tool key is (response_id, ordinal, tool_call_id). Look up repeated keys and reject changed payloads with Conflict. Track external delegation targets by launch action and target ordinal. Query by action_id for dispatch, authorization, resource references, observed effects and process state.
+
+- default permits operations within authorized scope. Only Master enables strict, requiring a one-use decision per native model tool invocation including reads, delegation and notices. Mechanical checks and direct Master queries do not recursively seek approval. Models cannot approve. Record external executor approval separately.
+- Approval.request creates Pending with displayed actor, target, scope, arguments, effect, risks, revisions and deadline. Only accept Master’s decision through the [client](../contracts/client-api.en.md) with matching expected_rev and display digest. decide moves Pending to Granted or Denied. Revocation, expiry or invalid binding moves Pending or Granted to Invalidated. Denied, Invalidated and Consumed are terminal. AwaitingApproval includes an ID.
+- consume only moves Granted to Consumed in the tool transaction against a unique attempt. Async delegation acceptance and subsequent start are distinct. At start revalidate the delegation receipt, frozen content and current policy. Obtain fresh authorization for expired or uncovered decisions without consuming old approval again. Authority cannot cross targets, substitute payloads or expand itself.
+
+## Atomic boundaries
+
+| Action command | Transitions, evidence and events |
+|---|---|
+| plan / abort | Create Planned with IntentSaved. Rejection, cancellation or invalidation before release permits Aborted with reason and no permit. Terminal state is read only |
+| commit_local | Planned → Settled. Commit authority, domain change or authorized read reference, tool receipt and event together. Queries leave subjects untouched. Cannot apply to external effects |
+| dispatch | Planned → InFlight. Store attempt, execution or turn, Scope claim references, available process token and DispatchCommitted together. Deliver only after commit |
+| reconcile | InFlight → Reconciling with VerificationNeeded on disconnect, missing result at restart, conflicts or inadequate proof. Allow supplemental evidence, verification and separately tracked control. Timeout cannot change effects |
+| settle | InFlight or Reconciling → Settled with EffectEstablished. Require proof covering the full target. Settled forbids dispatch but allows further process evidence |
+
+Both execution paths recheck current [settings](settings.en.md), role, sources and withdrawals, capabilities, [Scope](scope.en.md), target versions and control revision at commit. Missing required historical evidence returns MissingEvidence naming gaps and bars dispatch. Issue no permits after revocation. Separately cancel and verify released attempts. Remote preconditions require actual target support with the operation. Reject writes requiring unsupported conditional guarantees.
+
+Only a successful commit path constructs a `DispatchPermit` bound to attempt, executor, target and payload digest. Consume once by move. No copying or reconstruction from storage. Tracking targets receive no permit. Resolve ambiguous commits by the original receipt. Never replace permits for surviving InFlight records.
+
+## Legal effect and process combinations
+
+- Planned and Aborted have no outstanding effect or process. InFlight and Reconciling imply Unknown effect. Settled accepts proven full application, full non-application, partial application with proven unapplied remainder or no required effect. Keep Reconciling for any unknown portion. Read success requires separate evidence even without business effects.
+- Process-free attempts stay NotApplicable. Process attempts start Unknown. Verify Running or Stopped by launch token and native instance. PID alone is insufficient. Running may return to Unknown after disconnect or reach Stopped on proof. Stopped requires non-start or termination evidence and ends that instance. Known effects can coexist with live processes, retaining conflicting holds.
+- Reopen against the same attempt, target preimage and postimage and channel evidence. Only proven non-application with no possible late delivery permits a reauthorized linked Action. Under actual service idempotency guarantees recover the original receipt with the same key and payload within scope and lifetime. For partial application separately arrange approved remaining work only. [Discontinuation](execution.en.md) never clears uncertainty.
+
+**Acceptance.** Lose the receipt after a successful write and switch to strict. Fresh approval cannot substitute for verification. If restart proves application but process state remains unknown, settle only the effect. Scope can release under its guards after confirmed stop. Complete the original tool protocol without another write.

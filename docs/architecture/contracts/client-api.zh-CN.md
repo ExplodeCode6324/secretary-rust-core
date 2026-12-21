@@ -1,0 +1,39 @@
+# 本地客户端和同步协议
+
+[架构](../README.md) · [English](client-api.en.md) · [D15](../decisions/architecture-decisions.zh-CN.md)
+
+本地进程提供带身份校验的版本化请求与事件流。第一版通过受限本地套接字传递带长度的 UTF-8 JSON。TUI、自动化和 benchmark 共用应用入口。套接字不可用时启动器仍读取 stderr、退出原因和版本。管理权限由数据域所有者授予，单独给观测者只读权限，不开放公共监听。
+
+| 入口 | 请求与可见结果 |
+|---|---|
+| 生命周期 | 启动参数指定独立域和配置。status 返回版本、域、恢复代、就绪能力与故障。stop 停新工作并返回未决清单。重启再查 status |
+| command / receipt | 协议版本、域、command_id、意图、目标及适用的 expected_rev。返回受理、对象 ID、修订、tx_seq 或明确拒绝。超时凭原键查询。未确认输入仅显示为本地草稿 |
+| snapshot / sync | 一致读快照与事务水位。按域、恢复代、主体、授权过滤和水位后续传。按完整事务应用，重复事务忽略。过大事务发失效标记后重取快照。缺口、分叉、权限改变先清受影响缓存再重同步 |
+| log.list / log.read / evidence.list | 依[历史分页](../modules/log.zh-CN.md)。证据页固定对象修订及成员集合，带总数、范围、页摘要、完整集合摘要与结束标志。投影缺省、缺页、撤回与未知字段分开，无法验证完整性就不认证。展示上限不影响全量取证 |
+| diagnose | 按关联 ID 查模块健康、容量、任务结论、未决操作、原生续接、尝试及首错。只读查询不触发维护、刷新业务活动或泄露密钥 |
+
+保留 Main 连续对话、流式预览、原文分页、设置与指令、逐对象继续/核查和审批。TUI 常驻输入区、历史与非模态故障栏，区分排队、已认领、预览、已发布与未决。任务能力接入时增加委托、目录、证据、等待答复、指导和取消，调度接入时提供唤醒、漏触发处置和通知，语义能力接入时提供来源、纠正与撤回。能力未启用则显示原因。旧全会话 resume 改为按对象续办。图片附件、外部推送、研究专用工具和完整图形客户端留待后续，不承诺旧命令拼写、旧协议或原数据迁移。
+
+## 协议与直接控制
+
+每帧为 4 字节大端无符号长度和对应字节数的 JSON 对象。连接由本机身份和配对凭据绑定主体，禁止相信载荷自称的角色。握手确认协议版本、域、restore_epoch、最大帧长、可用能力和访问范围。超长或无效帧在受理前拒绝，大结果走分页。示例中的 ID 为示意。
+
+```json
+{"v":1,"domain_id":"d1","restore_epoch":3,"command_id":"c9","op":"main.accept","args":{"text":"列出未完成的承诺"}}
+```
+
+```json
+{"v":1,"command_id":"c9","result":"Accepted","input_id":"i42","revision":1,"tx_seq":81}
+```
+
+查询与写入使用不同入口。查询不生成领域活动。错误包括类型、关联键、可披露依据、是否需要先核查及下一入口。Conflict 要求重读，Unknown 要求按原身份核查，Denied 不反射敏感字段，Unsupported 标明不具备的能力。旧恢复代命令先拒绝再重同步，客户端不得对不明命令分配新键重试。
+
+| 人工入口 | 所需依据与效果 |
+|---|---|
+| turn.reply / resume, call.abandon | 问题 ID、修订与明确答复，或原调用与未知风险确认。放弃不宣告未收费 |
+| approval.decide, scope.import / revise, settings.stage / activate | Master 直接决定，检查目标版本、范围和展示摘要，不以模型输出代签 |
+| schedule.resolve, execution.discontinue, turn.discontinue | Master 指定漏触发和跳过或补办，或确认核查耗尽、未决清单和风险摘要。引用 [Execution](../modules/execution.zh-CN.md) 与 [Scope](../modules/scope.zh-CN.md)，不提供手动清空隔离的命令 |
+| action.verify, task.control, notification.acknowledge | 绑定原对象、问题或尝试及操作者。核查不能重做业务操作，展示不代表已读 |
+| log.withdraw, world.decide, items.resolve | 核验来源权限、目标修订和后继依赖。撤回立即限制读取，事实和义务各由所属模块决定 |
+
+**验收。** 在提交受理与回复之间断线，重新连接后按原键取得同一输入。同步时跨越大事务，验证旧快照不会混入半笔新状态。对同一命令伪造载荷、过期授权和恢复代，分别确认冲突、拒绝与重同步。

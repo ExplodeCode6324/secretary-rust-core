@@ -1,0 +1,37 @@
+# Invariants and falsifiable acceptance criteria
+
+[Architecture](../README.en.md) · [中文](invariants.zh-CN.md) · [D01–D16](../decisions/architecture-decisions.en.md)
+
+IDs are for [WP03][wp3]. Each row names the basis, protection observable under fault and actual progress required after recovery. All are specifications awaiting verification.
+
+| ID · Owner · Basis | Protection assertion | Proof of continued work |
+|---|---|---|
+| N01 Store / Log · A01 T01 | Power cuts across CAS publication, commit and receipt leave no dangling acceptance or duplicate command | Reopen to one result by key and export by source offline after repair |
+| N02 Call / Settings · A05 B02a T02 | Crash after saved success and switch. No resend or stale grant | Reuse old reply and execute once under current rights. New turn uses new version. Failed application keeps prior version |
+| N03 Context · A06 B04 X02 T03 | After two real evictions hang semantic services. Keep safe eviction and block forced steps even on mixed paths | On cold restart the model enumerates and pages both originals without search. Match to actual later requests. Restore forced eligibility only with health |
+| N04 Maintenance · B05 B05a T04 | Invalid IDs, quotations or structure leave view intact. Bound retries, keep tuning and chat | Fill only gaps and publish once. Separate publication, request adoption and answer time |
+| N05 Context / Provider · P02 T05 T06 | Huge inputs and tool results preserve protocol without unchanged loops | After resizing or segmentation match sent body to estimate input and resume pages without gaps after restart |
+| N06 Action · A03 B06 T07 | Lose receipt after write. Fence unknown effects without resend and verify successive overwrites per revision | Unrelated due task advances. Release after effect and process checks and handle remaining scope |
+| N07 Execution · A07 B07 B08 T08 T09 | Acceptance, pending approval and lost contact never imply completion. Unsupported control cannot succeed | Settle against objective after native or manual evidence. Find full history from Main after uninstall |
+| N08 Schedule / Main · A01 A03 T10 T14 | Duplicate triggers and restart cause no duplicate effective dispatch. TIMER lacks Master rights | Advance after missed-trigger decision and observe acceptance, display and read separately |
+| N09 conscious::Items / World · A04 X03 X05 T11 | Commitments survive board loss. Stale snapshots cannot revive superseded facts or closed tasks | After rebuild read corrected fact by effective time, settle obligation on evidence and publish report |
+| N10 Call / Log · B03 B05b T12 | Concurrent changes across 19, 20 and 21 items cannot mix versions. Missing interim usage preserves final values | Fetch complete revision or explicitly resync. Version late statistics without resend |
+| N11 Supervisor / Index · P04 P05 T13 | Backlog cannot starve Main. Stable polling creates no business events | Observe waits and resources. Resume contiguous progress without duplicate commits |
+| N12 Main / Call · B01 B02b B11 P03 | With quota 20 yield at 21. Separately test uncertain sends. Neither loses claim | Answer unrelated inputs. Resume original step with renewed quota. Investigate unknown requests first. Separate first fault from later refusals |
+
+
+**N13 · Scope / Execution (A03, B06, B08, extending T07, T09).** On permanent contact loss list verification history, unresolved targets and holds through the administrative interface. Reject stale or unauthorized discontinuation. Restart after Master confirms Discontinued. Check that task closure is possible, original effect remains unknown, resending with a different key fails and work on an independent root completes. After late proof clears risk verify Scope lifts the fence without repeating the original action. See [runtime](../modules/execution.en.md).
+
+[wp3]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/5
+
+## Cross-checking requests and authority
+
+| ID · Owner · Basis | Failure to prevent | Proof of progress |
+|---|---|---|
+| N14 Context / Call · D06 T03 | Log-only notices, false completeness after none and spoofed control blocks | Decode sent bodies for none, safe, forced and mixed. Cold-restart across requests 100–102. Verify gaps narrow after paging and return upon renewed omission. Independent answers still complete |
+| N15 Supervisor / Context · D05 T04 T05 | Mixed plan commits after degradation, dropping status to fit or endlessly shrinking pages | Change health epoch at commit and allow only safe cuts. Explain overflow without sending. Verify successful reassembly after recovery probe and progress |
+| N16 Main / Executor · D03 D11 T09 | Role escalation, elevated environment input or route registration changing approvals | Inspect actual tools. No file or send tools in Main, cross-domain queries in Task or tools in maintenance. Reject and approve distinct strict requests and complete a scoped delegation |
+| N17 Items / World · D07 D08 T11 | Board outage loses promises or cached receipts, export or dispatch bypass corrections or withdrawals | Read outstanding obligations directly after restart. Reject stale evidence after withdrawal. Reassess only with fresh valid requirements |
+| N18 Runtime / Scope · D12 D14 T02 T07 | Replay a whole response group or reissue a permit after an earlier call committed and a later one waits | Reuse first result on restart. Resolve second under current rights and advance once with a complete ordered group. Independent resources still progress |
+
+These are prospective requirements. WP03 should assign real entry, fault point, observation watermark and positive post-repair action to each. Decoding proves request content only. Inspect behavior and outcome separately for correct history use.

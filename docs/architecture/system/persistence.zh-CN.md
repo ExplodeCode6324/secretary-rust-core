@@ -1,6 +1,6 @@
-# 权威、事务与离线恢复
+# 事务、权威与原件
 
-[架构](README.md) · [English](storage.en.md) · [依据 A01–05](../audit/implementation.zh-CN.md)
+[架构](../README.md) · [English](persistence.en.md) · [D01–D02](../decisions/architecture-decisions.zh-CN.md)
 
 ## 谁能使一件事成立
 
@@ -12,21 +12,21 @@
 | Log | append 追加 MainLog、TaskLog 或系统事件及 source_id。withdraw 写撤回版本 | 顺序和来源目录为原始记录。缺原件隔离依赖项，无法追加等同失写 |
 | Main | accept、claim、park、finish 管唯一会话、Input、Turn 与 Feedback。认领绑定轮次，结算附回复或明确处置 | 按会话查未结队列及检查点，故障保留已认领输入 |
 | Context | checkpoint / evict 提交驻留版本、分组映射、请求依据 | 从来源和最近合法映射恢复，缺组暂停该请求 |
-| Call | prepare、send intent、save 管逻辑调用、尝试、终止与实际响应。prepare 绑定 Context | 按槽查原请求和响应。未知仅阻断该依赖 |
+| Call | prepare、send intent、save、reconcile 管逻辑调用、尝试、终止与实际响应。prepare 绑定 Context 或维护段 | 按槽查原请求和响应。未知仅阻断该依赖 |
 | Scope | import / revise 版本化资源边界与许可根。仅 Scope 经 acquire / quarantine / release 写根与目标占用、隔离和释放 | 读取固定根与当前许可。失效暂停相关访问 |
 | Task | create / close 记录目标、验收条件、执行关联及结论 | Core 历史目录由 Task 和 Execution 权威行联查。目标不明时禁止新执行 |
 | Execution | create / observe / finish 管尝试实例、原生会话、指导、控制进度、固定工作根引用及交付证据。结算时 Main 同笔入反馈 | 按 execution_id 查快照与 TaskLog，失联只冻结相关实例和资源 |
-| Action（即 Operation） | plan / dispatch / reconcile 管派发、效果和进程证据。此处也记录外部执行器的启动和控制 | 按 action_id 查意图、尝试与证明，待核状态限制重复及冲突动作 |
-| Approval | request / decide / consume 绑定操作、展示摘要、政策和资源版本。消费与派发意图同笔 | 读出决定和适用范围。过期或失配重新评估 |
+| Action（即 Operation） | plan / commit_local / dispatch / reconcile / settle 管派发、效果和进程证据。此处也记录外部执行器的启动和控制 | 按 action_id 查意图、尝试与证明，待核状态限制重复及冲突动作 |
+| Approval | request / decide / consume 绑定操作、展示摘要、政策和资源版本。消费与本地执行或派发意图同笔 | 读出决定和适用范围。过期或失配重新评估 |
 | Schedule | arm / tick / cancel 管计划、occurrence 和 Wake。触发与 Execution 创建或 Main 入队同笔 | 从到期索引和唯一键恢复。暂停不取消在途工作 |
 | Settings | stage / activate 管配置和指令修订、申请与生效指针 | 按版本读旧请求依据。局部隔离不兼容项 |
-| Ledger | accept / revise / resolve 管重要非任务事项与承诺，首次接受与公开承诺同笔 | 按来源或开放义务直接查询。写失败不得声称已承诺 |
+| conscious::Items | accept / revise / resolve 管重要非任务事项与承诺，首次接受不晚于公开承诺 | 按来源或开放义务直接查询。写失败不得声称已承诺 |
 | World | accept / correct / retract 追加带来源的决定及当前版本，含路由登记 | 按时点查历史并验当前有效性。按决定重建，故障停用不可信事实 |
 | Maintenance | stage / advance 保存作业、来源集合、分段与校验进度 | 按作业恢复已存步骤，失败留缺段 |
-| Consciousness | publish 原子换工作视图与覆盖版本 | 从 Ledger、任务、Log 与可用 World 重建。可省略 |
-| Index | build / swap 管派生代与处理水位，只有成功批次推进 | 以来源和事实版本重建。缺失时直接枚举 |
+| conscious::Board | publish 原子换工作视图与覆盖版本 | 从 conscious::Items、任务、Log 与可用 World 重建。可省略 |
+| Index | build / advance / swap 管派生代与处理水位，只有成功批次推进 | 以来源和事实版本重建。缺失时直接枚举 |
 | Notification | queue / acknowledge 保存通知、渠道接受、按客户端展示和首次已读。外发另走 Action | 按通知查真实回执。渠道失败保留本地消息 |
-| Supervisor | observe / probe 发布进程内健康代次，状态变化尽力附系统事件 | 由当前探针和故障信号重建，进程启动从 Unknown 开始。见[故障合同](acceptance.zh-CN.md) |
+| Supervisor | observe / probe 发布进程内健康代次，状态变化尽力附系统事件 | 由当前探针和故障信号重建，进程启动从 Unknown 开始。见[故障合同](../contracts/diagnostics.zh-CN.md) |
 
 ## 提交协议
 
@@ -35,19 +35,6 @@
 - 大对象先在同一文件系统私有临时文件写完，计算 SHA-256 和长度，同步文件，以禁止覆盖的原子发布写入按摘要命名的 CAS，同步目录及新建父目录。拒绝链接、非常规文件与路径逃逸，已有对象也需核验。持有发布保护至事务结论明确。原件只读，引用含摘要、长度、格式和对象角色。读取核验后才返回。
 - `BEGIN IMMEDIATE` 内先验调用者和域，查唯一 (domain_id, principal, command_id)。同路由、规范化意图摘要和预期版本返回原回执（内容仍验权），异载荷冲突。新请求复核 expected_rev、来源、权限、资源、对象引用及唯一业务键。安装行变更、Log 事件、引用边、后续工作和回执后 COMMIT，成功后才确认并通知。事务内不等待模型、文件传输或子进程。长命令先返回带对象 ID 的受理回执，用对象查询最终结果。
 - 提交返回不明时隔离原连接，重开按原键查回执与事务。只有证明未提交才允许同键重入。已发外效独立对账。未引用对象不构成状态。起步阶段只在停写且无在途发布、备份与读者时离线清理，按完整引用闭包标记，孤件隔离后复扫再删。存疑、缺引用表或保留期内均不删。
-
-## 日志与可回读性
-
-一个事务一个 tx_seq，每个事件分配域内唯一递增 event_seq，关联因果事件与主体 ID。按归属写一次。MainLog 保存委托、进度和结果链接，TaskLog 保存 task_id 及可选 execution_id 下的完整可观察过程，系统流保存配置、故障等事件。跨流用 correlation_id 和指向事件的引用，同一时间线按 event_seq 归并。执行器注册表只列当前能力。卸载后按 Task → Execution → 事件 → source_id → 原件导航，原生 ID 仅在具体适配器和实例内解释。
-
-- `log.list(stream, session_id?, task_id?, execution_id?, [from,to), after_seq?, cursor?, limit)` 使用关系索引。时间按 Core 入库 UTC 过滤，顺序始终按序号。第一页固定已提交上界，游标绑定域、恢复代、调用者、过滤与授权范围、上界、最后扫描键，防篡改。返回原始成员总数、当前可见项或许可范围内的缺口标识、next 和 done。不得泄露域外成员和计数。空页仍可推进。权限范围变化、快照过期或分叉返回 ResyncRequired。
-- `log.read(source_id, offset, max_bytes, cursor?)` 以同一身份和内容版本返回完整长度、摘要、实际字节区间和下一偏移。文本按字符边界，页太小返回最小可行长度。每页复核来源、授权、撤回及依赖来源。撤回在同笔更新可见性代次，保留受限原件与撤回记录，禁止缓存、历史页、摘要、旧工具结果或导出绕过。派发前发现旧引用即废止该未发请求并重组。已发请求只保留受控审计。确有缺件报 MissingObject 并带可授权定位信息。
-
-## 配置不会改写过去
-
-Settings 接收 Master 的不可变候选（配置、指令、工具模式、授权策略及兼容版本，密钥仅存引用）。Staged 只可验证或撤销。校验失败记 Rejected，原版继续。通过后在事务中比较原生效修订、核对本地支持及必需配置，切换指针并发布版本事件，旧版成为只读历史。竞争失败重新基于最新修订提交。崩溃按生效指针和申请回执判断，未决候选不自行生效。运行后回退是以已知良好内容创建新版本并重新校验，禁止自动降权或回滚授权。
-
-新轮认领固定生效版本，执行及维护分段记录各自绑定。普通调参不触发同步重建。旧轮按原协议找已存响应与结果。每次新派发在持久意图提交点重新核对当前授权、范围、来源和能力，该点是权限切换的排序边界，后续撤销阻止未来派发，对已放行尝试另行取消和核查。未放行的旧计划不兼容时隔离该项，展示所缺版本。补齐兼容读取器或明确终止旧计划并按新版本重拟，保留旧尝试，未决外效仍须核查。
 
 ## 离线还原与再次启用
 

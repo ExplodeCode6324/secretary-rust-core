@@ -1,0 +1,59 @@
+# AgentRuntime · 可恢复的原生模型循环
+
+[架构](../README.md) · [English](agent-runtime.en.md) · [D03、D06、D13](../decisions/architecture-decisions.zh-CN.md)
+
+同一循环服务 [Main](main.zh-CN.md) 和[内置任务](executor.zh-CN.md)。角色注入指令、工具定义、访问范围、日志流、结果验收器和可执行命令。外部执行器只提供它自身的观察。维护作业可以直接使用 [Call](provider.zh-CN.md)，不进入交互工具循环。
+
+## 恢复点与控制流
+
+```rust
+enum Owner { Main(TurnId), Task(ExecutionId) }
+struct StepRef { owner: Owner, ordinal: u64, generation: u32 }
+enum Yield { Next(StepRef), Wait(Dependency), Output(ResponseId), Stop(Reason) }
+trait AgentRuntime {
+    fn advance(&mut self, step: StepRef, role: &RoleContract) -> Result<Yield, Fault>;
+}
+```
+
+下图是调度一次 advance 时选择的动作。持久位置仅由 Turn 或 Execution 持有，图中节点由该位置、Call 和 [Action](action.zh-CN.md) 的已提交记录推导。进程重开不从内存节点继续。
+
+```mermaid
+flowchart TD
+  R[Resolve step] -->|No slot| B[Build Context]
+  R -->|Prepared| S[Check and send]
+  R -->|Sending after crash or Uncertain| V[Verify attempt]
+  R -->|Saved| P[Interpret saved response]
+  B -->|Prepared| S
+  S -->|Saved| P
+  P -->|Complete calls| T[Resolve each tool receipt]
+  T -->|Group complete| N[Commit next step]
+  N --> R
+  P -->|Final| F[Validate and publish via owner]
+  V -->|Response recovered| P
+  B -->|Capacity| W[Wait on dependency]
+  V -->|Unknown| W
+  T -->|Approval or missing proof| W
+  W -->|Changed dependency| R
+```
+
+| 入口观察 | 下一步与不变量 |
+|---|---|
+| 无槽 | 先检查本轮额度、指导修订和取消，再构造角色输入。由 [Context](context.zh-CN.md) 产出带 context_status 的实际请求。检查点与 Prepared 同笔提交 |
+| Prepared 或已发 | 交 [Provider](provider.zh-CN.md) 处理。当前代次不得隐藏旧代未决或已保存响应。已关闭的槽只可按其处置证据终止或创建关联替代代次 |
+| Saved 文本 | 先检查终止原因和角色结果合同。拒绝或截断不触发工具。Main 校验答复与承诺，任务交 Execution 验收。发布键为所有者和响应 ID，断电后只补未发布项 |
+| Saved 工具组 | 校验所有调用的完整性、唯一 ID、冻结 schema 和参数，按原顺序处理。未知工具、权限变化或坏参数给类型化拒绝，禁止回退到猜测的命令。并存正文仅作草稿 |
+| 组内断电 | 逐项查原回执，复查可见性，补齐协议。未派发项重验现权，未明项核查。不可拆组发送或绕过等待先执行后项 |
+| 组已闭合 | 同笔保存有序结果引用、步骤前移和所有者修订。新步骤重新评估窗口、工具和依据。指导或撤回改变已存调用时保留原件，未做部分明确拒绝再重新规划 |
+
+## 工具分派和反馈
+
+1. 以 `(response_id, ordinal, tool_call_id)` 唯一定位调用。Core 绑定主体、来源、规范参数摘要、目标版本和预期证据。传给工具的命令 ID 由该键确定。参数变化视为冲突。无法唯一配对的协议整组拒绝，不伪造 ID 或回复。
+2. 按角色工具表与实时授权取交集。strict 在任何模型调用工具前关联逐次批准，拒绝或失效返回可解释结果。只读工具的业务查询不写进度。批准消费和读取绑定同一快照，结果交回前再验权。读页与结果摘要另由宿主记入协议证据。
+3. 本地变更由领域所有者与回执同笔提交。外部操作只能在内置任务获派发许可后进行。未明外效不得当作失败返回以诱导重试。保存依赖并交所有者停放，状态查询或取消可走独立控制入口。
+4. 对可修复错误返回字段位置、原因、允许范围和纠正方式。每次修复消耗有限步骤，按错误指纹、对象版本和参数摘要识别无进展。相同错误无新依据时让出，不能用新 tool_call_id 重置。错误、超时、容量和等待用户分开展示。
+
+## 模型可见边界和验收
+
+固定系统规则取自角色章和 Context，动态输入包括受信来源、有效工作范围、当前指令、必要依据、工具结果及未读范围。模型可规划和请求工具，不能修改权限、复写 Core 的标识或将未决结果标为成功。最终答复中声明的承诺必须有结构化接受项或已有回执。strict 下新增接受与 conscious_update 遵守相同审批，不得借文本绕过。
+
+**断点练习。** 同一响应先创建任务，再发本地通知。创建已提交，协议结果未写完时断电。重开先按原键找到任务，禁止新建第二个。若通知此时需要批准，停在第二项。收到匹配决定后完成或返回拒绝，按原顺序交齐两项再产生下一请求。分别检查业务行数、审批、协议消息和实际请求。

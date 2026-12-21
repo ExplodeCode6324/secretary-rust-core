@@ -1,10 +1,56 @@
-# Which guarantees carry into Rust Core
+# Architecture decisions
 
-[Architecture](README.en.md) · [中文](legacy.zh-CN.md) · [Implementation audit](../audit/implementation.en.md) · [Failures and feedback](../audit/README.en.md)
+[Overview](../README.en.md) · [中文](architecture-decisions.zh-CN.md) · [Audit evidence](../../audit/README.en.md) · [Implementation differences](../../audit/implementation.en.md) · [Performance](../../audit/performance.en.md)
+
+This page records historical reasons and replacement guarantees. D numbers identify choices. The tables that follow account for individual tools, original rule numbers and old states. The linked specifications govern operation. Revise the decision, module and acceptance assertion together whenever a guarantee changes.
+
+Sources are [old main][M], the [tested freeze][F], [WP01 feedback](../../audit/README.en.md) and [archive checks](../../fix/2026-12-21-issue4-wp02/record.en.md). A, B, P and X refer to the audit. Counts apply only to the corresponding run. Costs below are design judgments. Performance and memory gains remain unmeasured.
+
+## Choices and trade-offs
+
+| ID · Prior intent and evidence | Decision and replacement | Cost accepted |
+|---|---|---|
+| D01 · [#150][old] [#151][split] envisaged continuity through renaming and migration. P04–05 show startup and write costs | Keep workflows, retire prerequisite renaming, inherited runtime dependencies and DTO compatibility. Use an [independent Rust process](../system/dependencies.en.md) | No automatic domain import. Process failures require restart |
+| D02 · A01 helper and ACK protected durable acknowledgement but lost replies still needed reconciliation | Replace with [SQLite transactions and immutable CAS](../system/persistence.en.md), keeping one writer and idempotency | Publication and consistent snapshots span media. Keep writer transactions short |
+| D03 · A02, B01–02b, B11 session blocking protected unresolved input but affected unrelated work | Keep one [Main](../modules/main.en.md), park turns individually in a [native loop](../modules/agent-runtime.en.md). Delegate business operations | Resume must check intervening input. Delegation adds a handoff |
+| D04 · A01, X02 require distinct execution detail, conversation and originals | Preserve logical streams. Strengthen cross-stream navigation, original pages and offline executor history in [Log](../modules/log.en.md) | Retain catalogs and references and recheck access on each page |
+| D05 · A06, B04 ordinary eviction waited for maintenance and indexing while forced trimming could lack readback | Retire cycle gate. [Context](../modules/context.en.md) verifies each group. Forced mode relaxes only recency and is disabled during degradation | Pause the step if required content cannot fit |
+| D06 · [Frozen prompt][hint] warned of possible trimming. 28 of 29 cuts were mixed. No pre-answer pages observed in 10 X02 regressions, causation unproven | Use [request-visible gaps](../modules/context.en.md), stable instructions, cross-turn manifests and evidence checks for critical decisions | Costs request space and necessary reads. Cannot guarantee comprehension |
+| D07 · A04 grouped items, promises, projections and residency. Omission could look like absence | Split Items and Board in [conscious](../modules/consciousness.en.md). Keep first acceptance evidence. Retire separate Ledger naming and board writes to authority | Obligations require item commands. Recheck board revisions |
+| D08 · A04, X03, X05 historical statements, corrections and current facts may diverge | [World](../modules/world.en.md) records acceptance, both time axes and compensation. Never rejudge accepted facts from summaries | Conflicts remain pending. Derived content needs provenance |
+| D09 · B05, B05a, P03 model-generated bookkeeping, retries and coupled maintenance | Segment [maintenance](../modules/maintenance.en.md), let Core allocate IDs. [Indexes](../modules/index.en.md) catch up independently without mandatory vectors | Show gaps and stale versions. Semantic conflicts resist mechanical repair |
+| D10 · A03 multiple waits and initialization branches guarded delivery | [Task](../modules/task.en.md) owns goals, [Scheduler](../modules/scheduler.en.md) triggers only. Type waits and deduplicate durably | Master decides overlap and missed occurrences |
+| D11 · A07, B07–08 process exit and external receipts express different evidence | [Execution](../modules/execution.en.md) judges against criteria. [Executor](../modules/executor.en.md) declares actual capabilities and preserves native identity | Hidden steps remain unverified. Disconnects may need manual handling |
+| D12 · A03, B06 repeated targets, uncertain effects, processes and permissions interact | [Action](../modules/action.en.md) separates effect and process. [Scope](../modules/scope.en.md) alone owns holds. Allow discontinuation with fences | Original targets may remain unavailable indefinitely |
+| D13 · B03, P01–03 missing frame fields, estimation drift and retry amplification | [Provider](../modules/provider.en.md) interprets frames by protocol. Budget the sent body and save replies first. Preserve unknowns | Validate each protocol. Estimation remains imperfect |
+| D14 · A05 settings application could wait on semantic rebuild | [Settings](../modules/settings.en.md) switches active revision. Preserve sent versions and verify current grants | Retain decoders and isolate incompatible work |
+| D15 · A01, B05b display limits broke evidence | [Client](../contracts/client-api.en.md) pins pages. [Notifications](../modules/notification.en.md) separate publication, display and reading. Independent [diagnostics](../contracts/diagnostics.en.md) | Support resynchronization and complete evidence |
+| D16 · B09–11, X01–05 have different run, grading and adaptation gaps | Separate [measurement](../contracts/measurement.en.md) from operation. Preserve denominators and unknowns | Comparable paired scores may be absent |
+
+## Disposition of Main tools
+
+[Old main][mt] and [freeze][ft] each define 16 tools statically. Map them to [14 new tools](../modules/main.en.md) and direct administration. Names carry no compatibility promise.
+
+| Old entry | Replacement and boundary |
+|---|---|
+| memory_state, memory_update | conscious_query, conscious_update survive board outages |
+| memory_candidate_resolve | conscious_update for items, world_propose for facts. Required approvals via administration |
+| memory_search, memory_list, memory_read | Separate world_search from log_recall. log_list and log_read ensure unindexed access |
+| memory_propose_change, memory_undo_change | world_propose for proposals and compensation under current grants |
+| scope_import, scope_query | Owner import in admin UI, task_query discovers granted scopes |
+| task_propose, task_query, task_control | task_create, task_query, task_control without implicit redispatch |
+| schedule_wakeup, cancel_wakeup | schedule_create, schedule_control with new schedule_query |
+| MasterInteract | master_notify publishes locally only |
+
+[hint]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/instructions.ts#L23
+[mt]: https://github.com/ExplodeCode6324/Secretary/blob/6b12f72597a1ca78cfd7f071fb059225f49cfe5e/src/pi_secretary/src/main-tools.ts
+[ft]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/main-tools.ts
+[old]: https://github.com/ExplodeCode6324/Secretary/issues/150
+[split]: https://github.com/ExplodeCode6324/Secretary/issues/151
 
 The numbering follows the old [main rules][M] and [frozen rules][F]. Both have 26 entries. Rules 12 and 13 change scope. Main required a complete cycle for new exits. The frozen version limits this requirement to ordinary exits and uses separate evidence for overflow trimming. Distinguish pressure assessment, actual removal and the transmitted request in the [frozen prompt and eviction guidance][P] and [diagnostic contract][D]. These decisions specify what WP03 should test. No Rust test results are implied.
 
-**Keep** preserves a guarantee in a fresh implementation. **Rewrite** changes behavior or ownership. **Retire** cancels the old constraint while identifying any independently protected facts. A, B, X and P refer to WP01. Target contracts appear in [storage](storage.en.md), [runtime](runtime.en.md), [memory](memory.en.md) and [acceptance](acceptance.en.md).
+**Keep** preserves a guarantee in a fresh implementation. **Rewrite** changes behavior or ownership. **Retire** cancels the old constraint while identifying any independently protected facts. A, B, X and P refer to WP01. Target contracts appear in [storage](../system/persistence.en.md), [runtime](../modules/execution.en.md), [memory](../modules/context.en.md) and [acceptance](../contracts/invariants.en.md).
 
 ## Decisions by rule
 
@@ -29,8 +75,8 @@ The numbering follows the old [main rules][M] and [frozen rules][F]. Both have 2
 | 17 Notification | Rewrite · A01 B02b | Notification separates channel acceptance, per-client presentation and first read. External delivery uses Action when enabled. Drop fixed four-attempt redelivery. Lost contact cannot mean read. |
 | 18 Transition table | Retire · A01 A03 | Drop runtime admission by legacy JSON state pairs. Each domain checks prior state, revision and evidence through typed commands. Reject illegal combinations and check relationships on offline restore. |
 | 19 Guidance | Rewrite · A03 A07 B08 | Execution links guidance to affected turns. Native continuation reconciles old responses and new guidance first. Record observable external stages independently. Missing confirmation remains unknown without fabricated adoption or automatic failure. |
-| 20 Items and commitments | Rewrite · A04 B05a | Ledger independently saves sources, revisions and outstanding obligations from first acceptance. Deduplicate stable operations. Task progress cannot settle obligations automatically. Reopening requires newer Master evidence. |
-| 21 Bounded projection | Keep · A04 B05b | Consciousness may omit entries. Ledger provides complete versioned reads. Reads leave activity unchanged. Drop fixed slot and byte counts while retaining provable page completeness. |
+| 20 Items and commitments | Rewrite · A04 B05a | conscious::Items independently saves sources, revisions and outstanding obligations from first acceptance. Deduplicate stable operations. Task progress cannot settle obligations automatically. Reopening requires newer Master evidence. |
+| 21 Bounded projection | Keep · A04 B05b | conscious::Board may omit entries. conscious::Items provides complete versioned reads. Reads leave activity unchanged. Drop fixed slot and byte counts while retaining provable page completeness. |
 | 22 Conditions | Keep · A03 P04 | Schedule distinguishes met, unmet and unknown by observation. Recheck before dispatch. Stable result, reason, fingerprint and evidence leave revisions unchanged and suppress repeated notices. |
 | 23 Frozen reads | Keep · A04 A06 X03 | Log and World pin membership, rechecking access, withdrawal and integrity per page. Empty pages can continue. Old references, caches and indexes cannot restore withdrawn text. Tasks lack Main's read privileges. |
 | 24 Supplemental reads | Rewrite · A04 X02 | Maintenance distinguishes supplemental and required coverage. Mark unread gaps and revalidate evidence before publication. Reading proves neither fact acceptance, full processing nor eviction. |
@@ -52,10 +98,10 @@ The [main catalog][CM] and [frozen catalog][CF] match across 8 machines, 44 stat
 | Authorization · PENDING / APPROVED / REJECTED / REVOKED / EXPIRED / CONSUMED | Approval grants or denies pending requests on matching decisions. Combine revocation and expiry in Invalidated with reasons. Consume once in the dispatch transaction. Invalidated or spent grants require a new request. |
 | AttachmentImport · PENDING / READY / FAILED | Optional import belongs to the Log source interface. Reserve capacity and verify CAS before use. Release reservations on definite failure. Reconcile uncertainty by original ID. Reject explicitly when unavailable. |
 | Feedback · QUEUED / DELIVERED / HANDLED / SUPPRESSED | Main atomically links queued feedback to one input. Derive progress from that input. Suppress obsolete prompts with a reason to avoid a second handling state. |
-| MemoryItemState · OPEN / COMPLETED / CANCELLED | Ledger appends evidenced progress to Open. Fulfillment of scope yields Fulfilled and authorized cancellation yields Cancelled. Rule 20 governs reopening. |
-| MemoryCommitment · OPEN / COMPLETED / CANCELLED | Ledger also governs these transitions under rule 20. Keep evidence of acceptance and fulfillment criteria independently of the board and task outcome. |
+| MemoryItemState · OPEN / COMPLETED / CANCELLED | conscious::Items appends evidenced progress to Open. Fulfillment of scope yields Fulfilled and authorized cancellation yields Cancelled. Rule 20 governs reopening. |
+| MemoryCommitment · OPEN / COMPLETED / CANCELLED | conscious::Items also governs these transitions under rule 20. Keep evidence of acceptance and fulfillment criteria independently of the board and task outcome. |
 
-If enabled, [image attachments][I] retain capacity reservation, verification of originals and active input protection. Keep K=0, with metadata only on later turns until explicit reuse. Check for pending delivery and conflicts before withdrawal. Keep read-only diagnostics and stable request evidence. Retire mandatory memory recomputation on configuration upgrades, old DTOs and replica synchronization prerequisites (A05). [Acceptance](acceptance.en.md) adds direct readback, local recovery, truthful capabilities and complete paging guarantees.
+If enabled, [image attachments][I] retain capacity reservation, verification of originals and active input protection. Keep K=0, with metadata only on later turns until explicit reuse. Check for pending delivery and conflicts before withdrawal. Keep read-only diagnostics and stable request evidence. Retire mandatory memory recomputation on configuration upgrades, old DTOs and replica synchronization prerequisites (A05). [Acceptance](../contracts/invariants.en.md) adds direct readback, local recovery, truthful capabilities and complete paging guarantees.
 
 [M]: https://github.com/ExplodeCode6324/Secretary/blob/6b12f72597a1ca78cfd7f071fb059225f49cfe5e/docs/invariants.md
 [F]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/docs/invariants.md

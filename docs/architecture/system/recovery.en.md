@@ -1,0 +1,24 @@
+# Startup, fault scope and recovery
+
+[Architecture](../README.en.md) · [中文](recovery.zh-CN.md) · [D02 · D12 · D15](../decisions/architecture-decisions.en.md)
+
+## What pauses on failure
+
+| Fault and basis | Pause and remaining work | Recovery owner and evidence |
+|---|---|---|
+| Lost writes or unclear commit A01 | Stop acceptance, confirmation and new dispatch. Existing effects may continue. Preserve verified reads and process status | Store restores exclusivity, verifies database and originals and looks up receipts. Action reconciles dispatched work and Scope decides release per hold |
+| Original or readback failure A06 B04 | No forced eviction or removal of affected sources. Other groups remain eligible for safe eviction. Pause dependent requests | Log restores from backup and checks access, digest and real pages for the affected ID |
+| Model, network or configuration B01 B02a B02b B09 B11 | Pause the step. Distinguish quota, rejection, uncertain send and incompatibility. Keep other turns and manual controls | Call reuses success or retries within bounds after proof of nonacceptance. Verify or explicitly abandon uncertainty, preserving unknown cost. Settings repairs version issues |
+| World, board or maintenance B05 B05a | Use only verifiable versions. Omit invalid views and disable forced eviction on failure. Main uses Log, conscious::Items and domains | Owners rebuild decisions into current state or fill gaps and recheck versions and sources before publication |
+| Index failure A04 A06 | Suspend indexed recall and forced eviction. Keep direct reads, conversation and safe eviction | Index catches up idempotently from committed watermark or switches to verified generation |
+| Unknown effect B06 | Block duplicates, conflicting writes and dependent settlement. Allow queries, unrelated timers and Main | Action checks before and after state, trusted receipts or evidence in the same session for none, partial or full effect |
+| Unknown process A07 B08 | Keep leases even with known effects. Allow observation and control | Action verifies liveness or stop by launch identity. Execution reconciles the session. Scope releases after all related risks clear |
+
+## Reopen order
+
+1. Start independent [process diagnostics](../contracts/diagnostics.en.md) before checking domain lock, schema, WAL and essential tables. Distinguish initialization, original restart and [offline restore](persistence.en.md). Never replace a missing known database with an empty domain. On corruption serve verified read-only ranges.
+2. Load active Settings, withdrawals, outstanding Action records and Scope holds and fences. Reconstruct conflict checks before new dispatch. If scope is ambiguous, withhold affected capabilities conservatively. Check command receipts before retries. Queries and diagnostics remain available while fencing recovers.
+3. Recover [Main](../modules/main.en.md) active slot, waiting turns, Input, Feedback and [Items](../modules/consciousness.en.md) through indexes. Atomically park Active work with unresolved dependencies and retain its inputs. Inspect [Call](../modules/provider.en.md) slots for sends and saved replies, check individual tool receipts and then rebuild unsent requests. Reassembly retains forced gaps.
+4. Release basic capabilities individually in the original domain. Schedule checks occurrence, Execution checks start reference and notifications check publication key first. Independent tasks need not wait on all unresolved items. Optional maintenance, indexes and board fill versioned gaps. Restored copies also obey offline takeover rules.
+
+On shutdown stop new acceptance and dispatch while retaining receipt collection and verification. Save positions and outstanding work within a deadline. Leave uncertified attempts for same-domain recovery. Release the domain lock only after writes cease. Timeout exit cannot prove child termination.
