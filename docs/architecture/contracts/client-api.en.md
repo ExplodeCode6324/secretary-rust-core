@@ -23,7 +23,7 @@ Frame each JSON object with its byte length as a 4-byte unsigned big-endian inte
 ```
 
 ```json
-{"v":1,"command_id":"c9","result":"Accepted","input_id":"i42","revision":1,"tx_seq":81}
+{"v":1,"domain_id":"d1","restore_epoch":3,"takeover_id":"k7","command_id":"c9","result":"Accepted","input_id":"i42","revision":1,"tx_seq":81}
 ```
 
 Separate reads and writes. Queries never create domain activity. Errors include type, correlation, permitted evidence, verification requirement and next entry. Conflict requires rereading, Unknown requires lookup by original identity, Denied withholds sensitive fields and Unsupported names missing capability. Reject commands from stale restore epochs before resync. Clients must not retry uncertain commands with new keys.

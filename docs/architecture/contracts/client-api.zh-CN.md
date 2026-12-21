@@ -23,7 +23,7 @@
 ```
 
 ```json
-{"v":1,"command_id":"c9","result":"Accepted","input_id":"i42","revision":1,"tx_seq":81}
+{"v":1,"domain_id":"d1","restore_epoch":3,"takeover_id":"k7","command_id":"c9","result":"Accepted","input_id":"i42","revision":1,"tx_seq":81}
 ```
 
 查询与写入使用不同入口。查询不生成领域活动。错误包括类型、关联键、可披露依据、是否需要先核查及下一入口。Conflict 要求重读，Unknown 要求按原身份核查，Denied 不反射敏感字段，Unsupported 标明不具备的能力。旧恢复代命令先拒绝再重同步，客户端不得对不明命令分配新键重试。

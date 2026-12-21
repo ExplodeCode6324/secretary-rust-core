@@ -14,7 +14,7 @@ Bring the [trial](trial.en.md) forward to WP06. Use ordinary commands, actual ty
 | WP05 ← WP04 | [Live calls and recovery](../contracts/fields-runtime.en.md) · T02, T05, T12, A3 | Save successful responses from at least one live service. Label fault replay separately |
 | WP06 ← WP05 | [Minimum Main](../contracts/fields-main.en.md), native loop, necessary settings and window, Work and notices · M1-01 through M1-03, T02, T03, T05, T06, T07, T11, T14, A3 | Hands-on trial. Full M1, delegation and semantic benefits remain unproven |
 | WP07 ← WP06 | Complete T01, T02, T03, T05, T06, T12 and A3, client and minimal bridge | M1 integration covers switching, paging, diagnostics, independence from semantics and offline restore. Preserve Log baseline |
-| WP08 ← WP07 | Immediate tasks and scope · T07, T08, T09, A1–A4 | Native authorization, controls, waits and reconciliation |
+| WP08 ← WP07 | Immediate tasks and scope · T07, T08, T09, A1, A2, A4 | Native authorization, controls, waits and reconciliation |
 | WP09 ← WP08 | External delegation · T07–T09, A1, A2, A4 | M2 uses an actual external Agent for capabilities, questions, delivery and contact loss |
 | WP10 needs WP08, delivered after WP09 | Scheduling and wakes · T07, T10, T13, T14, A1, A2 | M3 actual restarts, missed triggers and single-slot contention |
 | WP11 needs WP04, WP07 | Entities and facts · T09, T11, A1, A2 | Device paths also require WP09. Deliver after WP10 |
@@ -34,10 +34,10 @@ Bring the [trial](trial.en.md) forward to WP06. Use ordinary commands, actual ty
 | Suite | Responsibility and assertions |
 |---|---|
 | [T01, T02, T03, T05, T06](foundation.en.md) | Store, Call, Context, Runtime · N01, N02, N03, N05, N12, N14, N15, N18 |
-| [T07, T08, T09, T10, T14](operations.en.md) | Task, Action, Scope, Executor, Scheduler · N06, N07, N08, N13, N16, N23, N24 |
-| [T04, T11, T12, T13](memory.en.md) | Work, World, Maintenance, Log, Index · N04, N09, N10, N11, N17, N19–N22 |
+| [T07, T08, T09, T10, T14](operations.en.md) | Task, Action, Scope, Executor, Scheduler · N06, N07, N08, N13, N16, N17, N18, N23, N24 |
+| [T04, T11, T12, T13](memory.en.md) | Work, World, Maintenance, Log, Index · N04, N09, N10, N11, N15, N17, N19–N23 |
 | [A1, A2](dispatch.en.md) | Acceptance, dispatch and delivery allowance · N06, N18, N21, N24 |
-| [A3, A4](continuation.en.md) | Claims, exchanges and feedback · N05, N07, N08, N12, N18, N22 |
+| [A3, A4](continuation.en.md) | Claims, exchanges and feedback · N02, N05, N07, N08, N12, N18, N22 |
 
 Trace [N assertions](../contracts/invariants.en.md) to [WP01](../../audit/README.en.md) or this round's decisions. A1–A4 denote 914f527 audit counterexamples, distinct from WP01 A01–A07. Legacy observations do not constitute new candidate results.
 

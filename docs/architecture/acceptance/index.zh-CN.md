@@ -14,7 +14,7 @@
 | WP05 ← WP04 | [真实调用与恢复](../contracts/fields-runtime.zh-CN.md) · T02、T05、T12、A3 | 至少一个在线服务保存成功回复，故障回放不冒充在线 |
 | WP06 ← WP05 | [最小 Main](../contracts/fields-main.zh-CN.md)、原生循环、必要配置与窗口、Work 和通知 · M1-01 至 M1-03、T02、T03、T05、T06、T07、T11、T14、A3 | 真实试用，尚未证明完整 M1、委托或语义收益 |
 | WP07 ← WP06 | 补齐 T01、T02、T03、T05、T06、T12 和 A3，客户端与最小桥接 | M1 联调另验切换、分页、诊断、无语义依赖和离线还原，保留 Log 基线 |
-| WP08 ← WP07 | 即时任务和作用域 · T07、T08、T09、A1–A4 | 内置环境先走授权、控制、等待和核查 |
+| WP08 ← WP07 | 即时任务和作用域 · T07、T08、T09、A1、A2、A4 | 内置环境先走授权、控制、等待和核查 |
 | WP09 ← WP08 | 外部委托 · T07–T09、A1、A2、A4 | M2 用真实外部 Agent 验能力、问题、交付与失联 |
 | WP10 依赖 WP08，交付接 WP09 | 定时与唤醒 · T07、T10、T13、T14、A1、A2 | M3 真实重启和错过触发，验证单槽争用 |
 | WP11 依赖 WP04、WP07 | 实体和长期事实 · T09、T11、A1、A2 | 设备路径另需 WP09，交付接 WP10 |
@@ -34,10 +34,10 @@
 | 用例集 | 责任与断言 |
 |---|---|
 | [T01、T02、T03、T05、T06](foundation.zh-CN.md) | Store、Call、Context、Runtime · N01、N02、N03、N05、N12、N14、N15、N18 |
-| [T07、T08、T09、T10、T14](operations.zh-CN.md) | Task、Action、Scope、Executor、Scheduler · N06、N07、N08、N13、N16、N23、N24 |
-| [T04、T11、T12、T13](memory.zh-CN.md) | Work、World、Maintenance、Log、Index · N04、N09、N10、N11、N17、N19–N22 |
+| [T07、T08、T09、T10、T14](operations.zh-CN.md) | Task、Action、Scope、Executor、Scheduler · N06、N07、N08、N13、N16、N17、N18、N23、N24 |
+| [T04、T11、T12、T13](memory.zh-CN.md) | Work、World、Maintenance、Log、Index · N04、N09、N10、N11、N15、N17、N19–N23 |
 | [A1、A2](dispatch.zh-CN.md) | 受理与放行、业务次数 · N06、N18、N21、N24 |
-| [A3、A4](continuation.zh-CN.md) | 认领、协议、转达 · N05、N07、N08、N12、N18、N22 |
+| [A3、A4](continuation.zh-CN.md) | 认领、协议、转达 · N02、N05、N07、N08、N12、N18、N22 |
 
 依据沿 [N 断言](../contracts/invariants.zh-CN.md) 追到 [WP01](../../audit/README.md) 或本轮决定。A1–A4 专指 914f527 审计推演，区别于 WP01 的 A01–A07。旧版实证不等于新候选实测。
 
