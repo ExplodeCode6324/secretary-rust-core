@@ -24,5 +24,7 @@ T01-04,tx_cut,d04,build,infrastructure_policy,none,c,normal,wp04,NOT_TESTED
 T01-04,tx_cut,d05,append,unique,none,c,normal,wp04,NOT_TESTED
 T01-04,tx_cut,d05,append,reused,none,c,normal,wp04,NOT_TESTED
 T01-04,tx_cut,d05,append,foreign_key,none,c,normal,wp04,NOT_TESTED
-T01-04,tx_cut,d05,append,revision_wrap,none,c,normal,wp04,NOT_TESTED
-T01-04,tx_cut,d05,append,stale_after_restart,none,c,normal,wp04,NOT_TESTED
+T01-04,tx_cut,d05,revision_next,last_valid,none,c,normal,wp04,NOT_TESTED
+T01-04,tx_cut,d05,revision_next,revision_wrap,none,c,normal,wp04,NOT_TESTED
+T01-04,tx_cut,d05,commit,current_after_restart,none,c,normal,wp04,NOT_TESTED
+T01-04,tx_cut,d05,commit,stale_after_restart,none,c,normal,wp04,NOT_TESTED

@@ -1,10 +1,10 @@
 # WP04-B · Log, synchronization and storage diagnostics
 
-[WP04](WP04.en.md) · [中文](WP04-B.zh-CN.md) · [CSV](WP04-B.csv) · [Inputs and scope](../../../fix/2026-12-21-issue5-wp03/store.en.md)
+[WP04](WP04.en.md) · [中文](WP04-B.zh-CN.md) · [CSV](WP04-B.csv)
 
 **NOT_TESTED** · 39 / 253 / 427 groups / planned local condition pairs / individual runs. Start with b01, b07, the lost-receipt same-key b17 case and b22 with 21 items, then complete the register.
 
-v7 `c6eac53` line references · [L log](../../modules/log.en.md) · [F fields-store](../../contracts/fields-store.en.md) · [P persistence](../../system/persistence.en.md) · [D diagnostics](../../contracts/diagnostics.en.md) · [R recovery](../../system/recovery.en.md) · [C client-api](../../contracts/client-api.en.md) · [M measurement](../../contracts/measurement.en.md). See [T01 and T06](../foundation.en.md) lines 21, 94–98 and [T12 and T13](../memory.en.md) lines 47–48, 51, 61.
+v7 `c6eac53` line references · [L log](../../modules/log.en.md) · [F fields-store](../../contracts/fields-store.en.md) · [P persistence](../../system/persistence.en.md) · [D diagnostics](../../contracts/diagnostics.en.md) · [R recovery](../../system/recovery.en.md) · [C client-api](../../contracts/client-api.en.md) · [M measurement](../../contracts/measurement.en.md). See [T01 and T06](https://github.com/ExplodeCode6324/secretary-rust-core/blob/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture/acceptance/foundation.en.md) lines 21, 94–98 and [T12 and T13](https://github.com/ExplodeCode6324/secretary-rust-core/blob/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture/acceptance/memory.en.md) lines 47–48, 51, 61.
 
 - Use isolated directories, real local Rust entries, SQLite WAL, CAS and cold starts. In domain d, p can read and write s, q has no rights and u is independently readable. Under key c submit 254 ASCII bytes, the three-byte character “中” and 343 ASCII bytes for 600 bytes total plus a 1 MiB original. Add a foreign domain, another source with identical bytes and two derivative levels. Freeze transactions, events, manifests, revisions, bytes and digests. Damage isolated copies only.
 - Join CSV on row. Lowercase the first nine columns, replace hyphens with underscores and join with underscores to name the test. Each group lists control ↔ each separate change, + additional boundaries or orderings, condition pairs / runs. Change one reachable precondition at the local decision and check entry or denial. Start conjunctions all true and blocking alternatives all false. Identify pairs by group and both endpoints, counting once across cuts. Short-circuited checks remain untested. Map final conditions, unreachable evidence and gaps to actual functions and collapse checks shared across entries at the same decision.
@@ -35,7 +35,7 @@ On an empty page continue only with an advancing next. Repeating a position with
 
 `valid` ↔ `domain`, `restore_epoch`, `takeover_id`, `principal`, `role`, `grant_rev`, `visibility_epoch`, `filter`, `upper`, `last_key`, `snapshot`, `expired`, `fork`, `tamper` · 14 / 15
 
-Continue on a versioned manifest. Change one binding comparison at a time, then test expiry, fork and raw token tampering separately. See the binding controls below. Reject invalid continuations. Rebuild a snapshot for the current principal and verify ordinals, rights and total from the start.
+Continue on a versioned manifest. Change one binding comparison at a time, then test expiry, fork and raw token tampering separately. See the opening cursor controls above. Reject invalid continuations. Rebuild a snapshot for the current principal and verify ordinals, rights and total from the start.
 
 ### b05 · T06-03 · `log_read` · L56,61,63 F24,35,45
 

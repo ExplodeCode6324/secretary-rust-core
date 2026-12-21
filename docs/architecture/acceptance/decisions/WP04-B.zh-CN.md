@@ -1,10 +1,10 @@
 # WP04-B · Log、同步、存储诊断
 
-[WP04](WP04.zh-CN.md) · [English](WP04-B.en.md) · [CSV](WP04-B.csv) · [输入与边界](../../../fix/2026-12-21-issue5-wp03/store.zh-CN.md)
+[WP04](WP04.zh-CN.md) · [English](WP04-B.en.md) · [CSV](WP04-B.csv)
 
 **NOT_TESTED** · 39 / 253 / 427 组 / 计划局部条件对 / 独立运行。先跑 b01、b07、b17 同键丢回执和 b22 的 21 项，再补齐全表。
 
-v7 `c6eac53` 行号 · [L log](../../modules/log.zh-CN.md) · [F fields-store](../../contracts/fields-store.zh-CN.md) · [P persistence](../../system/persistence.zh-CN.md) · [D diagnostics](../../contracts/diagnostics.zh-CN.md) · [R recovery](../../system/recovery.zh-CN.md) · [C client-api](../../contracts/client-api.zh-CN.md) · [M measurement](../../contracts/measurement.zh-CN.md)。原族见 [T01、T06](../foundation.zh-CN.md) 21、94–98 行和 [T12、T13](../memory.zh-CN.md) 47–48、51、61 行。
+v7 `c6eac53` 行号 · [L log](../../modules/log.zh-CN.md) · [F fields-store](../../contracts/fields-store.zh-CN.md) · [P persistence](../../system/persistence.zh-CN.md) · [D diagnostics](../../contracts/diagnostics.zh-CN.md) · [R recovery](../../system/recovery.zh-CN.md) · [C client-api](../../contracts/client-api.zh-CN.md) · [M measurement](../../contracts/measurement.zh-CN.md)。原族见 [T01、T06](https://github.com/ExplodeCode6324/secretary-rust-core/blob/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture/acceptance/foundation.zh-CN.md) 21、94–98 行和 [T12、T13](https://github.com/ExplodeCode6324/secretary-rust-core/blob/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture/acceptance/memory.zh-CN.md) 47–48、51、61 行。
 
 - 每例使用隔离目录、真实 Rust 本地入口、SQLite WAL、CAS 和冷启动。域 d 内 p 可读写 s，q 无权，u 独立可读。以键 c 写 254 个 ASCII 字节、三字节“中”、343 个 ASCII 字节共 600 字节，附 1 MiB 原件。另备异域、同文异来源及两级派生件。冻结事务、事件、清单、修订、字节及摘要。破坏仅在隔离副本进行。
 - CSV 按 row 关联。前九列小写化、连字符转下划线，再以下划线连接成测试名。每组列出对照 ↔ 每个独立变化、+ 其他边界或顺序、条件对数 / 运行数。对同一判断只变一项可达前提，核该分支是否进入或拒绝。合取从全真、阻断析取从全假开始。标识为组号和对照、变化两端，同对跨中断点只计一次。短路后未到达为未测。最终代码条件、不可达证据和缺测待映射实际函数。不同入口的同类检查若落同一判断，合并计数。
@@ -35,7 +35,7 @@ v7 `c6eac53` 行号 · [L log](../../modules/log.zh-CN.md) · [F fields-store](.
 
 `valid` ↔ `domain`, `restore_epoch`, `takeover_id`, `principal`, `role`, `grant_rev`, `visibility_epoch`, `filter`, `upper`, `last_key`, `snapshot`, `expired`, `fork`, `tamper` · 14 / 15
 
-在固定版本清单上续页。对每个绑定只改变一个匹配条件，另试过期、分叉及裸令牌篡改。绑定要求见下文。失效时不得继续。改用当前主体重建快照并从头对序号、权限和总数。
+在固定版本清单上续页。对每个绑定只改变一个匹配条件，另试过期、分叉及裸令牌篡改。绑定要求见文首游标对照。失效时不得继续。改用当前主体重建快照并从头对序号、权限和总数。
 
 ### b05 · T06-03 · `log_read` · L56,61,63 F24,35,45
 

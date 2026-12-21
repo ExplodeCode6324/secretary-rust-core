@@ -2,9 +2,9 @@
 
 [WP04](WP04.zh-CN.md) · [English](WP04-A.en.md) · [CSV](WP04-A.csv)
 
-**NOT_TESTED。** 共 39 / 109 / 280 组 / 计划局部条件对 / 独立运行，其中可选分块 a31–a32 占 7 / 15 对 / 次。首次演示先跑 a22 的 `after_commit_before_receipt` + `same` 并核 a14 权限。
+**NOT_TESTED。** 共 39 / 109 / 280 组 / 计划局部条件对 / 独立运行，其中可选分块 a31–a32 占 7 / 15 对 / 次。首次演示先跑 a22 的 `after_commit_before_receipt` + `same`，再核 a20 原键、a14 权限和 B 的 b01 读回。
 
-按 v7 `c6eac53` 原文行号查 [P 持久化](../../system/persistence.zh-CN.md)、[R 恢复](../../system/recovery.zh-CN.md)、[F 字段](../../contracts/fields-store.zh-CN.md)、[L 日志](../../modules/log.zh-CN.md)。用例初态取自该版 [T01](../foundation.zh-CN.md) 第 13–19、22、24–25 行和 [FX-03](../fixture.zh-CN.md) 第 13 行。
+按 v7 `c6eac53` 原文行号查 [P 持久化](../../system/persistence.zh-CN.md)、[R 恢复](../../system/recovery.zh-CN.md)、[F 字段](../../contracts/fields-store.zh-CN.md)、[L 日志](../../modules/log.zh-CN.md)。用例初态取自该版 [T01](https://github.com/ExplodeCode6324/secretary-rust-core/blob/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture/acceptance/foundation.zh-CN.md) 第 13–19、22、24–25 行和 [FX-03](https://github.com/ExplodeCode6324/secretary-rust-core/blob/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture/acceptance/fixture.zh-CN.md) 第 13 行。
 
 - 各例独立本地目录，跑真实领域决定、SQLite WAL 和 FULL 同步、CAS 与进程冷开。仅宿主准备初态和故障。域 d 的 p 可读写 s，q 无权，另有独立可读来源 u。键 c 追加 254 个 ASCII 字节、中、343 个 ASCII 字节（共 600 字节），附 1 MiB 原件。另备同文异来源、依赖来源与独立域。a21 须有当期 fixture 隔离证明及分离的投题和观察身份。
 - CSV 以 row 关联，前九列小写化、连字符换下划线后用下划线连接成测试名。标题是正常调用者到达的判断位置。下行依次为对照 ↔ 每一个单独变化、+ 追加变体、条件对数 / 运行数。固定其他适用前提，每个列出的故障单独阻止所述结果或转入相反分支。析取从全无阻断起逐个开启。额外顺序、结果和边界不重复计对。
