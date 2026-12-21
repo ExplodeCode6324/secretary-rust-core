@@ -32,7 +32,7 @@ trait Executor {
 | 所有者 | 可以做什么，凭什么推进 |
 |---|---|
 | Main · Input | 接收时同事务写 Accepted、原件引用、来源类型和幂等回执。认领时按接收序号取有界批次，写 Claimed(turn_id)、轮次、指令和配置版本。Accepted 可由有权者撤回为 Withdrawn。已认领的更正或撤回立即限制原文使用并通知该轮重新校验，不能抹去已发操作。 |
-| Main · Turn | 同一 Main 最多一个 Active。遇依赖原子保存 Parked(原因、对象、下一步、检查点) 并释放活动槽，Claimed 仍归原轮。依赖解除、重新验权并核对停放后新增输入和修订才可恢复 Active，冲突则等待澄清。其他输入可独立成轮。Active 以已保存的答复、明确失败或取消处置转 Closed，同笔将关联输入置 Handled，首次承诺同时或更早交 Ledger 持久接受。Handled 证明已处置，不保证任务已完成。 |
+| Main · Turn | 同一 Main 最多一个 Active。遇依赖原子保存 Parked(原因、对象、下一步、检查点) 并释放活动槽，Claimed 仍归原轮。依赖解除、重新验权并核对停放后新增输入和修订才可恢复 Active，冲突则等待澄清。其他输入可独立成轮。Active 以已保存的答复、明确失败或取消处置转 Closed，同笔将关联输入置 Handled，首次承诺同时或更早交 Ledger 持久接受。按第 4 节的 Discontinued 特例，Active 或 Parked 可凭 Master 决定直接转 Closed，同笔将输入置 Handled 并保留未决引用。Handled 证明已处置，不保证任务已完成。 |
 | Main · Feedback | 执行结果随结算入 Queued。按结果 ID 唯一链接一条非 Master 输入并置 Linked，后续看 Input。重复或已被明确替代的 Queued 反馈可带依据置 Suppressed，保留原结果。 |
 | Call · 逻辑调用 | 先按角色、轮次或执行、步骤找槽。新槽与 Context 检查点一起写 Prepared，冻结完整请求摘要及协议、配置、策略版本。校验同一待发体、预算和授权后，同笔记尝试 ID、消耗额度并转 Sending，提交后才能发送。已证未发的 Prepared 可显式关闭为 Closed 并关联替代槽。 |
 | Call · 返回 | Sending 取得完整成功响应，先保存原件、停止原因、请求关联和 Saved，再发布答复或解释工具调用。Saved 为终态，重启复用该响应。流式文本仅供预览，局部工具片段不可执行。截断、拒绝、格式错分别保存，禁止从不完整协议派发。完整响应中的格式错误只可用有界新步骤纠正，已确定失败且无可复用响应转 Closed。 |

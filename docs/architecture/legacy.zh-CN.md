@@ -46,7 +46,7 @@
 | Input · ACCEPTED / CLAIMED / HANDLED / WITHDRAWN | Main 受理后可认领或撤回。绑定 Turn 后按原检查点继续，处理证据落盘才结清。已认领后撤回只限制原文并触发复核，已有外效仍须核查。 |
 | Execution · CREATED / READY / DISPATCHING / RUNNING | Execution 创建即 Ready。通过复查并登记启动 Action 同笔转 Running。启动是否送达查该 Action，重启只查同次尝试。 |
 | Execution · WAIT_PRECONDITION / WAIT_DECISION / WAIT_AUTH / RESULT_UNKNOWN / CANCEL_REQUESTED | Waiting 保存条件、决策、授权或待核依赖。取消是控制请求，需等确认时才进入 Waiting。分别等有效观察、用户决定、有效授权、核查或停机证据。取消与完成竞态查实际结果。 |
-| Execution · SUCCEEDED / FAILED / CANCELLED / EXPIRED | Finished 保留结果及原因。核验交付、明确失败或取消生效。过期在派发前可按取消处置，派发后须核查取消与效果，继续工作另建关联执行。 |
+| Execution · SUCCEEDED / FAILED / CANCELLED / EXPIRED | Finished 保留结果及原因。另增 Discontinued 供 Master 停止跟进，保留隔离，不映射为旧成功或失败。核验交付、明确失败或取消生效。过期在派发前可按取消处置，派发后须核查取消与效果，继续工作另建关联执行。 |
 | Operation · PREPARED / WAIT_AUTH / AUTHORIZED | Action 的 Planned 加审批依据。授权有效仍需派发前复查。未派发可中止并作废授权。纯本地变更可同笔结算。 |
 | Operation · DISPATCHED / RESULT_UNKNOWN / SUCCEEDED / FAILED / CANCELLED | InFlight 后按证据结算或进入 Reconciling。已知结果归 Settled，派发前撤销归 Aborted。效果与进程独立取证。删除旧授权恢复及 World 重派兼容边。 |
 | Authorization · PENDING / APPROVED / REJECTED / REVOKED / EXPIRED / CONSUMED | Approval 受理后凭匹配决定授予或拒绝。撤销与到期同归 Invalidated 并留原因。派发事务消费一次，失效或已消费均须重新申请。 |

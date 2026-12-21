@@ -20,3 +20,5 @@ Claude Code 对双语计划、#4、WP01 反馈和复核规则首审 CHANGES_REQU
 [草稿 PR #8][pr] 首轮候选 d32fd4eb7cf3ccef18c17296ea2bf2ce0670ada1。Claude Code 对基点以来 17 个文件及 #4、WP01 反馈独立文本复核，未接触私有原文。CHANGES_REQUIRED。采纳两项阻断和两项建议。统一由 Scope 写入、隔离和释放资源占用。新增仅 Master 可选择的 Discontinued 结果及 N13，允许永久失联时结束跟进并在独立资源上继续，保留未知和冲突隔离，不能仅凭人工决定解禁。明确漏触发决定者、取消等待和 Aborted。中英文同步，按原范围复查。后续准确版本及回审结论以 [PR #8][pr] 与 [#4][issue] 的交付记录为准。
 
 [pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8
+
+Claude Code 对 c930a413961a814f95ecfc4d6ff11f4fd0f5d3c6 的 17 个文件回审，确认两项阻断均解决，未见双语实质差异或新阻断。原结论 PASS_PENDING_CI，注明无适用 CI。复查 PR 无检查项，main 无要求。采纳两项非阻断建议，在 Turn 与旧 Execution 终态映射补充 Discontinued 入口，连同本记录及索引做增量复核，最终提交和结论见 [PR #8][pr]。待 Master 终审讨论。
