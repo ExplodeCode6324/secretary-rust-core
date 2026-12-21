@@ -7,14 +7,14 @@ These three pages define initial logical fields and call boundaries. Module chap
 ## Reading the tables
 
 - All records are scoped by domain_id, omitted below. IDs are opaque and typed. Check domain, type and existence on references. Never reuse assigned identities. Ref binds identity and version, or identity alone for immutable records. Mutable records have rev starting at 1 and increasing on successful change. Unique keys survive restarts.
-- N is nonnegative, Pos positive, Seq a domain-ordered sequence with 0 reserved for an empty starting boundary. Reject overflow and lossy conversions. Utc represents instants. Seq governs order. Text is UTF-8 and Digest is SHA-256. Enum values follow linked modules.
+- N is nonnegative, Signed is a signed integer, Pos is positive and Seq is ordered within a domain with 0 reserved for the initial position. Reject overflow and lossy casts. Utc is absolute time. Use Seq for ordering. Text is UTF-8 and Digest is SHA-256. Each module defines its Enum values.
 - Grouped fields share a type. A trailing ? allows absence and defaults to absent. All others are required without implicit defaults. Conditional fields are mandatory in the indicated states. Brackets denote ordered lists. Supply empty lists explicitly. Unknown differs from known empty. The host binds identity and authority from connection and durable state, outside model control.
 
 ## [Store](../system/persistence.en.md)
 
 | Object | Logical fields | Constraints and checks |
 |---|---|---|
-| Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq | Single writer. Increment the recovery epoch and allocate a fresh identity on each takeover. Ordinary restart preserves identity. Reject stale client commands and cursors. Every commit advances transaction head. Event head tracks actual appends |
+| Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq, profile Enum, isolation_proof Ref? | Single writer. Commits advance transaction and actual event heads. Increment generation on restore, replace identity on takeover and keep both on restart. Require current fixture isolation proof for storage, credentials, test session and delivery targets. Recheck on boot and takeover. Disable test access on invalidation |
 | Command | v Pos, domain_id ID, restore_epoch N, takeover_id ID, principal ID, command_id ID, op Text, target Ref?, expected_rev Pos?, args ObjectRef | Unique by principal and command_id. Creation may omit target. Updates require target and expected revision. Handshake-bound fields need not recur in every frame. principal denotes the stable caller identity. args is the canonical intent including affected targets |
 | Receipt | command Ref, intent_digest Digest, tx_seq Seq, outcome Enum, subjects [Ref], result ObjectRef?, followups [Ref] | At most one committed receipt per command. Digest covers route, target, expected versions and content. Asynchronous acceptance requires a locator. Read final outcomes from their owners |
 | ObjectRef | digest Digest, length N, format Text, version Pos, role Enum | Publish and verify before committing references. Shared bytes retain distinct provenance, purpose and rights. No reading by bare digest |
@@ -45,3 +45,11 @@ Bind every request, response, receipt, sync watermark and cursor to domain, reco
 | snapshot / sync | subject, filter, watermark? → snapshot / transactions | Start from a consistent snapshot watermark and deliver whole transactions only. Gaps or epoch changes require fresh sync. Never splice across epochs |
 
 [Client](client-api.en.md) queries never mutate business records. Per-object diagnostics include component, health epoch, observation time, validity deadline, cause and recovery entry. An independent process channel reports unwritable storage. For T01 and T12 [acceptance](../acceptance/index.en.md), compare original receipt, source, object range and page upper bound after restart.
+
+## Internal [runtime observation](fixture.en.md) records
+
+| Record | Logical fields | Scope |
+|---|---|---|
+| Grant | principal Ref, domain_id ID, session_id ID?, capability Enum, scope Ref, revision Pos | Recheck per connection. Grant submission, control, observation and output access separately |
+| Detail | domain_id ID, restore_epoch N, takeover_id ID, boot_id ID, detail_seq Seq, schema_version Pos, module Enum, kind Enum, stage Enum, observed_at Utc, elapsed_ms N, correlation_id ID, parents [Ref], scope Ref, dependencies [SourceSpan], provenance Ref, commit Ref?, output Ref? | Pin dependency closure or explicit independence even outside transactions. Suppress disclosure on incomplete proof and retain only safe missing-evidence status |
+| TraceView | view_id ID, principal Ref, grant_rev Pos, visibility_epoch ID, filter Digest, bounds Ref, position Ref, coverage Ref | Inherit domain, takeover and restore generation. Page internal positions and identity mappings. Expose opaque tokens only. Never splice keys across views |

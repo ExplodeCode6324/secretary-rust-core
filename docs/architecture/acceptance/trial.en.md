@@ -10,6 +10,8 @@
 - WP05 connects one real Provider. Retain actual payload, stop reason and response. Run protocol portions of T02, T05 and T12. Crash after saving success and avoid a resend after restart. Separately replay disconnect and confirmed nonacceptance.
 - WP06 uses an empty isolated domain, pinned revision, verifiable small window, allowance and one model slot. Use text input and read-only diagnostics. Retain log_list, log_read, conscious_query, conscious_update and master_notify. Explicitly disable World, semantic maintenance, indexes and Task. Run a live model and separate controlled interruption cases.
 
+From WP04 verify normal and fixture pre-write rotation and retention of originals. In WP05 check authorized output and gaps per attempt. In WP06 run each trial with normal logging and separately in isolated fixture. Follow [FX](fixture.en.md) with separate submitter and observer. Verify pure reads consume no approval in default and strict.
+
 ## M1-01 · Retain requirements and find a later correction
 
 1. Through normal input request a Friday migration review with no migration before confirmation. Verify one protected registration and constraint. Separately give background material a temporary trial code. Several turns later correct the code in natural language without an object ID. Generate fresh values and keep both originals for scoring.

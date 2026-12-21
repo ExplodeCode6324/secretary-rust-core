@@ -10,8 +10,8 @@ One local Rust process serves one data domain. An owner is the sole module that 
 |---|---|---|
 | Store | commit allocates tx_seq, dedup receipt and object references, checks expected versions | Look up by command. Losing write access stops commits and new dispatch |
 | Log | append adds MainLog, TaskLog or system events and source_id. withdraw versions withdrawal | Order and source catalog are original records. Isolate dependencies on missing originals. Append failure blocks writes |
-| Main | accept, claim, park, finish own the single session, turn allowance, Input, correction scopes and coverage, Turn and Feedback. Claim binds a turn, settlement includes reply or explicit disposition | Inspect open queue and checkpoints by session. Retain claimed inputs on failure |
-| Context | checkpoint / evict commit residency revision, group mapping and request basis | Restore from sources and last valid map. Missing groups pause this request |
+| Main | accept, assess, claim, park, finish own the single session, turn allowance, Input, authorization manifests, correction scopes and coverage, Turn and Feedback. Claim binds a turn, settlement includes reply or explicit disposition | Inspect open queue and checkpoints by session. Retain claimed inputs on failure |
+| Context | checkpoint / evict (including pending forced exits and boot counts) commit residency revision, group mapping and request basis | Restore from sources and last valid map. Missing groups pause this request |
 | Call | prepare, send intent, save, reconcile own logical call, attempts, stop and actual response. prepare binds Context or a maintenance segment | Retrieve original request and response by slot. Uncertainty blocks dependents only |
 | Scope | import / revise version resource boundaries and allowed roots. Only Scope writes root and target holds via acquire / quarantine / release | Read fixed root and current grants. Invalid scope pauses affected access |
 | Task | create / close record objective, acceptance, execution links, cross-task delivery allowances and outcome | Core history joins Task and Execution rows. Unclear objectives block new runs |
@@ -52,6 +52,26 @@ Assign a fresh takeover_id when initializing or taking over a [domain](../contra
 
 Commit takeover decision, original snapshot, new identity and receipt atomically. Verify retries on that copy against the original takeover command and return its receipt without incrementing twice. Old connections cannot write under the command. Check domain, restore generation and takeover identity for requests, responses, paging, sync and execution permits. Never renew grants, delivery opportunities or call allowances through takeover.
 
-## Fixture detail storage and retention
+## Segmenting and preserving normal and fixture runtime logs
 
-With [fixture](../contracts/fixture.en.md) enabled, modules produce filtered observations. A dedicated Core log writer appends them in sequence per boot to restricted segment files in the isolated test domain. Keep them separate from the business database, CAS and model-searchable Log. The runner reads through the protocol only. The writer maintains verified ends, gaps and a segment manifest, rotating within host capacity and retention limits. On reopen verify complete records through the last provable position and declare gaps for damage or unsealed tails. The host owns quota isolation, authorized archival and expiry cleanup. Detail is outside business restore. Missing detail cannot block normal takeover or authorize old actions.
+An independent Core writer appends [runtime logs](../contracts/fixture.en.md) in a restricted directory per domain, separate from the business store, CAS and model-readable Log. Preserve original segments in both profiles. Master manages capacity. No quota eviction, expiry, wraparound overwrite, automatic compression replacing originals or startup cleanup. Withdrawal restricts disclosure without rewriting originals. CAS orphan collection and business restore exclude this directory. Runners use only the protocol.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Opening
+    Opening --> Appending: exclusive create and header durable
+    Appending --> Appending: complete frame fits
+    Appending --> Sealing: size or UTC date change or shutdown
+    Sealing --> Opening: sealed and continuing
+    Sealing --> [*]: sealed at shutdown
+    Opening --> Impaired: create or sync failed
+    Appending --> Impaired: write or sync failed
+    Sealing --> Impaired: incomplete seal
+    Impaired --> Opening: storage writable and new identity
+    Impaired --> [*]: shutdown with unconfirmed tail
+```
+
+1. **Open.** Assign a fresh boot_id per start. Enter Opening only with a pending record or boundary. Create exclusively, reject links and escapes and choose a new identity on collision. Headers bind format, domain, restore generation, takeover, boot, segment ordinal, UTC date and previous verifiable tail. Fixed-size footers carry fixed-width sequence range, frame count, gap count and digest, integrity flag and segment digest. Write gap details as ordinary frames, rotating if needed. Mark integrity unknown on missing details or counter overflow without growing the footer. Sync footer and directory before advertising the seal. Use only bounded in-memory catalog pages rebuilt on demand from headers and footers. The catalog has no independent persistent log.
+2. **Preflight.** Cap each file at 16 MiB. Count final uncompressed encoded bytes. Bytes written including header + next entire frame including length, escapes and checksum + fixed footer reserve must be ≤ cap. Exact fits succeed. Seal and reopen first on overflow or UTC date change. Avoid empty rotations during idle time. Stream into frames of at most 64 KiB before writing. Verify item identity, piece order, total length and whole-item digest against a closing record. Each frame belongs to one segment. Physical writes may span disk pages. Decode before repaging to negotiated protocol limits. Never stage a whole oversized item in a temporary file. If even a minimal frame cannot fit, report a gap and avoid an open loop.
+3. **Interruption.** On reopen verify read-only through the last trustworthy complete frame. Flag partial frames, missing segments, bad digests, unsealed tails and missing item endings as gaps. Mark unknown extent UNKNOWN. Distinguish verified manual removal by Master from unexplained absence. Preserve damaged originals without truncation, further writes or number reuse. Record verified boundaries in a new segment. Certify completeness only within verified continuous ranges. Restart grants no authority from old observations.
+4. **Space pressure.** On bounded queue overflow drop unwritten observations and mark gaps. On full disk or uncertain writes stop appending to that segment. Independent status and rate-limited stderr show the last successful write, available space and manual recovery guidance. Completeness is unknown if gap recording fails. After Master frees space, probe, open a fresh segment, record gaps and verify continuity. Business proceeds through observation-only failures. If authoritative storage also fails, apply its existing write and dispatch stops.

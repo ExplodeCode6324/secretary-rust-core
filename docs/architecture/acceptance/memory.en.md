@@ -2,7 +2,7 @@
 
 [Case rules](index.en.md) · [中文](memory.zh-CN.md) · [Measurement](../contracts/measurement.en.md)
 
-## T04 · WP12 / M4 · N04 N15 N20 N21 N22
+## T04 · WP12 / M4 · N04 N14 N15 N20 N21 N22
 
 Start with two independent topics and one consolidation depending on both. Apply relevant checks to each [Maintenance](../modules/maintenance.en.md) request type.
 
@@ -16,6 +16,11 @@ Start with two independent topics and one consolidation depending on both. Apply
 | T04-06 | Near attention date hide unlinked amendment on later page. Also sweep with empty view | Independent coverage both ways. Do not revive old conclusion before later checks | Repair page, restart, check late withdrawal and owner decision. Restoration creates no task |
 | T04-07 | For reset remove maintenance, alignment, readback, grants, health or continuation capacity one by one | Each defers with old window usable. No forced fallback | Restore each. Check single switch per generation, reset cause and forced gaps in next request |
 | T04-08 | Before, at or past idle threshold, input on either side of publish, rollback and repeated startup | Foreground wins. No reset on untrusted elapsed time. Routine feedback cannot restart timer | Check receipts by activity generation. One per interval, eligible again next generation |
+| T04-09 | Split each of two sources in two. Publish one segment. In another inject malformed output, missing pages, pause, stale candidate or failed publication | Settle only the intersection of successful summary coverage and pending ranges. Independent segments proceed. Any visible pending range keeps the flag true | Repair and recheck. Last atomic settlement clears the flag. Missing pages still need originals. Keep prior forced facts and boot count |
+| T04-10 | Try empty output, generic no-change, supplemental text, exclusions, unrelated summary, consolidation, alignment, restoration and index progress | None settles. For Summarize remove required intervals, sent mapping, source revision, grants or specific disposition evidence individually | Retain unproven ranges. After complete checks settle separately with Published and Omitted. The latter creates no empty summary |
+| T04-11 | Summarize before forced eviction. Force the range again after freeze. Also try overlapping exits before freeze, different owners or revisions | Watermarks cannot skip forced ranges. Process only covered intersections within frozen checkpoints of matching owner and revision. Queue later exits separately | Old receipt replay cannot settle twice or offset new exits. Check each count, remaining fragment and fresh receipt |
+| T04-12 | Interrupt at summary pointer, segment receipt, pending revision and commit acknowledgement. Race withdrawal, correction and access revocation | Commit all or none. Earlier invalidation bars stale settlement. Later invalidation disables derived results. Mark withdrawal unavailable separately | Check original receipt before resuming. Fading, repairs and restart never manufacture new forced exits |
+| T04-13 | During reset reuse an old summary, defer after partial settlement, complete with unrelated pending segments or disable then reenable maintenance | Only fresh coverage settles matching ranges. Window swap adds no forced count. Deferral preserves independent successes. Disabling never implies success | Verify generation, reset reason, pending flag and boot count independently. Process backlog after reactivation |
 
 ## T11 · Work at WP06 → WP11 → M4 · N09 N17 N19 N21 N23
 

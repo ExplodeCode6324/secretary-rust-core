@@ -19,6 +19,8 @@
 1. 先开启独立[进程诊断](../contracts/diagnostics.zh-CN.md)，再检查域锁、模式、WAL 和关键表。区分新建、原域重启及[离线还原](persistence.zh-CN.md)。已知域缺数据库时禁止创建空域替代。损坏时只提供已验证的只读范围。
 2. 加载 Settings 生效指针、来源撤回、未结 Action、Scope 的占用与隔离，并在放开新派发前重建冲突检查。无法确定影响范围则保守阻断相关能力。命令回执先于任何重试决定。未恢复隔离时仍可查询和诊断。
 3. 按索引恢复 [Main](../modules/main.zh-CN.md) 活动槽、等待轮、Input、Feedback 和 [Work](../modules/consciousness.zh-CN.md)。有未决依赖的 Active 原子转 Parked 并保留原输入。按 [Call](../modules/provider.zh-CN.md) 的槽查发送与已存响应，逐项核对工具回执后再重建未发请求。窗口重组保留强裁缺口。
+
+   恢复 [Context](../modules/context.zh-CN.md) 待整理索引，另起启动计数。事务外纯读按 [Action](../modules/action.zh-CN.md) 核已收结果、权限、期限与重试余额。独立核[运行日志](persistence.zh-CN.md)尾部，缺卷只影响相关观测，禁止截断和补造。
 4. 原域基础能力逐项就绪。Schedule 先查 occurrence，Execution 先查启动引用，通知先查发布键。独立任务无需等待全部未决项。可选维护、检索与工作视图按版本补缺。恢复副本额外受离线接管规则限制。
 
 停机先关闭新受理与派发，保留回执收集和核查通道。限时内保存位置和未决集，不能确认的在途工作留给同域重开。待写操作停止再释放域锁。超时退出不能证明子进程停止。

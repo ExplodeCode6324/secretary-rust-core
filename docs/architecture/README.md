@@ -1,14 +1,14 @@
 # Secretary · Rust Core 架构
 
-[English](README.en.md) · [架构决策](decisions/architecture-decisions.zh-CN.md) · [总体设计](system/overview.zh-CN.md) · [验收断言](contracts/invariants.zh-CN.md) · [工作记录](../fix/2026-12-21-issue4-fixture/record.zh-CN.md)
+[English](README.en.md) · [架构决策](decisions/architecture-decisions.zh-CN.md) · [总体设计](system/overview.zh-CN.md) · [验收断言](contracts/invariants.zh-CN.md) · [工作记录](../fix/2026-12-21-issue4-v6/record.zh-CN.md)
 
-**WP02 v5 · 设计规格。** Secretary 在一个持续存在的主会话里接收要求、记住承诺、安排工作、核验结果并向 Master 汇报。窗口可以缩小，执行器可以离线，但仍应能回答三件事。原要求是什么？已经完成了什么？下一步凭什么继续？
+**WP02 v6 · 设计规格。** Secretary 在一个持续存在的主会话里接收要求、记住承诺、安排工作、核验结果并向 Master 汇报。窗口可以缩小，执行器可以离线，但仍应能回答三件事。原要求是什么？已经完成了什么？下一步凭什么继续？
 
 [任务 #4][issue] 的正式基线以合入 main 的修订为准。引用时附提交 SHA、文档路径和决定或断言编号。本文定义目标行为，[WP03][wp3] 承接实现和测试。每个文件有对应语言入口。类型片段用于表达接口约束，未实现的模块不得报告已可用。
 
-## v5 复审入口
+## v6 复审入口
 
-- [Fixture 模式](contracts/fixture.zh-CN.md)规定模块日志、答复归属与证据完整性。[观测验收](acceptance/fixture.zh-CN.md)验证追踪是否干扰业务或漏掉证据。
+- [运行日志与 fixture](contracts/fixture.zh-CN.md)规定输出、答复归属和完整性。[分卷](system/persistence.zh-CN.md)每卷上限 16 MiB，原卷由 Master 管理。[观测验收](acceptance/fixture.zh-CN.md)验证追踪是否干扰业务或漏掉证据。
 - 旧委托现在能否发、能发几次，见[最终放行](modules/action.zh-CN.md)与[履约次数](modules/task.zh-CN.md)。超窗由谁继续、执行未结束怎样转达，见 [Main](modules/main.zh-CN.md) 与 [Execution](modules/execution.zh-CN.md)。
 - 首批字段与接口按[存储及 Log](contracts/fields-store.zh-CN.md)、[模型与工具](contracts/fields-runtime.zh-CN.md)、[主会话与工作](contracts/fields-main.zh-CN.md)阅读。下文原有类型片段只示意状态，完整字段以这三章为准。
 - [WP03 用例索引](acceptance/index.zh-CN.md)列候选次序、每个判断条件的拆分方法与用例入口。[第一次试用](acceptance/trial.zh-CN.md)提前到 WP06，WP07 完成 M1。所有场景仍待实际执行。

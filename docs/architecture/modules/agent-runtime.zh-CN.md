@@ -48,13 +48,13 @@ flowchart TD
 ## 工具分派和反馈
 
 1. 以 `(response_id, ordinal, tool_call_id)` 唯一定位调用。Core 绑定主体、来源、规范参数摘要、目标版本和预期证据。传给工具的命令 ID 由该键确定。参数变化视为冲突。无法唯一配对的协议整组拒绝，不伪造 ID 或回复。
-2. 按角色工具表与实时授权取交集。strict 在任何模型调用工具前关联逐次批准，拒绝或失效返回可解释结果。只读工具的业务查询不写进度。批准消费和读取绑定同一快照，结果交回前再验权。读页与结果摘要另由宿主记入协议证据。
-3. 本地变更由领域所有者与回执同笔提交。外部操作只能在内置任务获派发许可后进行。未明外效不得当作失败返回以诱导重试。保存依赖并交所有者停放，状态查询或取消可走独立控制入口。
+2. 按角色工具表与实时授权取交集。两种模式下纯读逐页核权，免逐次批准。查询不写业务进度，宿主另存读页和结果证据，交回或复用前再验权。事务外读取按 [Action](action.zh-CN.md) 登记尝试和结算，Main 仅可经 task_query 使用获权的只读设备探测。strict 对非纯读工具逐次审批，拒绝或失效返回明确结果。
+3. 本地变更由领域所有者与回执同笔提交。此循环中的外部业务效果只能由内置任务获派发许可后执行。未明外效不得当作失败返回以诱导重试。保存依赖并交所有者停放，状态查询或取消可走独立控制入口。
 4. 对可修复错误返回字段位置、原因、允许范围和纠正方式。每次修复消耗有限步骤，按错误指纹、对象版本和参数摘要识别无进展。相同错误无新依据时让出，不能用新 tool_call_id 重置。错误、超时、容量和等待用户分开展示。
 
 ## 模型可见边界和验收
 
-固定系统规则取自角色章和 Context，动态输入包括受信来源、有效工作范围、当前指令、必要依据、工具结果及未读范围。模型可规划和请求工具，不能修改权限、复写 Core 的标识或将未决结果标为成功。最终答复中声明的承诺必须有结构化接受项或已有回执。strict 下新增接受与 conscious_update 遵守相同审批，不得借文本绕过。
+固定系统规则取自角色章和 Context，动态输入包括受信来源、有效工作范围、当前指令、必要依据、工具结果及未读范围。模型可规划和请求工具，不能修改权限、复写 Core 的标识或将未决结果标为成功。最终答复中声明的承诺必须有结构化接受项或已有回执。strict 下新增接受与 conscious_update 遵守相同审批，不得借文本绕过。 [Main](main.zh-CN.md) 在首次承诺发布时同笔消费所需批准并登记 Work。审批未决则停放。拒绝、撤销、过期或失配时不发布草稿，按未接受说明结案。
 
 **断点练习。** 同一响应先创建任务，再发本地通知。创建已提交，协议结果未写完时断电。重开先按原键找到任务，禁止新建第二个。若通知此时需要批准，停在第二项。收到匹配决定后完成或返回拒绝，按原顺序交齐两项再产生下一请求。分别检查业务行数、审批、协议消息和实际请求。
 
@@ -65,12 +65,12 @@ flowchart TD
 ```rust
 struct Allowance {
     grant_id: GrantId, predecessor: Option<GrantId>, policy_rev: Revision, limit: u64, used: u64,
-    progress_at_grant: ProgressRef, expires_at: Option<InstantUtc>,
+    progress_at_grant: ProgressRef, issued_at: InstantUtc, expires_at: Option<InstantUtc>,
 }
 ```
 
-- [Main](main.zh-CN.md) 认领轮次或 [Execution](execution.zh-CN.md) 开始内置执行时，按生效配置持久化首份 Allowance。后继授权另存新记录并引用前驱，保留累计次数、尝试及剩余工作。在每次发送前由所属对象消费一份，唯一键为 grant_id 与 attempt_id，和 Call 进入 Sending、事件、回执同笔提交。已存响应的解释、核查和协议补齐不扣发送额度。提交结果不明先查原键。
-- 无余额或已过期时，不创建新发送尝试。保存 QuotaYielded、原步骤、工具进度和剩余意图。Main 转 Parked，Execution 转 Waiting，等待 Quota(grant_id)。已有 Prepared 保持未发。重启与新输入不能清零计数，已进入 Sending 的尝试不得因崩溃退款。
+- [Main](main.zh-CN.md) 认领轮次或 [Execution](execution.zh-CN.md) 开始内置执行时，按生效配置持久化首份 Allowance。后继授权另存新记录并引用前驱，保留累计次数、尝试及剩余工作。在每次发送前由所属对象消费一份，唯一键为 grant_id 与 attempt_id，和 Call 进入 Sending、事件、回执同笔提交。已存响应的解释、核查和协议补齐不扣发送额度。提交结果不明先查原键。启用自动续办时首批发放即按 [Settings](settings.zh-CN.md) 固定绝对 expires_at，自动后继沿用同一上界。
+- 无余额或已过期时，不创建新发送尝试。保存 QuotaYielded、原步骤、工具进度和剩余意图。Main 转 Parked，Execution 转 Waiting，等待 Quota(grant_id)。已有 Prepared 保持未发。重启与新输入不能清零计数，已进入 Sending 的尝试不得因崩溃退款。有期限时仅 now < expires_at 可扣额，恰好到期也让出。
 - 仅两条补充路径。Master 经[直接管理接口](../contracts/client-api.zh-CN.md) 带预期修订、前驱授权和新增限额批准。或由应用服务在下一调度机会依据 [Settings](settings.zh-CN.md) 中 Master 的预授权提交有界续办命令，要求剩余批次、总期限有效，且相对该批开始有可验证进展，例如新增已验收条件或已消费必读区间。仅生成新 ID、重复文本或工具重试均不算进展。无进展交 Master，禁止自动续额。
 - 所有者按前驱只接受一个后继，提交 QuotaGranted 并仅移除匹配依赖。重复命令返回原回执。其他依赖均已解除、获得槽且当前授权仍有效才从原 StepRef 继续。变更请求内容要重新组装。补充额度不能重开 Closed、绕过 NoProgress 或解除 Uncertain。[维护](maintenance.zh-CN.md) 另按作业授权。
 

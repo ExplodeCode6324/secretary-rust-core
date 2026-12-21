@@ -10,8 +10,8 @@
 |---|---|---|
 | Store | commit 分配 tx_seq、幂等回执及对象引用，校验预期版本 | 按命令查结果。失写关闭写入和新派发 |
 | Log | append 追加 MainLog、TaskLog 或系统事件及 source_id。withdraw 写撤回版本 | 顺序和来源目录为原始记录。缺原件隔离依赖项，无法追加等同失写 |
-| Main | accept、claim、park、finish 管唯一会话、轮次额度、Input、更正待核范围与进度、Turn 与 Feedback。认领绑定轮次，结算附回复或明确处置 | 按会话查未结队列及检查点，故障保留已认领输入 |
-| Context | checkpoint / evict 提交驻留版本、分组映射、请求依据 | 从来源和最近合法映射恢复，缺组暂停该请求 |
+| Main | accept、assess、claim、park、finish 管唯一会话、轮次额度、Input、授权清单、更正待核范围与进度、Turn 与 Feedback。认领绑定轮次，结算附回复或明确处置 | 按会话查未结队列及检查点，故障保留已认领输入 |
+| Context | checkpoint / evict 提交驻留版本、分组映射、请求依据、强裁待整理及启动计数 | 从来源和最近合法映射恢复，缺组暂停该请求 |
 | Call | prepare、send intent、save、reconcile 管逻辑调用、尝试、终止与实际响应。prepare 绑定 Context 或维护段 | 按槽查原请求和响应。未知仅阻断该依赖 |
 | Scope | import / revise 版本化资源边界与许可根。仅 Scope 经 acquire / quarantine / release 写根与目标占用、隔离和释放 | 读取固定根与当前许可。失效暂停相关访问 |
 | Task | create / close 记录目标、验收条件、执行关联、跨任务履约机会及结论 | Core 历史目录由 Task 和 Execution 权威行联查。目标不明时禁止新执行 |
@@ -52,6 +52,26 @@
 
 接管决定、原快照身份、新身份和回执同笔提交。重试先在该副本上按原接管命令核准身份并取原回执，不重复换代。旧连接不能借同一命令写入新域。所有请求、响应、分页、同步和运行许可核对域、恢复代与接管身份。新的接管不刷新原始授权、履约机会或调用额度。
 
-## Fixture 详细日志的存放与保留
+## 正常与 fixture 运行日志的分卷和保管
 
-[Fixture](../contracts/fixture.zh-CN.md) 启用时，各模块产生已过滤的观察，由 Core 中独立的日志写入器按启动身份和序号顺序追加到测试域专用的受限分段文件。日志文件独立于业务库、CAS 和模型可检索的 Log，执行器只通过协议读取。写入器维护可核尾部、缺失范围与段清单，按宿主声明的容量和期限轮转。重开从完整记录核到最后可证位置，损坏或未封尾保留缺口。宿主负责隔离配额、获权封存和到期清理。详细日志不纳入业务还原，缺失不能阻止正常接管或授权旧动作。
+[运行日志](../contracts/fixture.zh-CN.md)由 Core 独立写入器追加到域内受限目录。业务库、CAS、模型检索的 Log 与此目录隔离。两种模式都保留已落盘的原始卷，容量由 Master 管理。无总量淘汰、过期清理、循环覆盖、自动压缩替换或启动清扫。撤回限制披露，不改写原卷。CAS 孤件回收和业务还原都不处理此目录。执行器仅走协议。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Opening
+    Opening --> Appending: exclusive create and header durable
+    Appending --> Appending: complete frame fits
+    Appending --> Sealing: size or UTC date change or shutdown
+    Sealing --> Opening: sealed and continuing
+    Sealing --> [*]: sealed at shutdown
+    Opening --> Impaired: create or sync failed
+    Appending --> Impaired: write or sync failed
+    Sealing --> Impaired: incomplete seal
+    Impaired --> Opening: storage writable and new identity
+    Impaired --> [*]: shutdown with unconfirmed tail
+```
+
+1. **开卷。** 每次启动分配新 boot_id。有首条记录或边界待写才进入 Opening。独占新建，拒绝链接和路径逃逸，重名另取身份。卷头含格式、域、恢复代、接管、启动、卷号、UTC 日期及前卷可验证尾部引用。卷尾定长，含定宽序号范围、帧数、缺口计数、缺口摘要、完整性标记与卷摘要。缺口明细按普通帧写，空间不足转下卷。明细未能写出或计数溢出时置完整性未知，不扩大卷尾。先同步卷尾和目录，再公布封卷。清单仅为可从卷头尾重建的有界内存索引页，按需加载，非独立持久日志。
+2. **写前检查。** 每个文件硬限 16 MiB。按未压缩最终编码字节计算，已写字节（含卷头）+ 下一完整帧（含长度、转义和校验）+ 固定卷尾预留 ≤ 上限才可写入。恰好等于可写。超出或 UTC 日期改变先封再开，空闲不建空卷。帧最多 64 KiB，写入前流式分片，分片身份、序位、总长度及整项摘要以结束记录核实。每帧只属于一卷。物理写入可跨磁盘页，协议按帧解码后依协商上限重新分页，不为超大项生成整项临时文件。单帧连最小内容也容不下则报缺口，禁止无限开卷。
+3. **中断。** 重开只读核到最后完整可信帧。半帧、缺卷、坏摘要、未封尾及丢失结束记录各标缺口，未知范围标 UNKNOWN。能核实 Master 手动移卷时标明管理性移出，否则保留原因未知。保留损坏原卷，不截断、不续写、不重用编号。另开新卷记录可证边界。只在新连续范围认证完整性。进程重启不把旧观测当授权。
+4. **空间不足。** 独立有界队列满时舍弃尚未写出的观察并登记缺口。磁盘满或写出不明时停止写该卷，独立状态和限频 stderr 告警，显示最近成功写出、可用空间和手动处理提示。无法持久记缺则完整性未知。Master 腾出空间后探测、另开新卷、补记缺口，再核连续写出。仅观测受损时业务继续，权威存储也失写则执行原有停写和禁派发规则。

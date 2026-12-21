@@ -9,7 +9,7 @@
 | Trigger | Scope and timing | Permitted result |
 |---|---|---|
 | Periodic | Record a due scan and coalesce missed periods offline. At idle freeze a generation over the full session through a fixed bound, including evicted originals, task records, existing work and relevant effective World facts | Submit correction proposals, record reviewed ranges and gaps. After reaching the end, restart from the beginning in a new generation and retain open gaps |
-| Targeted | [Scheduler](scheduler.en.md) signals the attention time set by [Work](conscious-work.en.md), or current input, related execution or correction brings the item back. Deduplicate by item, revision and trigger evidence | Recover current background for that item. Neither due time nor restoration authorizes execution. Rescan overdue unprocessed items on restart |
+| Targeted | At the time set by [Work](conscious-work.en.md), [Scheduler](scheduler.en.md) signals for attention. Current input, related execution or a correction can also reactivate the item. Deduplicate by item, revision and trigger evidence | Recover current background for that item. Neither due time nor restoration authorizes execution. Rescan overdue unprocessed items on restart |
 | Before reset | [Context](soft-reset.en.md) supplies the idle interval identity, residency revision, proposed exit ranges and event bound. Check all proposed material, linked open work and required evidence | Return verification for that scope only to Context. New input invalidates this reset. Retain independent segments already committed and still valid |
 
 Claim only a bounded number of segments per slice. Foreground comes first, then imminent restoration ahead of general housekeeping. Account for waiting time and reserve a background share for periodic scans. Full history spans multiple idle intervals. Resets and targeted restoration need not wait for the generation to finish. Reuse only results matching sources, ranges, visibility, dependency revisions and verification policy.
@@ -40,6 +40,8 @@ flowchart TD
 Before publication, check read revisions and new business events in the same transaction. For a late relevant correction or input whose relevance cannot yet be ruled out, freeze the delta and recheck affected conclusions. Mask withdrawals immediately. Job progress events do not expand the scope. Offline restore permits reads and gap inspection only. After authority to run returns, reconcile jobs and handoff receipts before resuming.
 
 **Reset handoff.** Return reviewed ranges, event bound, evidence revisions, directional coverage, gaps and relevant disposition receipts. Report scoped verification only when all required segments were reviewed, corrections necessary for continuity took effect or were rejected with evidence, and no outstanding conflict affects continuation. Coverage cannot guarantee model comprehension. [Context](context.en.md) decides ordinary exit, forced eviction and reset publication independently.
+
+**Forced ranges.** Periodic checks follow even archived forced exits to currently authorized originals. Request [Summarize](maintenance.en.md) for omissions. Align review, checking later history, successful Restore and reset verification alone cannot clear the pending flag. After withdrawal stop pursuing the old identity and require new valid evidence for dependent judgments.
 
 ## Walkthrough · Follow up on a project after three months
 

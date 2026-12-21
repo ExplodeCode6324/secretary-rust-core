@@ -38,6 +38,8 @@ sequenceDiagram
 3. **Tools and effects.** [Execution](../modules/execution.en.md) obtains resources through [Scope](../modules/scope.en.md). [Action](../modules/action.en.md) records dispatch intent. The [native Executor](../modules/executor.en.md) prepares and sends via its own tools. External job acceptance proves delegation only. If the list arrives without a send receipt, retain partial progress. Main can report “Prepared, delivery awaiting verification.”
 4. **Feedback and discharge.** Settle against the agreed criteria only with matching channel, target and content revision evidence. Main receives non-Master feedback, checks original requirements and latest result and publishes a report. Discharge against both proofs. If interrupted after reporting, look up publication by key and finish discharge without resending.
 
+Each step emits [normal runtime logs](../contracts/fixture.en.md). Isolated tests can trace inputs to decisions, attempts, authorized model output and answer events. The [writer](persistence.en.md) rotates independently without requiring an observer. Both approval modes recheck authorized pure reads per page without approvals. Track rereads, pending settlements and per-boot counts separately after forced cropping.
+
 ## Three independent kinds of continuity
 
 | Question | Recovery source | Unnecessary prerequisite |

@@ -33,10 +33,10 @@ Bring the [trial](trial.en.md) forward to WP06. Use ordinary commands, actual ty
 
 | Suite | Responsibility and assertions |
 |---|---|
-| [FX-01 through FX-18](fixture.en.md) | All module decisions and evidence · N01–N24, particularly T12 |
+| [FX-01 through FX-31](fixture.en.md) | All module decisions and evidence · N01–N24, particularly T12 |
 | [T01, T02, T03, T05, T06](foundation.en.md) | Store, Call, Context, Runtime · N01, N02, N03, N05, N12, N14, N15, N18 |
 | [T07, T08, T09, T10, T14](operations.en.md) | Task, Action, Scope, Executor, Scheduler · N06, N07, N08, N13, N16, N17, N18, N23, N24 |
-| [T04, T11, T12, T13](memory.en.md) | Work, World, Maintenance, Log, Index · N04, N09, N10, N11, N15, N17, N19–N23 |
+| [T04, T11, T12, T13](memory.en.md) | Work, World, Maintenance, Log, Index · N04, N09, N10, N11, N14, N15, N17, N19–N23 |
 | [A1, A2](dispatch.en.md) | Acceptance, dispatch and delivery allowance · N06, N18, N21, N24 |
 | [A3, A4](continuation.en.md) | Claims, exchanges and feedback · N02, N05, N07, N08, N12, N18, N22 |
 

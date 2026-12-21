@@ -10,7 +10,7 @@ The four [working memory](consciousness.en.md) segments can update independently
 
 | One purpose per call | Input and permitted output |
 |---|---|
-| Summarize | New source spans and relevant prior summaries → sourced deltas for [Summary](conscious-summary.en.md) |
+| Summarize | New, invalidated or pending forced ranges and related prior summaries → sourced deltas or a verified per-segment decision to retain nothing through [Summary](conscious-summary.en.md) |
 | Consolidate | Verified summaries and references on one topic → consolidation proposal preserving conflicts and original access |
 | Discover | Independently enumerated history → potentially missed work or commitments requiring a forward check |
 | Align | A small set of claims and original evidence → differences, proposed corrections or no change |
@@ -18,8 +18,14 @@ The four [working memory](consciousness.en.md) segments can update independently
 | Extract | Originals and relevant entities → fact proposals for [World](world.en.md) |
 
 1. Subscribe to committed input, fulfillment, task, correction and withdrawal events in [Log](log.en.md). Batch thresholds, idle time, periodic deadlines or explicit requests can trigger scans. Coalesce repeated triggers per stage and scope by source bound, target versions, policy and causal key. Resume open jobs before filling gaps at startup. The foreground never waits for the scan.
-2. The `freeze` step of `stage` binds event bound, source visibility, model, prompt, budget and [settings](settings.en.md) revision. Size segments against the full request. Mark required and supplemental ranges. Check rights, lengths and digests at read time. Missing required material pauses work. Mark unavailable supplements omitted and exclude them from coverage. Later events belong to future jobs, but withdrawal and revocation apply immediately.
+2. During `stage`, the `freeze` step fixes the event bound, source visibility, model, prompt, budget and [settings](settings.en.md) revision. Size segments against the full request. Mark required and supplemental ranges. Check rights, lengths and digests at read time. Missing required material pauses work. Mark unavailable supplements omitted and exclude them from coverage. Later events belong to future jobs, but withdrawal and revocation apply immediately.
 3. Track each stage's contiguous watermark and completed ranges beyond it. Advance only across proven processing or explicit exclusions, reporting exclusions separately from actual use. Track summary publication, extraction, proposal delivery, domain disposition and index progress separately. Pending review never implies consent or blocks unrelated sources.
+
+### Summarization after forced exits
+
+- **Select.** Read eligible ranges from committed `context.evicted` events and the [Context](context.en.md) pending index. Schedule Summarize by exit checkpoint even for originals behind the ordinary summary watermark. Scan outstanding segments at startup or reactivation. Combine overlapping ranges only within a common grant. Freeze each checkpoint with its own source revisions, required intervals and exit evidence. Check Main and native Execution separately. Keep restricted Task material out of Main.
+- **Check coverage.** Compare required originals, actual request mappings and successfully processed ranges per segment. Count only their intersection after removing gaps. Ignore model claims of reading, supplemental references, exclusions, skips, generic no-change results and other stages' successes. Follow the transitions below for malformed output, stale revisions, lost access, budget exhaustion or unresolved calls.
+- **Commit.** In one transaction `advance` rechecks current sources and grants, Summary records the disposition and Context updates pending ranges and their revision once by frozen checkpoint and receipt. Skip settled intersections. Queue later forced exits separately. Roll back the whole change on failure and resolve uncertainty by the original receipt. Preserve residency, the model's missing pages and the boot count.
 
 ## Model contract
 

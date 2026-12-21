@@ -6,6 +6,8 @@ Core links raw evidence by input, role, turn, call, attempt, tool and execution.
 
 [Independent benchmark][bench] uses [fixture mode](fixture.en.md). Its runner only submits questions, receives published answers and follows logs. The wider benchmark project owns isolation proof, frozen datasets and candidates, run and judge identities, grading and denominators. Separate ingestion, answers, Task, maintenance, executor and judge. Count completion, observability, valid evidence, adjudicability and scores separately. Gaps affect only dependent judgments. Separate host refusals, transport, parsing and judge issues from B09, B10, X01 and X04. Following P01–P05 report service waits, cost, cold start, CPU, RSS, commit tail latency, checkpoints and incremental bytes. For semantic benefit fix Rust revision, model, budget, tools, permissions, input order and direct read paths. Toggle only semantic capabilities. Report shared adjudicable cases, missing observations and counterexamples. Seal different candidates and later LongMemEval results separately.
 
+Also freeze normal or fixture, output capture, grants and rotation policy. Record segments, bytes written, backlog, flush latency, gaps and coverage denominators. Compare provider output, proposed tools, adoption and published answers through authorized projections alone. Retain originals under Master-managed capacity. Mark affected judgments UNKNOWN on missing evidence.
+
 [bench]: https://github.com/ExplodeCode6324/secretary-benchmark
 
 ## Evidence for one history-dependent answer

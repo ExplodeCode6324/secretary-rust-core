@@ -1,13 +1,18 @@
-# Fixture mode · From question to internal decisions
+# Runtime logs and fixture · From a question to internal decisions
 
 [Architecture](../README.en.md) · [中文](fixture.zh-CN.md) · [Local protocol](client-api.en.md) · [Measurement](measurement.en.md) · [Acceptance](../acceptance/fixture.en.md)
 
 **Goal.** The runner performs three operations. It submits questions through ordinary conversation, collects published answers and follows module logs to establish what happened. Secretary follows its ordinary authorization, scheduling and recovery rules even with the runner disconnected.
 
+## Two profiles share one writer
+
+- **normal is on by default.** Every module records start and stop, versions, stage and state changes, timings, counts, retries, first and latest error codes, degradation and recovery with internal correlation keys. Write structured frames to files and concise redacted status and alerts to stderr. Keep human text out of the protocol stream. The allowlist excludes input, prompts, model output bodies, tool argument values, source text and arbitrary exception strings.
+- **fixture requires opt-in.** Add per-decision, per-attempt and coverage evidence below. A separate model.output capture option and observe.model_output grant control visible model output. Both profiles follow [pre-write rotation and preservation](../system/persistence.en.md). Neither feeds model memory, approvals or business recovery.
+
 ## Authority
 
-- The host explicitly selects the fixture observation profile at startup in an isolated test domain. Default off. The host owns isolation, frozen binaries and settings, process lifecycle, restarts and archival. Refuse activation without verified isolation. Readiness declares build, settings revision, module list, event versions, coverage, retention and resource limits. Check the manifest on restart and split trials on change.
-- The submitter can speak only with ordinary input authority in the assigned test session, check its own receipts and collect answers. Grant a separate observer scoped read-only access. Identity comes from the connection. Test text cannot confer Master status. The runner cannot administer, approve, fill tool results, force maintenance, alter clocks or inspect databases, CAS, process memory or private files. Report waits for human decisions.
+- The host controls builds, configuration, lifecycle and archival in an isolated test domain. Verify independent storage and delivery boundaries. Refuse fixture without isolation proof. Readiness declares modules, build, configuration revision, event versions, coverage, output option, segment and queue limits. Separate trials if these change on restart.
+- The host binds session.speak_as_master to the submitter connection, test domain and session. main.accept produces ordinary Origin::Master input with access to own receipts and related answers. This permits normal in-domain delegation without admin.control, signing approvals or execution outside the domain. A separate observer connection has only observe.readonly and any explicit output grant. Runners cannot inject tool results, change clocks, force maintenance or read databases, CAS, memory or private files. Report waits for human decisions.
 - Keep the question-to-command map, references, grading rules and scores outside Core. Fixture adds no model tools, prompts, history, hidden answers, budget or business exceptions. The runner has no runtime access to the Fixture Helper for isolated unit tests, controlled frames or fault injection. Label real and controlled dependencies per trial.
 
 ## Two independent outcomes per submission
@@ -36,7 +41,7 @@ stateDiagram-v2
     Report --> [*]
 ```
 
-1. **Submit.** Pin the initial watermark with snapshot and follow sync before sending text via main.accept. Durably map the external question to domain, takeover identity, submitter and command_id. Bind input_id and tx_seq on receipt. On disconnect query by original key and retain uncertainty until resolved. End old tracking on restore epoch or takeover change. Never resubmit across domains automatically.
+1. **Submit.** Pin the start via snapshot, subscribe to sync and submit via main.accept. Persist the external question mapping to domain, takeover, principal and command_id. Bind input_id and authorized transaction token on receipt. Resolve disconnects by the original key. Remain uncertain until absence is proven. End tracking on generation or takeover changes without cross-domain resubmission.
 2. **Receive.** Follow input_id through claim set, turn_id and disposition in sync to the committed public MainLog answer event. Deduplicate by that event and collect the complete authorized answer projection and version, paging large replies at the same revision. Preserve batched membership and shared answers. Leave individual attribution undecidable if ambiguous. Never match by timing or text. Previews, notices, feedback, tool results and provider completion cannot establish a public reply. Preserve park reasons and distinguish withdrawal, rejection, no-answer disposition, restricted answer and timeout. A deadline ends observation only. Record late results separately without cancelling work.
 3. **Trace.** The observer follows committed logs via sync and reads evidence.list by input, causal event and object revision across turns and derived work. Bound evidence at the prespecified cutoff by snapshot watermark and log segment ends. For each assertion record support, contradiction or UNKNOWN with evidence. Count pending work, incomplete records and failed results separately. An answer can be valid with insufficient evidence of internal use. An answer does not establish delegated completion.
 
@@ -47,14 +52,20 @@ stateDiagram-v2
 | Record | Linkage and interpretation |
 |---|---|
 | Committed | Domain, restore_epoch, takeover_id, tx_seq, event_seq, correlation_id, causes, subject, sources and revisions. Replay whole committed transactions only. Rollback produces no success event |
-| Detail | Same domain and takeover binding. Unique by boot_id and detail_seq, with schema_version, module, kind, stage, observed_at, monotonic elapsed time within process, correlation keys, parent references and optional committed event references. Previews, refusals, timeouts and rollbacks lack commit proof. Order asynchronous work by causal links rather than wall time |
+| Detail | Same domain and takeover. Internal key boot_id, detail_seq. At capture bind scope, source and transitive dependency revisions, proof for empty dependencies, schema_version, module, kind, stage, observed_at, monotonic elapsed time, correlation keys, parents and optional commit. Bind dependencies even for uncommitted or rolled-back attempts. Fail closed on missing evidence. Order asynchronous work by causality, not wall time |
 | Decision | Record rule version, subject, prior state, expected and actual revisions, individual predicate results, evidence references, selected branch, resulting state or no change, blockers and next entry. Distinguish true, false, unknown, short-circuited and inapplicable. Log original evaluation without extra evaluation |
 | Attempt | For each applicable enqueue, start, dispatch, return, validation, retry, settlement and recovery record original key, step generation, attempt number, duration, counts, reason code, first failure and retry predecessor. Link reuse to its original. Unknown external steps stay unknown |
-| Coverage | Per version, authorized scope, module, kind and interval distinguish enabled, unsupported, lagging, filtered, lost, expired or complete. Provide page and set digests, bounds and end flags for disclosable members only. Missing coverage declarations cannot establish completeness |
+| Coverage | Declare enabled, unsupported, delayed, filtered, lost or complete by module, kind, version and authorized interval. Page and set digests, bounds and end markers cover disclosable members only. Apply a uniform restricted view when filtering itself is confidential. Missing declarations cannot prove completeness |
+
+## Obtaining model output
+
+With fixture output capture on, Provider records model.output per call attempt. Link permitted visible text, tool proposals and structured maintenance output by call, attempt, role, item order and type. Distinguish partial reception, complete reception, parse or policy rejection, storage, adoption and publication. Log only observed stages. Rejection or interruption cannot imply completion. Only a committed Main reply event qualifies as the answer.
+
+Project stored results from immutable responses and permitted ranges on demand. Chunk unsaved visible fragments only for authorized test data with known provenance and allowlisted content. Both paths exclude hidden reasoning, keys, credentials, verification values, private paths and unfiltered frames. Suppress the whole item if uncertain. Indicate complete, partial, redacted or unavailable in the authorized view. Verify visible sets by output revision, piece order, length and digest. Redacted results cannot establish full original content.
 
 ## Required detail by module
 
-Decision and attempt fields apply to every row. Link requests and results by immutable references without copying bodies into detail logs. Register event kinds, applicable phases and completeness criteria with each module version. Mark unavailable capabilities unsupported.
+Decision and attempt fields apply to each row. Reference requests and stored results. The preceding section defines the sole visible output extension. Version event types, stages and completeness conditions by module. Mark absent capabilities unsupported.
 
 | Module | Required questions and evidence |
 |---|---|
@@ -62,12 +73,12 @@ Decision and attempt fields apply to every row. Link requests and results by imm
 | [Supervisor](diagnostics.en.md) | Health generation, probe expiry, first failure, backlog, actual progress, recovery conditions and impact |
 | [Main](../modules/main.en.md) | Origin role, acceptance, claims, review ranges, active slot, waits and clearance, replans, feedback, replies and per-input dispositions |
 | [Settings](../modules/settings.en.md) | Applied or rejected settings, validation and actual settings, instruction and tool-set versions per turn |
-| [Context](../modules/context.en.md) | Budget components, estimated and final measurements, groups removed and reasons, forced crop disclosure, manifest, outstanding gaps and actual request positions |
+| [Context](../modules/context.en.md) | Budget, actual group exits, crop notice, missing pages, pending work, settlements, per-boot count, alerts and sent positions |
 | [AgentRuntime](../modules/agent-runtime.en.md) | Step, tool group order, approval and allowance consumption, reuse, checkpoint and successor request |
 | [Provider](../modules/provider.en.md) | Slot, requested and observed model, payload reference, intent and actual send stage, first and last frames, persistence, stop and usage gaps |
 | [Log](../modules/log.en.md) | Source, version, manifest order, authorized and delivered byte ranges, page progress and missing objects. Distinguish model reads from observer reads |
 | [Index](../modules/index.en.md) | Generation, watermark, visible candidates, rank basis, filtering and source checks |
-| [Consciousness](../modules/consciousness.en.md) | Segment versions, relevance basis, actual references, fading and assembled ranges. Scans cannot count as use |
+| [Consciousness](../modules/consciousness.en.md) | Segment versions, relevance evidence, actual references, summary decay and assembly ranges. Scanning is not use |
 | [Work](../modules/conscious-work.en.md) | Acceptance, protection, outstanding conditions, attention time, proofs, release or rejection basis |
 | [Summary](../modules/conscious-summary.en.md) | Source coverage, candidate revision, conflicts, decay and eviction reasons |
 | [Excerpt](../modules/conscious-excerpt.en.md) | Linked original spans, deduplication, inclusion, invalidation and removal |
@@ -85,9 +96,9 @@ Decision and attempt fields apply to every row. Link requests and results by imm
 
 ## Disconnection, resource limits and withdrawal
 
-- Advance sync by whole transactions only. Page the detail projection of evidence.list separately per process segment. Pin the end on first read. Bind continuation to boot_id, fixed end and last scanned position in addition to principal, restore epoch, takeover identity, grant generation, visibility and filters. Resume after the verified end for the next batch. Transaction watermarks and trace offsets are independent. Deduplicate replay by respective keys. On unsealed segments, lost tails, expired cursors or discontinuity, reacquire an authorized snapshot and mark unrecoverable gaps.
-- Produce allowlisted structured details before nonblocking enqueue to a separate bounded buffer. Account for discarded sequence numbers as gaps. On buffer, storage or retention limits protect business operation and authoritative evidence first. An independent read-only status reports lag, lost ranges, earliest available offset and last contiguous flushed position. Unknown integrity if reporting fails. Observers cannot hold business locks, prolong business snapshots or recursively generate logs from observation.
-- Exclude credentials, verification values, raw free-form errors, private paths and hidden model reasoning at capture. Recheck source dependencies and grants for every page, reconnect, export and cache reuse. Withdrawal stops disclosure and invalidates dependent caches and proofs. The host handles already delivered copies under isolation and retention policy. Hide restricted counts and revealing internal sequences from unauthorized readers through opaque continuation tokens.
+- sync advances by whole transactions. evidence.list independently freezes the authorized view and cross-segment bounds. Opaque page tokens bind domain, restore generation, takeover, subject, grant revision, visibility, filter, boot tails and scan positions. Deduplicate replays by random detail_id stable within the view. All restricted projections including receipts, parents, transactions and events use opaque identities and watermarks. Never expose detail_seq, physical segments, offsets, skipped numbers or restricted counts. Skip filtered rows server-side before forming pages. Resnapshot with unprovable coverage on loss of continuity, changed rights, disconnect or missing restart tails.
+- Producers enqueue without blocking into an independent bounded buffer. Record gaps on loss after sequence allocation. Report backlog, loss and verified tails per the [rotation contract](../system/persistence.en.md). Readers hold no business locks, extend no business snapshots and generate no recursive observation logs.
+- Capture allowlisted fields only. Recheck dependencies and current grants before each page, reconnect, export and cache reuse. Withdrawal restricts further disclosure and invalidates affected caches and proofs immediately. The host protects already delivered copies beyond system recall. Never delete original logs due to withdrawal or age.
 - Infer zero occurrences within the observed interval only with enabled paths, coverage of every required stage, verified cutoff and final flush, adequate grants and a gap-free set. Missing logs cannot exclude external effects. Delivery still requires channel proof. Report logging overhead and loss separately without assuming zero latency impact.
 
 ## Projection and reconstruction example
@@ -96,7 +107,7 @@ These are logical views of existing [client](client-api.en.md) operations. Assig
 
 | View | Arguments → result |
 |---|---|
-| sync · answers | session_id, watermark → input_ids, turn_id?, disposition?, answer_event?, answer_rev?, authorized_body?, next_watermark |
-| evidence.list · trace | subject, projection, upper?, cursor?, limit → segment, rows, coverage, gaps, page_digest, set_digest, next?, done |
+| sync · answers | session_id, watermark, answer_cursor?, limit → input_ids, turn_id?, disposition?, answer_event?, answer_rev?, answer_source_id?, authorized_body?, next_answer_cursor?, done, next_watermark |
+| evidence.list · trace / model.output | subject, projection, upper?, cursor?, limit → view_id, rows, coverage, gaps, page_digest, set_digest, next?, done |
 
 Start with c9 for Q7. Transaction 81 accepted i42. Its owning turn t5 read bytes [20,40) of s8 through tool g2. Checkpoint p3 binds that source, revision and range. The actual send mapping for attempt a6 includes p3 and saved response r4 links to a6. Transaction 93 publishes reply e107 in the disposition of t5. The runner collects e107 once. Trace back to a6 and g2. A later read of s8 in another turn cannot substitute. With only p3 and no send mapping the answer remains gradable while actual inclusion of s8 stays unknown.

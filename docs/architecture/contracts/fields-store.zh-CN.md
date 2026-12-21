@@ -7,14 +7,14 @@
 ## 读表规则
 
 - 所有记录按 domain_id 隔离，表中省略共同前缀。ID 是不透明的分类型身份，外键核对域、类型和存在性，已分配的身份禁止复用。Ref 表示相应身份及明确版本，指向不可变记录时只需身份。可变记录带 rev，首次为 1，每次成功更改递增。唯一键跨重启有效。
-- N 为非负整数，Pos 为正整数，Seq 为域内有序序号，0 只表示尚无记录的起点。拒绝溢出和有损转换。Utc 表示绝对时刻，顺序以 Seq 为准。Text 为 UTF-8，Digest 为 SHA-256。Enum 的合法值取自所链接的模块。
+- N 为非负整数，Signed 为有符号整数，Pos 为正整数，Seq 为域内有序序号，0 只表示尚无记录的起点。拒绝溢出和有损转换。Utc 为绝对时刻，顺序以 Seq 为准。Text 为 UTF-8，Digest 为 SHA-256。Enum 取值见所属模块。
 - 括号内同组字段共享类型。后缀 ? 可缺，默认缺省，其余必填且无隐式默认。条件必填项在对应状态不许缺。方括号是有序列表，空列表须显式提供。未知与已知空值分开。命令由宿主从连接和持久状态补齐身份及权限，模型不得指定。
 
 ## [Store](../system/persistence.zh-CN.md)
 
 | 对象 | 逻辑字段 | 约束及验证点 |
 |---|---|---|
-| Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq | 单实例写。恢复代递增，每次新接管分配独立身份，普通重启沿用原身份，旧客户端命令和游标不能复用。每笔提交推进事务上界，事件上界以实际追加为准 |
+| Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq, profile Enum, isolation_proof Ref? | 单写，提交推进事务及实际事件上界。还原增代，接管换身份，普通重启沿用。fixture 必有当前隔离证明，覆盖存储、凭据、投题会话和投递目的，启动与接管重验，失效禁用测试入口 |
 | Command | v Pos, domain_id ID, restore_epoch N, takeover_id ID, principal ID, command_id ID, op Text, target Ref?, expected_rev Pos?, args ObjectRef | 域内按 principal、command_id 唯一。创建可省目标，变更指定目标及预期修订。首次接入握手绑定的字段可不在每帧重复。principal 为稳定调用者引用。args 是规范化意图，含受影响目标集合 |
 | Receipt | command Ref, intent_digest Digest, tx_seq Seq, outcome Enum, subjects [Ref], result ObjectRef?, followups [Ref] | 一条命令至多一份已提交回执。摘要覆盖路由、目标、预期版本和内容。受理异步工作必须给定位引用，最终结果按业务对象查 |
 | ObjectRef | digest Digest, length N, format Text, version Pos, role Enum | 引用前已发布且逐件可验证。物理字节可共享，来源、用途和权限分别保留。禁止通过裸摘要读取 |
@@ -45,3 +45,11 @@
 | snapshot / sync | subject, filter, watermark? → snapshot / transactions | 首次按一致快照设水位，后续只交完整事务。缺口或恢复代变化须重同步，禁止跨代拼接 |
 
 [客户端](client-api.zh-CN.md)查询不写业务记录。按对象诊断至少返回组件、健康代次、观测时间、失效时间、原因及恢复入口。存储不可写时仍能从独立进程出口获知失败。[验收](../acceptance/index.zh-CN.md)重点核 T01、T12，重启后对照原命令回执、来源身份、原件区间和页上界。
+
+## [运行观测](fixture.zh-CN.md)的内部记录
+
+| 记录 | 逻辑字段 | 使用范围 |
+|---|---|---|
+| Grant | principal Ref, domain_id ID, session_id ID?, capability Enum, scope Ref, revision Pos | 按连接重验。投题、管理、观察与输出读取分别授权 |
+| Detail | domain_id ID, restore_epoch N, takeover_id ID, boot_id ID, detail_seq Seq, schema_version Pos, module Enum, kind Enum, stage Enum, observed_at Utc, elapsed_ms N, correlation_id ID, parents [Ref], scope Ref, dependencies [SourceSpan], provenance Ref, commit Ref?, output Ref? | 事务外也要固定来源闭包或无依赖证明。证明不全禁止披露，仅保留安全的缺证状态 |
+| TraceView | view_id ID, principal Ref, grant_rev Pos, visibility_epoch ID, filter Digest, bounds Ref, position Ref, coverage Ref | 继承域、接管和恢复代。内部位置与身份映射分页保存，令牌对外不透明。换视图不得按旧键拼接 |

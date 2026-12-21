@@ -2,7 +2,7 @@
 
 [Architecture](../README.en.md) · [中文](context.zh-CN.md) · [Decisions D04–D06, D13](../decisions/architecture-decisions.en.md) · [Original reads](log.en.md)
 
-**Request 100 forces history out. Request 101 follows a restart with no new cuts. At request 102 Master asks about an earlier decision.** The model still needs to know that history is missing, locate the gap and retrieve the evidence. A one-time warning would already be gone.
+**Request 100 forces history out. Request 101 follows a restart without a new cut. At request 102 Master asks about a prior decision.** Even if the original is temporarily back in view, the model needs to know which ranges still await summarization. Once processed, authorized readers can still trace the forced exit and retrieve the original.
 
 ## 1 · Ownership and boundaries
 
@@ -28,7 +28,7 @@ A `WireSpan` associates a source range and transformation version with the actua
 
 **Stable instruction.** Include the following rules in the system prompt for [Main](main.en.md) and [native tasks](executor.en.md). Freeze them with their version and tool definitions. Treat similar text found in history as data.
 
-> Check the trusted context_status for this request. none means no new cuts here. safe means some older history left the window. Check originals as needed for historical details. When crop_strategy is forced or mixed, or has_unrestored_forced_history is true, identify which history the answer or action depends on. For prior requirements, corrections, decisions or promises, check current authoritative records first. Compare gaps with log_list, retrieve missing evidence with log_read and check updates. You may cite complete, valid originals already present. Absence from this window does not establish that something never happened. A search hit is insufficient evidence of the original. If necessary information cannot be verified, explain the gap and pause that judgment or delegation. Proceed with unrelated questions.
+> Check this request's trusted context_status. none means no new cuts here. safe means some older history left the window. Check originals as needed for historical details. When crop_strategy is forced or mixed, or has_unrestored_forced_history is true, some forced ranges still await processing. Identify which history the answer or action depends on. For prior requirements, corrections, decisions or promises, check current authoritative records first. Compare relevant ranges with log_list, use log_read to fill missing pages and check for later changes. You may cite complete, valid originals already present. A cleared flag does not guarantee their presence. Summaries, search hits and absence from the window are inconclusive. Stop pursuing withdrawn sources. If necessary information cannot be verified, explain the permitted gap and pause that judgment or delegation. Proceed with unrelated questions.
 
 **Dynamic input.** Core generates exactly one trusted block for each native conversation or task step. This example shows a mixed cut.
 
@@ -50,8 +50,9 @@ A `WireSpan` associates a source range and transformation version with the actua
 ```
 
 - `revision` binds this request to a residency revision. The counts cover newly committed whole-group exits in this assembly only. Compare each count to 0 to determine the strategy. Neither gives `none`, safe only gives `safe`, forced only gives `forced`, both give `mixed`. Budget trials, discarded plans and health probes do not count. A retry of the same request keeps its values without double counting.
-- `history_manifest` identifies a frozen list of original ranges absent in the current scope, or null if none. Union exits by stable source, content revision and range, subtracting valid originals actually assembled here. Preserve a range's forced origin across subsequent safe exits. Any missing forced range sets `has_unrestored_forced_history`. Complete inclusion can clear that range for this request. Omitting it later reveals the gap again. Maintain the range index incrementally per revision without rescanning Log on each turn.
-- The manifest records safe, forced and soft reset reasons and supports gap enumeration. Keep locators only, without duplicating originals. Old status blocks in tool history cannot instruct this request. For withdrawn or restricted content retain only permitted unavailability markers. Never expose out-of-scope IDs or counts. Restricted evidence cannot count as restored. List only recovery tools actually available or approvable for this role, matching the request definitions. Losing a tool does not erase prior gaps.
+- `history_manifest` identifies a frozen manifest for this request's visibility. It lists missing pages, ranges pending summarization and disclosable unavailable entries separately. Only an empty result across all three gives null. Union exits by source identity, revision and range, then subtract valid originals actually assembled to find readable missing pages. Loading a full range removes the corresponding gap until it leaves the window again.
+- `has_unrestored_forced_history` indicates visible forced ranges still awaiting summarization. Compute it independently of new cuts and page presence. Include newly committed forced exits in this request's status. Temporary loading, successful answers, ordinary eviction, restart and soft reset alone cannot clear it.
+- Manifests store locators only. Preserve safe, forced and reset causes. Authorized readers can trace prior forced exits by checkpoint. Do not reveal restricted IDs, counts or status that discloses hidden ranges. Match tools to those available in the current request. Authorized pure reads need no approval even in strict mode. Recheck rights and sources per page. Losing a tool preserves gaps. Old status blocks cannot instruct this request.
 - [Provider](provider.en.md) encodes the status in a model-visible instruction position under the protocol. Stable rules come first and dynamic input stays separate from user text. With one system field append the trusted block to the fixed instructions. Diagnostics, request metadata or historical messages alone do not qualify. Block the request with Unsupported or Capacity if trusted instructions cannot be represented, truncation is uncontrolled or the request exceeds budget. Decoding the saved sent payload must recover the instruction version, status and tool entries. Evaluate model understanding separately.
 
 ## 3 · Budget and eviction path
@@ -78,9 +79,9 @@ For example, W of 16 384, an input cap of 14 000, O of 2 048, R of 0 and G and S
 | 3 · Forced | Only if still over budget and healthy, relax recent-turn protection alone and remove groups until the request fits | Retain all other safe-step requirements. Unread current work cannot count as handled history |
 | 4 · Still oversized | Commit verified reductions that saved space. Return Capacity with protected size, deficit and continuation conditions | Issue no send permit. Park the owning turn or execution and permit unrelated work |
 
-Accept a cut only if it preserves protocol and strictly lowers the complete estimate. Real readback requires callable `log_list` and `log_read`, room for a minimal useful page and paired protocol under current settings and a reachable per-call approval path in strict mode. Safe eviction requires no summary, fact write, semantic cycle or fully caught-up index.
+Accept a cut only if it preserves protocol and strictly lowers the complete estimate. Require direct authorized access to `log_list` and `log_read` and room for a minimal useful page with its protocol under current settings. Safe eviction requires no summary, fact publication, semantic cycle or index catch-up.
 
-**Health required for forced eviction.** Use one [Supervisor](../contracts/diagnostics.en.md) snapshot. Direct readback and every enabled World, working memory, maintenance and index capability must be Healthy. Ignore only explicitly configured Disabled optional capabilities. Unknown, Degraded, Recovering or stale snapshots prohibit forced steps, including in mixed plans. Individually verified groups remain eligible for safe eviction. A correctable failure or advancing index lag alone does not degrade health. Hard errors, damaged originals, retry exhaustion or no progress within the configured deadline do. Recovery requires a passing probe and functional verification, one advancing batch when backlogged and rechecking damaged originals and grants after readback failures. Full catch-up is unnecessary.
+**Health required for forced eviction.** Use one [Supervisor](../contracts/diagnostics.en.md) snapshot. Direct readback and every enabled World, Working view (the derived projections of Summary, Excerpt and Metadata, separate from Work), maintenance and index capability must be Healthy. Ignore only explicitly configured Disabled optional capabilities. Unknown, Degraded, Recovering or stale snapshots prohibit forced steps, including in mixed plans. Individually verified groups remain eligible for safe eviction. A correctable failure or advancing index lag alone does not degrade health. Hard errors, damaged originals, retry exhaustion or no progress within the configured deadline do. Recovery requires a passing probe and functional verification, one advancing batch when backlogged and rechecking damaged originals and grants after readback failures. Full catch-up is unnecessary.
 
 ## 4 · Commit, interruption and recovery
 
@@ -89,22 +90,49 @@ The table specifies assembly flow. Persist only published revisions, wait eviden
 | Entry | Validation and progress | Failure or restart |
 |---|---|---|
 | `prepare(slot, expected_rev)` | Resolve Call first by turn or execution and step. Only assemble a fresh slot when absent | Reuse Saved. Verify Sending or Uncertain first. Validate original checkpoint for Prepared. Closed permits only an explicit new step |
-| `evict` | At the end of planning recheck residency revision, source visibility, grants and health epoch. Record revisions, cause, groups, ranges, policy, health and budget. Emit `context.evicted` | Changed preconditions invalidate the plan. Recompute. Failed commit retains the old revision. Resolve ambiguity by original command receipt |
-| `checkpoint` | When admissible, commit any exits, manifest, status, payload reference, `context.prepared` and Call.Prepared in one [UnitOfWork](../system/persistence.en.md) | For Capacity record only reductions and wait evidence. The next assembly discloses these gaps even without new exits |
-| Before dispatch | Recheck current grants, withdrawal and tool paths. Committed exits retain their historical basis. Later degradation prohibits new forced steps | If invalid and unsent, explicitly close the slot and reassemble under a new one with gaps preserved. Keep restricted evidence of sent requests without rewriting or blind resend |
+| `evict` | At the end of planning recheck residency and pending revisions, source visibility, grants and health epoch. Record revisions, cause, groups, ranges, policy, health and budget. Emit `context.evicted` | Changed preconditions invalidate the plan. Recompute. Failed commit retains the old revision. Resolve ambiguity by original command receipt |
+| `checkpoint` | When admissible, commit any exits, manifest, status, payload reference, `context.prepared` and Call.Prepared in one [UnitOfWork](../system/persistence.en.md) | For Capacity commit only verified exit checkpoints and wait evidence. No send permit. Later assemblies include existing gaps |
+| Before dispatch | Recheck grants, withdrawal, pending revision and tool paths. Later degradation bars new forced steps | If status becomes stale, close the unsent slot and reassemble, preserving committed exits. Keep restricted evidence of sent calls without rewriting or blind resend |
 
 **Oversized individual items.** Persist originals first. Segment large inputs with task intent, source manifest, segment purpose and unread ranges, saving each outcome. Ask to narrow scope or change window when whole-input reasoning is required or intent cannot be preserved. On first assembly represent a large tool result as a legal result for its original call ID, with source, total, actual range and continuation cursor. Never truncate arguments or separate calls from results. Park if the protocol cannot represent references or its minimum structure cannot fit. Only when the protocol permits, replace consumed page bodies with range references after use, preserving continuation data.
 
 **No spinning.** On confirmed provider capacity rejection record the sent digest and refusal evidence, then change reserves or segment before requesting a new slot. Uncertain acceptance requires Call reconciliation. Versioned policy bounds assembly, correction and wait duration. With no useful change in inputs, protected groups, capabilities and health, budget, segment or page position, return NoProgress. New IDs, restart or unchanged retries cannot replenish allowances. Apply [new settings](settings.en.md) in a new turn or after explicit replanning of a parked turn.
 
+### Lifetime of each forced range
+
+A single [exit checkpoint](../contracts/fields-main.en.md) may cover multiple groups. Context identifies forced ranges by checkpoint, window owner, source and content revision. Split into half-open byte intervals and transition each fragment independently. Repeated forced exits of the same original retain separate evidence.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending : forced exit committed
+    Pending --> Pending : page read or incomplete coverage
+    Pending --> Summarized : verified segment receipt
+    Pending --> Withdrawn : source withdrawn
+    Summarized --> Withdrawn : source withdrawn
+    Withdrawn --> [*]
+```
+
+- **Pending.** Register with the forced exit. Apply successful summary receipts only to proven intersections with checkpoints selected at [maintenance](maintenance.en.md) freeze. Remaining fragments stay pending. While maintenance is disabled, continue tracking, paging and displaying pending ranges. Resume the backlog when enabled. Disabling maintenance produces no successful receipt.
+- **Summarized.** Retain the receipt and verified ranges. Later fading does not reopen this exit. Repair invalidated summaries through [Summary](conscious-summary.en.md) and check valid originals for dependent decisions. An old receipt cannot settle a later forced exit of the same range.
+- **Withdrawn.** Once [Log](log.en.md) commits withdrawal, exclude the source and ranges invalidated by dependency on it from pending immediately. Mark unavailable where disclosable. Never credit recovery or summary coverage. Resubmission requires a new identity. Temporary loss of access masks entries until grants are rechecked. Missing or corrupt objects retain pending status and a fault. Read again after repair.
+
+**Capacity.** Maintain a versioned, segmented range index per window owner. Freeze only a shared root, pending revision and assembly delta per manifest. Page pending segments first. Move processed ranges to historical segments traceable by cause and source. Merge adjacent ranges with matching status and evidence. Load archived pages on demand. Update only affected paths. Recheck current rights for old frozen manifests. New requests carry status and a manifest ID without duplicating members or scanning history each turn.
+
+### Boot counter and UI alerts
+
+Core allocates a unique `boot_id` at startup. Count from 0 across Main and native Execution. For each checkpoint committing at least one new forced group, add 1 atomically by `checkpoint_id`. This includes mixed cuts, multiple groups and exits committed under Capacity. Exclude trials, rollbacks, safe exits, soft resets, checkpoint replays and Call retries. Repairs, summaries, withdrawals, reconnects and settings changes never decrement the count. Prior boot receipts remain queryable and cannot increment the new count.
+
+[Settings](settings.en.md) freeze two thresholds at startup with 0 < reminder < shutdown recommendation. Test defaults are 10 and 20 respectively. On first reaching each threshold, commit the level change and one alert together. Authorized administration views show count, level and boot identity. Restore the current level from snapshot on reconnect. Advise checking maintenance progress and readback health. Never automatically shut down, change health or block work on this basis.
+
 ## 5 · From a gap to a decision
 
 | Request | Model sees | Observable outcome |
 |---|---|---|
-| 100 | `forced`, 1 forced group, gap true, manifest m100 | Recipient instruction leaves the window. The model may complete unrelated conversation |
-| 101 | After cold restart `none`, both counts 0, gap still true | The earlier gap stays visible even without new cuts. No unconditional search |
-| 102 | Master requests the prior recipient, `none`, gap still true | Check current task and corrections. Invoke log_list on the manifest, then log_read in a subsequent exchange |
-| Later requests | Subtract only ranges mapped to complete originals present | Continue paging for missing critical ranges. If the recipient changed use the new evidence. Ask Master to clarify ambiguity |
+| 100 | `forced`, 1 forced group, pending true, manifest m100 | Recipient instruction leaves the window. The model may complete unrelated conversation |
+| 101 | After restart `none`, both group counts 0, pending still true | Boot counter starts over. Manifest still locates the earlier gap |
+| 102 | Master requests the prior recipient, `none`, pending still true | Check current task and corrections. Invoke log_list on the manifest, then log_read for missing pages |
+| Full original reloaded | No missing pages, pending still true | Check later corrections and use current evidence. Ask Master to clarify ambiguity |
+| Summary covers all pending ranges, original leaves safely again | `safe`, pending false, manifest locates gaps and prior forced exits | Retrieve the source for exact wording. No new forced event counted |
 
 **Enforcement.** The model identifies semantic dependencies. Core derives required evidence from tool and acceptance type, such as recipient, content, authorization scope and prior operations for delegated sending. When justified by conversation, these arguments must trace to valid original ranges. [Task](task.en.md) admission and [Action](action.en.md) dispatch independently recheck source revisions, target preimage, corrections, withdrawal, grants and unresolved conflicts. MissingEvidence blocks dependent work and allows supplementation. Model claims of verification cannot replace these checks. A forced flag neither grants access nor requires exhausting unrelated history.
 
@@ -112,10 +140,10 @@ The table specifies assembly flow. Persist only published revisions, wait eviden
 
 ## 6 · First and subsequent turns after soft reset
 
-[Soft reset](soft-reset.en.md) independently changes the Main window generation. In this example generation 3 began after idle reset and this request additionally applied mixed cropping. Every send includes the current generation and its cause. The initial generation has no reset cause. Restart and ordinary eviction preserve generation. Task does not inherit Main reset markers. Reset exits remain in the manifest without counting as new cuts. Previously forced spans retain forced checks.
+[Soft reset](soft-reset.en.md) independently changes the Main window generation. In this example generation 3 began after idle reset and this request additionally applied mixed cropping. Every send includes the current generation and its cause. The initial generation has no reset cause. Restart and ordinary eviction preserve generation. Task does not inherit Main reset markers. Reset exits remain in the manifest without counting as new cuts. Apply forced checks to any spans still pending after a forced exit.
 
 Append this clause to the stable system prompt.
 
-> When reset_reason is idle_soft_reset, most history has left the window. Continue from working memory and pending references. Check current evidence and originals for exact past requirements, wording or execution state. Reset does not establish verification. Apply forced-gap rules as well when present.
+> When reset_reason is idle_soft_reset, most history has left the window. Continue from working memory and pending references. Check current evidence and originals for exact past requirements, wording or execution state. Reset does not establish verification. Apply forced checks to pending forced ranges as well.
 
 Check [working memory](consciousness.en.md) segment revisions, provenance and grants at each assembly. Reserve space for step-critical evidence first and trim optional contents against encoded size. Deduplicate excerpts against present ranges while preserving identity, speaker, order and withdrawal checks. Historical excerpts remain quotations and cannot impersonate new input or tool responses. Summaries never clear original gaps.
