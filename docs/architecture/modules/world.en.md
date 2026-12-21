@@ -16,6 +16,8 @@ World assigns a stable identity to each entity. Names, aliases, contact addresse
 
 Register keys by restricted reference. Authorized queries can establish existence, purpose, custody and invalidation. A trusted credential facility or device holds secret values, verification codes and session tokens. Never forward them through World tools, model context, working memory, task materials, logs or diagnostics. When human verification is required, [Execution](execution.en.md) waits while Master completes it on the trusted device. The executor checks only the outcome. Missing, invalid or unverifiable references after restore suspend dependent operations until rebinding and verification.
 
+**Headless startup.** Select the credential backend and unattended capabilities at deployment. On noninteractive cold start and after restore, verify that each required reference resolves and the facility is available and unlocked. On failure pause only dependent calls and outbound actions. Keep authorized local history and diagnostics readable. Report only disclosable reasons and recovery paths. On recovery recheck the reference, current grants, signed-in identity and target before continuing. Reconcile uncertain effects via the original [Action](action.en.md). Unlocking cannot trigger resends. No global unlock state is needed.
+
 ## How World changes a registration
 
 ```mermaid

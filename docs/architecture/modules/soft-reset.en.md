@@ -10,6 +10,10 @@ Repeatedly carrying stale reasoning may interfere with continuation even in a mo
 
 [Settings](settings.en.md) can disable reset or choose a threshold, initially proposed at 4 hours. The application checks at expiry and startup. Skip without prior foreground activity, eligible groups or live ownership after restore, or after success in that generation. Require no Active turn, unclaimed input or ready higher-priority continuation. Isolate pending tool groups and input ownership for Parked turns or defer.
 
+**Long unanswered questions.** For every waiter, check at preparation and publication that question identity, source, current revision, waiting owner and usable reply route are durable. After restart the owning turn or execution, original protocol group and saved receipts must be recoverable independently. The wait pointer and required evidence must fit the minimal continuation. Only then reset other closed history. Route late replies by original question, revision and current authority. No new turn may intercept them or restore old residency from a checkpoint.
+
+On any failure defer as Deferred. Identify the affected question and route to repair, clarification or explicit disposition. Timeout never releases responsibility. Recheck changed dependencies without looping on unchanged evidence.
+
 ## States and commit point
 
 ```mermaid

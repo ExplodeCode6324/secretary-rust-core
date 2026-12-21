@@ -20,7 +20,7 @@ enum Process { NotApplicable, Unknown, Running(Instance), Stopped(Proof) }
 
 - default 在获权范围内直接放行。仅 Master 启用 strict 后，内置模型每个写入、委托、通知、控制和首次承诺均需精确的单次批准。两种模式下，获权纯读（含每一页和可证无副作用的设备探测）均不申请、不消费 Approval。Core 的机械检查和 Master 的直接查询不递归申请审批。模型无权批准。外部执行器自身的审批另记。
 - Approval.request 创建 Pending，展示来源角色、目标、范围、参数、效果、风险、版本和期限。只接受 Master 经[客户端](../contracts/client-api.zh-CN.md) 传入匹配的 expected_rev 和展示摘要。decide 使 Pending 转 Granted 或 Denied。撤销、过期、绑定版本失效使 Pending 或 Granted 转 Invalidated。Denied、Invalidated 和 Consumed 均终结。待批返回 AwaitingApproval 和定位 ID。
-- consume 仅允许 Granted 在工具提交、派发许可提交或首次承诺发布的同一事务中转 Consumed，绑定唯一尝试。异步委托的工具受理与后续 start 分开。start 复查委托回执、冻结内容和当前策略，原决定未覆盖或失效则重新取授权，不再次消费旧批准。授权绝不跨目标、替换载荷或自动扩权。
+- consume 仅在工具提交或派发许可提交时将 Granted 转 Consumed，绑定唯一尝试。Main 首次接受只经 conscious_update → [Work.accept](conscious-work.zh-CN.md)，strict 批准与该工具接受同笔消费。最终答复仅引用原接受回执。异步委托的工具受理与后续 start 分开。start 复查委托回执、冻结内容和当前策略，原决定未覆盖或失效则重新取授权，不再次消费旧批准。授权不得跨目标、替换载荷或自动扩大。
 
 ## 原子边界
 
@@ -50,7 +50,7 @@ Core 按实际能力及参数分类。只有能证明不改变业务、目标或
 
 - Planned、Aborted 没有在途效果或进程。InFlight 和 Reconciling 的效果均为 Unknown。Settled 只接受已证全部生效、全部未生效、部分生效且余项明确未生效或无需效果。部分范围尚不明就保留 Reconciling。读操作无业务效果仍须单独证明结果是否取得。
 - 非进程操作固定 NotApplicable。有进程的尝试从 Unknown 开始，按启动令牌和原生实例核为 Running 或 Stopped。PID 不足为据。Running 可因失联退回 Unknown 或凭证据转 Stopped。Stopped 需要未启动或已终止证明，对该实例终结。已知效果和进程存活可并存，仍须保留冲突占用。
-- 重启核对同一尝试、目标前后像与渠道凭据。对已派发的业务效果，仅当证明未生效且排除迟发，才允许重新验权建立关联的新 Action。若服务确实支持幂等，可在保证范围与期限内以同键同载荷取回原回执。部分生效只另行安排已核准的剩余范围。[停止跟进](execution.zh-CN.md) 不消除未知。
+- 重启核对同一尝试、目标前后像与渠道凭据。重做同一效果必须证明未生效且排除迟发，再验权建立关联的新 Action。若服务确实支持幂等，可在保证范围与期限内以同键同载荷取回原回执。部分生效只另行安排已核准的剩余范围。[停止跟进](execution.zh-CN.md) 不消除未知。
 
 **验收。** 令写入成功后回执丢失并切换为 strict。新授权不能替代核查。重启查到目标已生效但进程不明时只确定效果，核停后 Scope 方可按条件释放。原工具调用只补协议结果，不再次写入。
 
@@ -75,8 +75,18 @@ release =
     AND valid_role_settings_scope_and_approval
     AND current_target_capability_conditions_and_controls
     AND resources_available
-    AND authorized_delivery_available_for_each_effect
+    AND authorized_delivery_or_verified_edit_for_each_effect
 ```
 
-3. 末项对新效果要求 Available。原尝试内续办须证明 Reserved 归本次、仍在途且不会重复触发，状态未知只可核查或止损。Spent 不得再发。外部 Agent 接单即可操作时，在 start 交付前与所有追踪目标同笔判定。内置在启动时复查，实际产生效果的工具还须逐次按最新上界判定。可直接导致新效果的继续、指导和回复也要复验，已有在途目标沿原预占，不能签发第二份业务许可。仅读取、核查、止损不占履约次数，仍验权。
+3. 首次效果要求 Available。原尝试续办须证明 Reserved 归本次、仍在途且不会重复触发。可编辑成果的后续新写按下节复验。Spent 不得再发。外部 start 交付前与所有可生效目标同笔判定。内置启动复查但不预占，实际产生效果的工具须按最新上界复查。继续、指导和回复可促成新效果时同样复验，原在途目标不能获第二份业务许可。仅核查、止损与纯读不占用履约次数。
 4. 不满足时不消费批准、不新占资源、不预占履约。按原操作保存等待依赖或明确拒绝，依赖变化后从最新快照复查。许可提交在先时，后到更正立即冻结后续效果，能阻止交付则取证，否则按执行器能力停止并核查。无法证明未生效及无迟发时保持未知。见[派发验收](../acceptance/dispatch.zh-CN.md)。
+
+**待核的边界。** 上式约束新增业务效果。未明自由文本可能阻断整个授权域的相关派发。低风险、旧批准、无关键词或等待超时均不能解除。已证明无关的工作可继续。按现权和来源核验的纯读、原尝试核查和仅止损的控制可用，仍检查撤回、必要依据和适用的控制批准。夹带新效果时完整复验。诊断列出获权的 input_seq、待核范围和 [input.review](../contracts/client-api.zh-CN.md) 入口。
+
+### 同一预占下的下一次编辑
+
+仅 [Task](task.zh-CN.md) 的 EditableArtifact 可用。内置每步派发均核以下条件和 A1 其余检查。外部只在委托边界签发许可，按[执行端能力](executor.zh-CN.md)核实必要保障。
+
+- 原机会仍为 Reserved，同一未结 execution_id、授权分项、要求修订与规范目标。未定稿、未停写，没有额外效果或越界。
+- 直接前驱仍是该链最后一次已派发 Action，已结算且无迟发和进程风险。全链无未决，未生效的前驱须已排除迟发。以最近一次已验写后像为新前像，核当前版本一致并要求目标执行条件写。前像改变先停写，不能自动采纳外部修改。
+- [Scope](scope.zh-CN.md) 可取得本步占用，strict 取得匹配本步的新批准。按前驱和机会修订条件提交新 Action 的派发、占用、预占关联和批准消费。并发竞争只有一项能推进。原 ToolKey 只查回执，异载荷冲突，未知时只核查和止损。

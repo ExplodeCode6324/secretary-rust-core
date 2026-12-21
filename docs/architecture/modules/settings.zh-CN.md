@@ -30,7 +30,7 @@ Binding 固定“本轮以什么解释”。Gate 回答“现在是否还有权�
 
 [Policy](../contracts/fields-main.zh-CN.md) 配置相对毫秒时长。拒绝零、负值、缺失必需值或不可表示的时长。创建实例时按 Core UTC 时钟做有检查的加法，溢出即拒绝创建。重启读取已存绝对时刻，停放时间也计入期限。
 
-- 对 Main、内置任务及维护，[Call](provider.zh-CN.md) 首次 Prepared 时用创建时刻加 `call_timeout_ms` 得到 deadline。重试、换窗或重拟同一步骤只能沿用或收紧原截止及次数上限，累计实耗。仅新逻辑调用有新期限。
+- 对 Main、内置任务及维护，[Call](provider.zh-CN.md) 首次 Prepared 时用创建时刻加 `call_timeout_ms` 得到 deadline。重试、换窗或重拟同一步骤只能沿用或收紧原截止及次数上限，累计实耗。零发送到期后仅 Master 显式 call.renew 可在同一步骤创建有新期限的逻辑调用。原槽及累计用量保持不变。
 - Main 和内置执行可预授权发送额度。启用自动续办时，首份 Allowance 发放时刻加 `auto_renew.renewal_window_ms` 得到 expires_at。此上界约束首份与全部自动后继，不按批滚动。关闭自动续办则无此自动期限。Master 可明确另批额度，不重置 Call 的期限或已用次数，也不重开自动窗口。
 - 每次新发送要求当前时刻严格早于所有适用截止点。自动续办还须在自动期限内。到期不追溯否定已发请求、不消除未明效果。
 

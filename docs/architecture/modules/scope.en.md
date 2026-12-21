@@ -29,6 +29,8 @@ enum Owner { Run(ExecutionId), Operation(ActionId) }
 
 A run shares its root internally. Targets still receive individual exclusive checks. Other runs cannot hold overlapping roots concurrently. Check physical identity and business targets, including channel and destination for sends. Changed keys or message text cannot bypass fences. Separately authorized queries, checks on the original operation and mitigation controls may proceed during holds without introducing new business effects.
 
+For successive writes to an [editable artifact](task.en.md) in one execution, retain the root hold. Release the previous step’s target hold only after clearing effect and process risk, then reacquire at the next dispatch. After creation, link parent and name to the actual object via the verified postimage. Replacements also require evidence of the corresponding write. A matching path alone cannot establish preimage continuity. Reserved substitutes for neither a hold nor a grant.
+
 Wait with existing holds only, never with a subset of newly requested locks. Detect cycles using holders and requested keys. Reject the expansion with Conflict and visible blocker references. Withdraw the expansion and select independent scope or settle runs already safe to finish. No unchanged reacquisition loop.
 
 **Recovery assertion.** Rebuild conflict checks from durable holds and linked operations. Timeouts, restart, relocation or PID disappearance cannot lift fences. Exercise overlapping roots, concurrent overwrite and mutual waits. Observe no conflicting dispatch and continued independent work. Once the run has ended and late evidence clears risks, the original scope becomes usable again.

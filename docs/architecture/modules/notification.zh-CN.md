@@ -4,6 +4,8 @@
 
 [Main](main.zh-CN.md) 的正常答复写 MainLog。主动提醒使用 master_notify，由 Notification.queue 写本地收件箱和可见事件。两者引用已发布内容，不隐式执行外部推送，也不授予访问其他资料的权限。执行回报由 [Execution](execution.zh-CN.md) 同笔请求 Main 提交 Feedback。必达反馈按下文自动发布，其余结果由 Main 另行汇报。
 
+流式草稿和未接受的承诺不得进入通知。确认承诺须核 [Work](conscious-work.zh-CN.md) 的已提交接受回执、适用范围和当前可见性。该回执不授予通知权限。展示确认、主动发布、Master 已读分别核证。
+
 ```rust
 struct Notice { id: NoticeId, origin: Ref, purpose: Ref, occurrence: Ref, body: ObjectRef, related: Vec<VersionRef> }
 enum Receipt { ChannelAccepted(ChannelId, Proof), Presented(ClientId), Read(PrincipalId) }

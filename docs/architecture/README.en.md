@@ -1,13 +1,14 @@
 # Secretary · Rust Core architecture
 
-[中文](README.md) · [Architecture decisions](decisions/architecture-decisions.en.md) · [System overview](system/overview.en.md) · [Acceptance](contracts/invariants.en.md) · [Work record](../fix/2026-12-21-issue4-v6/record.en.md)
+[中文](README.md) · [Architecture decisions](decisions/architecture-decisions.en.md) · [System overview](system/overview.en.md) · [Acceptance](contracts/invariants.en.md) · [Work record](../fix/2026-12-21-issue4-supplement/record.en.md)
 
-**WP02 v6 · Design specification.** Secretary accepts requests, remembers promises, arranges work, verifies results and reports to Master in one continuous conversation. Even with a smaller window or an offline executor, it must answer three questions. What was requested? What is complete? What evidence permits the next action?
+**WP02 v7 · Design specification.** Secretary accepts requests, remembers promises, arranges work, verifies results and reports to Master in one continuous conversation. Even with a smaller window or an offline executor, it must answer three questions. What was requested? What is complete? What evidence permits the next action?
 
 The revision merged into main establishes the baseline for [issue #4][issue]. Cite commit SHA, path and decision or assertion ID. These documents specify target behavior. [WP03][wp3] carries implementation and testing. Each page links to its translation. Type sketches express contracts. Unimplemented modules must not report availability.
 
-## Reviewing v6
+## Reviewing v7
 
+- The [WP06 trial](acceptance/trial.en.md) checks prefix stability and current trusted state before cache and latency. [Work](modules/conscious-work.en.md) requires a tool for initial commitment. Test [repeated editing](modules/task.en.md) separately from one-shot sending.
 - [Runtime logs and fixture](contracts/fixture.en.md) define output, answer attribution and coverage. [Segments](system/persistence.en.md) have a 16 MiB cap. Master manages originals. [Observation cases](acceptance/fixture.en.md) test whether tracking changes behavior or loses evidence.
 - See [dispatch](modules/action.en.md) and [delivery allowances](modules/task.en.md) for when and how often an existing instruction may run. See [Main](modules/main.en.md) and [Execution](modules/execution.en.md) for continuation after capacity limits and feedback before completion.
 - Initial fields and interfaces cover [storage and Log](contracts/fields-store.en.md), [models and tools](contracts/fields-runtime.en.md), [Main and work](contracts/fields-main.en.md). Existing type sketches illustrate state. These three chapters specify fields.

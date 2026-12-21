@@ -12,22 +12,36 @@
 |---|---|---|
 | D01 · 旧 [#150][old] [#151][split] 拟以更名和迁移保留连续性。P04–05 暴露启动及写入成本 | 保留用户流程，废弃旧库更名、运行依赖及 DTO 兼容前置。采用[独立 Rust 进程](../system/dependencies.zh-CN.md) | 不自动导入原域，进程故障需要整体重启 |
 | D02 · A01 的 helper 和 ACK 保护持久确认，但回复丢失仍要对账 | 重写为 [SQLite 事务与不可变 CAS](../system/persistence.zh-CN.md)，保留单写和幂等 | 跨介质需发布协议和一致快照，单写需限制长事务 |
-| D03 · A02、B01–02b、B11 的全会话阻断保护未决输入，却牵连无关对话 | 保留唯一 [Main](../modules/main.zh-CN.md)，重写为按轮停放和[原生循环](../modules/agent-runtime.zh-CN.md)。实际业务操作交任务 | 续办要核对停放后的新输入，委托增加一次交接 |
+| D03 · A02、B01–02b、B11 全会话阻断牵连无关对话，合批拒绝可能丢独立问题 | [Main](../modules/main.zh-CN.md) 独立输入分轮，停放后重验，Core 定位原件单元，未知影响继续待核 | 模型只提语义判断。范围不清可能延迟派发，保留直接裁定 |
 | D04 · A01、X02 需要区分执行细节、主线和原件 | 保留逻辑分流。[Log](../modules/log.zh-CN.md) 强化跨流定位、原文分页与执行器离线读取 | 长期保留目录和引用，每页重新检查访问权 |
 | D05 · A06、B04 普通退出等完整周期及索引，强裁却可缺回读依据 | 废弃周期门槛。[Context](../modules/context.zh-CN.md) 逐组证明可回读，强裁仅放宽近期保护。降级禁强裁 | 必要内容放不下时单步暂停 |
 | D06 · [送测提示][hint] 仅通告可能裁剪。29 次退出中 28 次混合。X02 的 10 个退步样本答前未见读页，因果未证 | [请求](../modules/context.zh-CN.md)区分当次策略、缺页与跨轮待整理。按段摘要核销，撤回另列。启动内按检查点计数，默认 10 次提醒、20 次建议停机维护 | 保留可查冷段与实发证据。提示不能保证模型理解 |
-| D07 · A04 同时承载义务和临时背景，B05a 暴露维护校验失败风险 | [工作记忆](../modules/consciousness.zh-CN.md) 自动维护 Work、Summary、Excerpt，Metadata 记录活跃依据。保留首次接受证据，废弃单列 Ledger 和人工整表更新 | 分段可独立变旧。展示需核修订，受保护工作不能因不活跃而退出 |
+| D07 · A04 混合义务与背景，B05a 暴露维护校验失败风险。两条承诺入口难以一致审批 | [工作记忆](../modules/consciousness.zh-CN.md) 自动维护分段。废弃单列 Ledger 和手工整表更新。首次承诺仅经 conscious_update → Work.accept，确认引用回执。履约反证另立关联核查 | 可能增加工具往返。文字仍可能漏登，保留对齐补录。各段核实修订 |
 | D08 · A04、X03、X05 中历史陈述、纠正和当前事实可能分歧 | [World](../modules/world.zh-CN.md) 持久记录接受、双时点与补偿，禁止从摘要重判已接受事实 | 争议保留待定，派生内容需跟踪依赖 |
 | D09 · B05、B05a、P03 记账与模型输出耦合，失败拖累多段 | [分段维护](../modules/maintenance.zh-CN.md)与[双向对齐](../modules/alignment.zh-CN.md)独立从原文发现遗漏，按需恢复旧事项。Core 分配身份。[索引](../modules/index.zh-CN.md) 独立追赶 | 请求次数可能增加，必须区分扫描、采纳、实发与真实效果 |
 | D10 · A03 的多种等待和初始化分支负责防止漏派重派 | [Task](../modules/task.zh-CN.md) 拥有目标，[Scheduler](../modules/scheduler.zh-CN.md) 仅触发，统一等待原因并持久去重 | 重叠与漏触发需 Master 决定 |
 | D11 · A07、B07–08 的进程退出与渠道回执证明力不同 | [Execution](../modules/execution.zh-CN.md) 按条件验收，[Executor](../modules/executor.zh-CN.md) 保留原生身份。授权内纯读逐页核权免批，事务外读取独立登记 | 需证明没有副作用。外效失联仍可能需人工核查 |
-| D12 · A03、B06 重复目标、未知效果、进程和许可相互影响 | [Action](../modules/action.zh-CN.md) 分开效果与进程，[Scope](../modules/scope.zh-CN.md) 唯一管占用。允许停止跟进，保留隔离 | 风险长存时原目标仍不可重用 |
-| D13 · B03、P01–03 多帧缺字段、估算偏差与重试放大 | [Provider](../modules/provider.zh-CN.md) 按帧协议取证，预算与发送同体，响应先存，未知不补零 | 每种协议需独立校验，估算仍会误差 |
+| D12 · A03、B06 重复目标、未知效果和许可互相影响。把首次编辑算成交付会锁住修订 | [Task](../modules/task.zh-CN.md) 按成果预占。仅明确可编辑时允许同一执行分步修改。[Action](../modules/action.zh-CN.md) 分开效果与进程，[Scope](../modules/scope.zh-CN.md) 管占用。停止跟进仍保留隔离 | 必须逐步核前像，不能借可编辑授权重复一次性交付 |
+| D13 · B03、P01–03 帧缺字段、估算偏差与重试放大。旧版动态前缀损害复用 | [Provider](../modules/provider.zh-CN.md) 实编验证稳定历史和当前受信位置。按帧取证，预算与发送同体，响应先存。仅明确续办可替换已证过期未发调用 | 不合格协议拒发。模型理解和缓存收益待测 |
 | D14 · A05 设置申请可能依赖语义重建 | [Settings](../modules/settings.zh-CN.md) 切生效版本，已发按原版，派发验现权 | 保留历史解码能力，不兼容工作单独隔离 |
 | D15 · A01、B05b 展示截断导致证据不全 | [客户端](../contracts/client-api.zh-CN.md) 固定快照分页，[通知](../modules/notification.zh-CN.md) 区分发布、展示和已读，[诊断](../contracts/diagnostics.zh-CN.md) 独立 | 需支持重同步与全量取证 |
 | D16 · B09–11、X01–05 的执行、评分和适配缺口不同 | [测量](../contracts/measurement.zh-CN.md)隔离。正常日志脱敏，[fixture](../contracts/fixture.zh-CN.md) 加逐条件证据和获权模型输出。两者写前分卷，保留原卷 | Master 管理容量。失写单列未知，保留分母与反例 |
 | D17 · Master 补充长期窗口整理目标，A06 与 B04 提醒退出依赖风险 | 空闲时[软重置](../modules/soft-reset.zh-CN.md)，先维护与核对，保留少量接续信息。与压力裁剪及普通退出分开 | 整理额外耗费资源，证据不足只能推迟，效果待测 |
 | D18 · D08 的长期事实需支撑别名、设备、代管关系与能力判断，B06 暴露外效验据风险 | [World](../modules/world.zh-CN.md) 提供实体和登记关系，[Executor](../modules/executor.zh-CN.md) 提供实时能力，授权与效果另验 | 探测需时，歧义与不可核能力可能暂停派发 |
+
+### v7 · 旧证据与补充取舍
+
+**D06、D13。** 旧 [Stage E][stageE] 观察到 Secretary 和 pi 缓存表现分化。旧主线和冻结版都已在当前输入前组装宿主动态内容，见 [main][prefixMain]、[冻结实现][prefixFrozen]、[来源核验][carrier]与 [#123 回归测试][prefixTest]。继承稳定布局和来源核验。旧代码内部使用 user 角色加宿主标记，这只能证明宿主能辨别来源，不能替新协议证明模型可见优先级。故删除 v6 单系统头追加动态状态的退路，按[实发序列](../contracts/measurement.zh-CN.md)验收，放弃以缓存命中推断权限正确。
+
+**D03、D05、D09、D17。** 停放不是窗口分支。[闭合事件](../modules/context.zh-CN.md)决定组序，原始要求仍按来源与更正生效。强裁保持健康门槛，停维护如实保留待整理。未答问题能隔离才整理其余历史。增量核验复用有效证明，周期回扫继续发现旧遗漏。代价是局部容量等待和回扫开销。
+
+**D01、D02、D04、D15、D16。** [Store](../system/persistence.zh-CN.md) 管持久格式与组合对象，冻结逻辑字节和列表版本，释放物理读事务。日志分卷另设主动低水位，保留全部原卷。代价是迁移副本空间、重同步和可能缺失的观测。无头凭据失效仅限制依赖能力，沿 [World](../modules/world.zh-CN.md) 和现权复验恢复。
+
+[stageE]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/docs/fix/archive/evidence/issue122-capability/stage-e.md#L208
+[prefixMain]: https://github.com/ExplodeCode6324/Secretary/blob/6b12f72597a1ca78cfd7f071fb059225f49cfe5e/src/pi_secretary/src/main-loop.ts#L900-L904
+[prefixFrozen]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/main-loop.ts#L855-L859
+[carrier]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/turn-context.ts#L13-L45
+[prefixTest]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/test_case/offline/issue123/request-stability.test.ts#L24-L229
 
 ## 旧 Main 工具的去向
 

@@ -15,9 +15,10 @@
 | 对象 | 逻辑字段 | 约束及验证点 |
 |---|---|---|
 | Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq, profile Enum, isolation_proof Ref? | 单写，提交推进事务及实际事件上界。还原增代，接管换身份，普通重启沿用。fixture 必有当前隔离证明，覆盖存储、凭据、投题会话和投递目的，启动与接管重验，失效禁用测试入口 |
+| Active directory | directory_id ID, writer_floor Pos, schema_version Pos, formats Ref, completion Ref | Store 持锁发布的唯一活动选择。formats 固定对象和检查点格式，completion 引用已验证的转换依据或首次建域证明。升级中断按[激活边界](../system/persistence.zh-CN.md)恢复 |
 | Command | v Pos, domain_id ID, restore_epoch N, takeover_id ID, principal ID, command_id ID, op Text, target Ref?, expected_rev Pos?, args ObjectRef | 域内按 principal、command_id 唯一。创建可省目标，变更指定目标及预期修订。首次接入握手绑定的字段可不在每帧重复。principal 为稳定调用者引用。args 是规范化意图，含受影响目标集合 |
 | Receipt | command Ref, intent_digest Digest, tx_seq Seq, outcome Enum, subjects [Ref], result ObjectRef?, followups [Ref] | 一条命令至多一份已提交回执。摘要覆盖路由、目标、预期版本和内容。受理异步工作必须给定位引用，最终结果按业务对象查 |
-| ObjectRef | digest Digest, length N, format Text, version Pos, role Enum | 引用前已发布且逐件可验证。物理字节可共享，来源、用途和权限分别保留。禁止通过裸摘要读取 |
+| ObjectRef | digest Digest, length N, format Text, version Pos, role Enum | 以逻辑全体字节计长度和摘要。物理布局封装在 Store，发布和恢复核全部依赖。共享字节仍分来源、用途和权限。禁止按裸摘要读取 |
 | Backup | snapshot_id ID, domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, database_digest Digest, tx_head Seq, event_head Seq, settings Ref, objects [ObjectRef], missing [Ref], complete Bool | 上界取自备份副本。保留反向引用目录和解码版本。缺件时拒绝完整标记。离线核查不签发运行许可 |
 
 所有请求、响应、回执、同步水位和游标绑定域、恢复代和接管身份。历史回执保留原身份。旧分支请求先拒绝并重新同步，接管后查旧证据必须由当前获权连接发起。
@@ -31,7 +32,7 @@
 | Event | event_seq Seq, tx_seq Seq, stream Enum, recorded_at Utc, kind Enum, subject Ref, correlation_id ID, causes [Seq], sources [ID] | event_seq 域内唯一。流绑定 Main 会话、Task 及可选执行，或 System。因果引用只能指向已有的更早事件 |
 | Source | source_id ID, origin Seq, actor Ref, content ObjectRef, dependencies [SourceSpan], scope Ref, visibility Enum, withdrawal Seq? | origin 为首次事件，actor 含原作者和角色。内容不可变，撤回只更新可见性及其修订，Withdrawn 必有撤回事件。相同正文不能合并来源 |
 | SourceSpan | source_id ID, content_rev Pos, start N, end N | 半开字节区间，起点 ≤ 终点 ≤ 长度。空区间不证明读到正文。文字页不得截断字符 |
-| Cursor | restore_epoch N, takeover_id ID, principal Ref, role Enum, grant_rev Pos, visibility_epoch ID, filter Digest, upper Seq, last_key Key, source Ref?, offset N? | 绑定域的防篡改令牌。事件键取事件序号及必要的来源次序，清单取固定版本和成员序号，正文续页必须同时绑定来源和下一字节 |
+| Cursor | restore_epoch N, takeover_id ID, principal Ref, role Enum, grant_rev Pos, visibility_epoch ID, filter Digest, upper Seq, last_key Key, snapshot Ref?, source Ref?, offset N? | 按域防篡改。追加流固定上界，可变成员另需 snapshot 指向可重读的修订或有序版本清单。正文续读绑定来源版本和下一字节。失去快照返回 ResyncRequired |
 | Page | upper Seq, members [Ref], total N, next Cursor?, done Bool, coverage [SourceSpan], gaps [Ref] | total 仅计获权成员。done 为真时无 next，否则必须推进。无法证明覆盖时标缺，不把不可见成员数泄露给调用者 |
 
 ## 入口与拒绝

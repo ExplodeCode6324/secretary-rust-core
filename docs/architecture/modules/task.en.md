@@ -12,12 +12,15 @@ struct TaskSpec {
     constraints: Vec<Constraint>, checks: NonEmpty<Criterion>,
     route: RoutePreference, effects: Vec<TargetSpec>,
 }
+enum DeliveryMode { OneShot, EditableArtifact }
 enum Criterion { Answer(Rubric), Artifact(FileCheck), Change(TargetCheck), Delivery(ReceiptCheck) }
 enum TaskState { Open, Closed(Conclusion, EvidenceSet) }
 enum Trigger { Immediate(CommandId), Occurrence(OccurrenceId) }
 ```
 
 Core assigns task_id, revisions and criterion IDs. Each source binds stable identity, revision and original range. A target names the resource key, preimage or creation condition, required effect and admissible proof. Keep explicit prohibitions separately. Text-only work may have no effects. Writes and sends require corresponding targets and checks.
+
+Pin DeliveryMode in each TargetSpec from current authorization and criteria. OneShot covers sending, payment, publication and changes delivered by a single write. Use EditableArtifact only for a file whose authorized outcome allows intermediate writes and revisions with enforceable workspace, target and action limits. Clarify ambiguous grants first. Models, executors and new tasks cannot reclassify items. Publication after editing requires a separately authorized OneShot item.
 
 | [Main tool](main.en.md) | Input and atomic result |
 |---|---|
@@ -64,17 +67,26 @@ Verify a one-to-one match between all targets and items. Commit initial delegati
 ```mermaid
 stateDiagram-v2
     [*] --> Available: authorized
-    Available --> Reserved: final dispatch
-    Reserved --> Spent: effect proven
-    Reserved --> Available: no effect and no late delivery
+    Available --> Reserved: first dispatch
+    Reserved --> Reserved: verified next edit
+    Reserved --> Spent: one-shot effect or closed edits with changes
+    Reserved --> Available: no effect in chain and no late delivery
     Spent --> [*]
 ```
 
 | Opportunity owned by Task | Atomic evidence and permitted actions |
 |---|---|
-| Available | Recheck grant, requirement revision, active binding and [A1](action.en.md). Compare and reserve each item at dispatch, binding the Action attempt. External start reserves every possible effect together. Native launch checks only and reserves at tool dispatch. Group failure rolls back all |
-| Reserved | Reconcile or revalidate under [Action](action.en.md) to continue the provably same in-flight attempt without retriggering it. When uncertain allow only verification and mitigation. Return the opportunity atomically only when Action proves non-application and excludes late effect. Recheck grants before reuse. Discontinuation, timeout, cancellation request, restore or missing receipt cannot refund it |
-| Spent | Consume atomically when Action proves the item effect. Reuse matching proof read-only. Sent without confirmed delivery prohibits resending while delivery checks continue. Failed acceptance, absent report, archival and release do not refund counts |
+| Available | Recheck grant, requirement revision, binding and [A1](action.en.md). On first dispatch compare and reserve each item for execution_id and Action. External start reserves all possible effects together. Native start checks only. Reserve upon actual effectful tool dispatch. Roll back the whole group on failure |
+| Reserved | Continue an existing attempt only if still live and safe from retriggering. Only EditableArtifact permits another edit in the same run under the conditions below. On uncertainty only verify or mitigate. Return atomically only on proven non-application for the entire chain and exclusion of late effects. Timeout, discontinuation, cancellation acceptance and restore give no refund |
+| Spent | Consume OneShot atomically with Action effect proof. Never resend while delivery remains unconfirmed after sending. Consume EditableArtifact on closure evidence below. Reuse matching proof read-only in both cases. Spending does not prove acceptance. Failed acceptance, absent report, archival and release never refund counts |
+
+### Edits for one deliverable
+
+1. **First write.** For a report in an authorized directory, Task binds the opportunity to the original execution and unique target. Action settles the draft v1 write by preimage and postimage. Task keeps Reserved and permits authorized readback. Record edits, readback and acceptance separately.
+2. **Next write.** Each native edit uses a fresh Action linked to the same opportunity and immediate predecessor. Apply [Action](action.en.md) guards. Require a verified v1 as the base for v2. Replayed tools retrieve only the original receipt. Edits create no items, tasks or opportunities. For external delegation the [executor](executor.en.md) provides agreed target and revision evidence under the same reservation.
+3. **Closure.** [Execution](execution.en.md) submits finalization evidence per item. Check final version, criteria, whole-chain effects and absence of late writes. Task commits Spent atomically. On failure or cancellation with proven changes and no further writes possible, record Spent with termination and report nondelivery. Keep uncertainty Reserved after discontinuation. Consume atomically on late proof of changes with writing stopped, or return only with no effects and none possible later. Neither reopens the run. Independent sending still requires its own opportunity and the current final revision.
+
+Task alone writes the opportunity. Commit the Reserved owner and Action references with release to prevent concurrent takeover or a different execution after restart. Action alone records preimages, postimages, predecessors and effects. Rebuild edit progress by business key and commit order without another delivery counter or edit state machine.
 
 Each independently possible effect requires separate Action evidence. Keep inseparable mixed effects reserved until resolved. Schedule only the proven unapplied and still authorized remainder. Keep Task conclusions as of settlement. Reconcile late proof through the original Action and linked opportunity without reopening terminal tasks. Never claim exactly-once delivery unsupported by the channel. See [delivery cases](../acceptance/dispatch.en.md).
 

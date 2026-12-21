@@ -12,12 +12,15 @@ struct TaskSpec {
     constraints: Vec<Constraint>, checks: NonEmpty<Criterion>,
     route: RoutePreference, effects: Vec<TargetSpec>,
 }
+enum DeliveryMode { OneShot, EditableArtifact }
 enum Criterion { Answer(Rubric), Artifact(FileCheck), Change(TargetCheck), Delivery(ReceiptCheck) }
 enum TaskState { Open, Closed(Conclusion, EvidenceSet) }
 enum Trigger { Immediate(CommandId), Occurrence(OccurrenceId) }
 ```
 
 Core 分配 task_id、修订号和逐项检查 ID。每个来源指向稳定 ID、修订与原文区间。目标带资源键、预期前像或新建条件、所需效果和允许的证明类型。指令中已明确的禁止项必须单独保存。纯文本任务可以不指定外效，申请写入或发送则必须列出相应目标和检查项。
+
+每个 TargetSpec 按有效授权和验收条件固定 DeliveryMode。OneShot 包括发送、付款、发布及写一次即交付的变更。只有同一文件的成果要求允许中间写入和修订，且能限定工作区、目标与动作时才用 EditableArtifact。依据不清时先澄清。模型、执行器或新任务不得改类。编辑后发布须另有获准的 OneShot 分项。
 
 | [Main 工具](main.zh-CN.md) | 输入与原子结果 |
 |---|---|
@@ -64,17 +67,26 @@ Execution 将回执与原任务、尝试、目标和检查项逐一匹配。多�
 ```mermaid
 stateDiagram-v2
     [*] --> Available: authorized
-    Available --> Reserved: final dispatch
-    Reserved --> Spent: effect proven
-    Reserved --> Available: no effect and no late delivery
+    Available --> Reserved: first dispatch
+    Reserved --> Reserved: verified next edit
+    Reserved --> Spent: one-shot effect or closed edits with changes
+    Reserved --> Available: no effect in chain and no late delivery
     Spent --> [*]
 ```
 
 | Task 持有的机会 | 同笔证据与允许动作 |
 |---|---|
-| Available | 仍须复验授权、要求版本、有效归属和 [A1](action.zh-CN.md)。派发时逐项比较并预占，绑定 Action 尝试。外部 start 一次预占全部可发生效果，内置启动只验，实际工具派发才占。成组失败全部回滚 |
-| Reserved | 仅允许核查或在可证明同一在途尝试且不会重复触发时按 [Action](action.zh-CN.md) 复验后续办，状态未知只能核查与止损。Action 核实未生效且排除迟发，才可同笔退回，复用仍需重新验权。终止跟进、超时、取消受理、还原或回执缺失不能退款 |
-| Spent | Action 确认该分项效果时同笔耗用。只读复用匹配的证明。已发但未证送达时禁止重发，继续核查送达条件。验收失败、未报告、归档和解除占用都不返还次数 |
+| Available | 复验授权、要求版本、归属和 [A1](action.zh-CN.md)。首次派发时逐项比较并预占，绑定 execution_id 与 Action。外部 start 同笔预占全部可能效果，内置启动只验，实际效果工具派发才占。成组失败全部回滚 |
+| Reserved | 原尝试续办须证明仍在途且不会重复触发。只有 EditableArtifact 可在同一执行内按下述条件追加新编辑。未知时仅核查和止损。全链已证未生效且排除迟发，才可同笔退回。超时、停止跟进、取消受理及还原均不退款 |
+| Spent | OneShot 在 Action 证实效果时同笔耗用。已发未证送达也不能重发。EditableArtifact 依下述收尾证据耗用。两者都只读复用匹配证明。耗用不证明验收通过，验收失败、未报告、归档和解除占用均不返还次数 |
+
+### 同一成果的编辑链
+
+1. **首次写。** 例如委托在授权目录中形成一份报告。Task 将机会绑定到原执行和唯一目标。草稿 v1 已写入，Action 凭前后像结算。Task 保持 Reserved，允许获权读回。修改、读回和交付验收各自留证。
+2. **后续写。** 内置工具每次修改都用新 Action，引用同一机会与直接前驱。按 [Action](action.zh-CN.md) 放行，v2 必须基于可核的 v1。重放旧工具只取原回执。改稿不新建分项、任务或机会。外部委托在同一预占内由[执行器](executor.zh-CN.md)提供约定的目标与版本证据。
+3. **收尾。** [Execution](execution.zh-CN.md) 按分项提交定稿证据，核最终版本、检查项、全链效果及无迟发风险，Task 同笔转 Spent。失败或取消时若已修改且已排除后续写，终止同笔记 Spent 并列未交付原因。停止跟进后未知保留 Reserved，迟证查清有修改且不再写则同笔记 Spent，始终未生效且排除迟发才退回。两者都不重开执行。独立发送仍核自己的机会和当前定稿版本。
+
+Task 独占机会记录。Reserved 的执行归属和各次 Action 引用随放行提交，防止并发抢占或重启后换执行。Action 独占每步的前后像、前驱及效果。按原业务键与提交顺序重建编辑进度，不另存一份交付计数或编辑状态机。
 
 每个可独立发生的目标都要有单独的动作证明。不能拆分的混合效果先保持预占，核清后只安排可证未发生且仍获准的剩余内容。Task 结论保留原时点，迟到证明通过原 Action 和关联的机会记录核查，不重开终态。底层渠道不能提供的恰好一次保证不得宣称。见[履约验收](../acceptance/dispatch.zh-CN.md)。
 

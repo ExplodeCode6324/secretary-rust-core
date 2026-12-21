@@ -31,3 +31,18 @@ Use identical inputs, model, window and task conditions. Compare reset enabled v
 | Long-term recovery | Count protected items due for attention, signals, valid later evidence read, accepted corrections, actual model receipt and correct continuations. Separate unlinked amendments and damaged pages |
 | Segmentation | Match source coverage. Compare calls, first format errors, failed segments, repeated ranges, valid publications, usage and foreground wait. Measure omissions and incorrect repairs separately |
 | Reset | Eligible idle periods, deferrals, successful switches, next request size, superseded constraint errors, outstanding obligation recall and continuation accuracy. Smaller requests alone cannot establish improved quality |
+
+## Verify the prefix from the first protocol
+
+1. At WP05 freeze protocol, encoder, model and version, instructions, role, tool definitions and order, grants, window and history groups and contents. Retain authorized original request references. Use [Provider](../modules/provider.en.md) inspect in actual encoded order and locate the fixed history boundary via WireSpan. Compare the longest equal prefix in visible encoded bytes. Record the boundary, first differing field and cause. Never reorder, normalize or discard visible differences. An unverifiable visible position is unsupported.
+2. At WP06 check structure using [T02-13 through T02-15](../acceptance/foundation.en.md) before comparing cost. Match input order and warm-up count by layout. Separate cold and warm samples and verifiable cache domains. Record actual model, native cache reads and writes, total input including cached tokens, monotonic request start to first byte and completion times, retries and eligible counts. Separate first byte from first visible output. Compute read share only with a matching nonzero denominator. Mark unavailable server tokenization, caching or timing UNKNOWN. Without a comparable layout still check the current one and declare the missing comparison. Never reuse stale authority for a control or substitute hit rate for a prefix check.
+
+## Historical denominators and new measurements
+
+| [WP01](../../audit/performance.en.md) evidence | Interpretation and limits |
+|---|---|
+| P01 · HTTP 200 | Main cached reads 163611136 / input 183093084 ≈ 89.36%, summary 239232 / 4151383 ≈ 5.76%. Different roles and requests cannot isolate layout or predict a multiplier |
+| P04 · 108 arms | Request context 641852890 B and final payload 576274819 B together represent 51.84% of 2349897205 B of logical CAS bytes deduplicated within each store. Different semantics preclude a savings estimate |
+| P05 · retain all at turn 256 | New snapshot and manifest metadata 136825 B / new message object 1078 B ≈ 127×. No model request occurred in the synthetic probe. This cannot measure request size or physical SSD amplification |
+
+For matched workloads report new unique bytes for Request.wire, checkpoints, manifests and originals, shared sets and the deduplicated union. Separate SQLite, WAL, runtime logs and measurable physical usage. Record readback, verification and cold reopen latency and failure denominators. Reconstruct identical logical requests byte-for-byte from whole and any chunked layouts. Count missing parts as failures.
