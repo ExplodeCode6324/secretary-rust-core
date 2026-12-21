@@ -8,4 +8,4 @@ Claude Code 计划初审 CHANGES_REQUIRED，agy 独立审查后综合裁定 PASS
 
 从公开基线独立检出，未引入本机专用覆盖。核对上游差异、相对链接、表格、双语职责、路径与 git diff --check。仅许可与工程文档，无产品测试或部署。准确候选和两阶段复核报告随 [PR][pr] 留存。未授权合并。
 
-[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pulls?q=is%3Apr+head%3Acodex%2Fmitnc-review-policy
+[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/9

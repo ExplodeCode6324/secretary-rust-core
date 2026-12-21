@@ -60,13 +60,13 @@ While Master is away, scheduled tasks and external state inputs can wake Secreta
 
 This README summarizes product goals. Detailed requirements live in the corresponding work items and the repository documents they subsequently reference.
 
+### License
+
+This project uses [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE). Use and redistribution are subject to the full license, including the exclusions in Section 2.
+
 ## 暂命名（与工程无关） / Working name (unrelated to engineering)
 
 1. 正式名称 / Name：**AYNIX**
 2. 全称 / Full name：**Autonomous Yielding Nonvolatile Interactive eXecutive** — 半自律型非易失交互执行中枢
 3. 又称 / Also known as：**Ain't Your Normal unIX** — 这不是你家的普通unIX
 4. 记忆体系降级 / Memory degraded，或 benchmark 成绩很烂 / benchmark scores look terrible：**Allegedly Yoked Notably Incompetent eXecutive** — 据称已耦联（很健壮）的显著失能执行中枢
-
-### License
-
-This project uses [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE). Use and redistribution are subject to the full license, including the exclusions in Section 2.

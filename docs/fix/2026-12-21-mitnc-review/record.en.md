@@ -8,4 +8,4 @@ Claude Code initially advised CHANGES_REQUIRED for the plan. Independent agy rev
 
 Worked from a separate public baseline checkout without machine-specific overrides. Checked upstream differences, relative links, tables, bilingual roles, paths and git diff --check. Licensing and engineering documents only. No product tests or deployment. See the [PR][pr] for the exact candidate and two-stage review report. Merge remains unauthorized.
 
-[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pulls?q=is%3Apr+head%3Acodex%2Fmitnc-review-policy
+[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/9
