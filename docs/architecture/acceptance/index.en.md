@@ -2,7 +2,7 @@
 
 [中文](index.zh-CN.md) · [Architecture](../README.en.md) · [Trial](trial.en.md) · [Assertions](../contracts/invariants.en.md) · [Initial fields](../contracts/fields-store.en.md)
 
-**Candidate only. All product scenarios NOT_TESTED.** [WP02][wp2] defines behavior. [WP03][wp3] uses this bilingual set as candidate source, finalizing sequencing, implementation issues and real entry points after architecture approval. WP numbers follow [tracking candidates][queue]. Later issues cite revision, path and ID instead of divergent condition lists. Built-in benchmark, fix and test modes remain open.
+**Candidate only. All product scenarios NOT_TESTED.** [WP02][wp2] defines behavior. [WP03][wp3] uses this bilingual set as candidate source, finalizing sequencing, implementation issues and real entry points after architecture approval. WP numbers follow [tracking candidates][queue]. Later issues cite revision, path and ID instead of divergent condition lists. The [fixture profile](../contracts/fixture.en.md) enables detailed observation. Run the [FX cases](fixture.en.md) with each implementation. Keep module test helpers separate.
 
 ## Initial delivery
 
@@ -33,6 +33,7 @@ Bring the [trial](trial.en.md) forward to WP06. Use ordinary commands, actual ty
 
 | Suite | Responsibility and assertions |
 |---|---|
+| [FX-01 through FX-18](fixture.en.md) | All module decisions and evidence · N01–N24, particularly T12 |
 | [T01, T02, T03, T05, T06](foundation.en.md) | Store, Call, Context, Runtime · N01, N02, N03, N05, N12, N14, N15, N18 |
 | [T07, T08, T09, T10, T14](operations.en.md) | Task, Action, Scope, Executor, Scheduler · N06, N07, N08, N13, N16, N17, N18, N23, N24 |
 | [T04, T11, T12, T13](memory.en.md) | Work, World, Maintenance, Log, Index · N04, N09, N10, N11, N15, N17, N19–N23 |

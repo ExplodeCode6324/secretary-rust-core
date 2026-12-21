@@ -2,7 +2,7 @@
 
 [English](index.en.md) · [架构首页](../README.md) · [首试步骤](trial.zh-CN.md) · [验收断言](../contracts/invariants.zh-CN.md) · [首批字段](../contracts/fields-store.zh-CN.md)
 
-**状态为候选，全部产品场景 NOT_TESTED。** [WP02][wp2] 决定行为。[WP03][wp3] 以这一组双语文档为候选来源，在架构确认后定版实施次序、正式 Issue 与实测入口。WP 编号沿用[总追踪][queue]的候选工作包。后续 Issue 引用提交、路径和编号，避免另写一套相互偏离的条件。内置 benchmark、fix 模式与测试模式的可行性另议。
+**状态为候选，全部产品场景 NOT_TESTED。** [WP02][wp2] 决定行为。[WP03][wp3] 以这一组双语文档为候选来源，在架构确认后定版实施次序、正式 Issue 与实测入口。WP 编号沿用[总追踪][queue]的候选工作包。后续 Issue 引用提交、路径和编号，避免另写一套相互偏离的条件。按 [fixture 模式](../contracts/fixture.zh-CN.md)开启详细观测，各实施项同步执行 [FX 场景](fixture.zh-CN.md)。模块测试夹具单独使用。
 
 ## 第一批怎样交付
 
@@ -33,6 +33,7 @@
 
 | 用例集 | 责任与断言 |
 |---|---|
+| [FX-01 至 FX-18](fixture.zh-CN.md) | 所有模块判断与观测取证 · N01–N24，重点 T12 |
 | [T01、T02、T03、T05、T06](foundation.zh-CN.md) | Store、Call、Context、Runtime · N01、N02、N03、N05、N12、N14、N15、N18 |
 | [T07、T08、T09、T10、T14](operations.zh-CN.md) | Task、Action、Scope、Executor、Scheduler · N06、N07、N08、N13、N16、N17、N18、N23、N24 |
 | [T04、T11、T12、T13](memory.zh-CN.md) | Work、World、Maintenance、Log、Index · N04、N09、N10、N11、N15、N17、N19–N23 |

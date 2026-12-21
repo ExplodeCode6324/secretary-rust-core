@@ -25,7 +25,7 @@
 | D13 · B03、P01–03 多帧缺字段、估算偏差与重试放大 | [Provider](../modules/provider.zh-CN.md) 按帧协议取证，预算与发送同体，响应先存，未知不补零 | 每种协议需独立校验，估算仍会误差 |
 | D14 · A05 设置申请可能依赖语义重建 | [Settings](../modules/settings.zh-CN.md) 切生效版本，已发按原版，派发验现权 | 保留历史解码能力，不兼容工作单独隔离 |
 | D15 · A01、B05b 展示截断导致证据不全 | [客户端](../contracts/client-api.zh-CN.md) 固定快照分页，[通知](../modules/notification.zh-CN.md) 区分发布、展示和已读，[诊断](../contracts/diagnostics.zh-CN.md) 独立 | 需支持重同步与全量取证 |
-| D16 · B09–11、X01–05 的执行、评分和适配缺口不同 | [测量](../contracts/measurement.zh-CN.md) 与业务隔离，保留所有分母和未知 | 可能没有可比较的配对成绩 |
+| D16 · B09–11、X01–05 的执行、评分和适配缺口不同 | [测量](../contracts/measurement.zh-CN.md) 与业务隔离，由 [fixture](../contracts/fixture.zh-CN.md) 被动观测，保留所有分母和未知 | 可能没有可比较的配对成绩 |
 | D17 · Master 补充长期窗口整理目标，A06 与 B04 提醒退出依赖风险 | 空闲时[软重置](../modules/soft-reset.zh-CN.md)，先维护与核对，保留少量接续信息。与压力裁剪及普通退出分开 | 整理额外耗费资源，证据不足只能推迟，效果待测 |
 | D18 · D08 的长期事实需支撑别名、设备、代管关系与能力判断，B06 暴露外效验据风险 | [World](../modules/world.zh-CN.md) 提供实体和登记关系，[Executor](../modules/executor.zh-CN.md) 提供实时能力，授权与效果另验 | 探测需时，歧义与不可核能力可能暂停派发 |
 

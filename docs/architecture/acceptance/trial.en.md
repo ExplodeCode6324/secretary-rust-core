@@ -28,3 +28,7 @@ Request a single local inbox reminder. Crash after local publication commits but
 ## Reporting
 
 Report live passes, failures, unjudgeable and unrun counts by case with first failures and post-repair outcomes. Missing required eviction, injection or essential evidence precludes a pass. Separate hands-on and controlled branches. Master can try this path before WP07 adds multiple windows, paging, interrupted switches, offline restore, diagnostics and minimal bridging for full M1.
+
+## Observation during the trial
+
+Apply the [fixture contract](../contracts/fixture.en.md). For M1-01 follow the correction through eviction, actual page read, next request and publication. For M1-02 check claims, absence of send, replan and disposition separately for both turns. For M1-03 verify events and approval by unique notice key. An authorized operator handles configuration changes, interruptions and approvals. The runner stays passive. Answer collection and observation cannot reset idle time.
