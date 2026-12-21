@@ -2,7 +2,7 @@
 
 [Architecture](../README.en.md) · [中文](notification.zh-CN.md) · [D15](../decisions/architecture-decisions.en.md)
 
-Ordinary [Main](main.en.md) replies enter MainLog. Proactive master_notify uses Notification.queue to commit a local inbox entry and visible event. Both reference published content without implicit external push or grants to other material. [Execution](execution.en.md) submits Feedback before Main decides when to report to the user.
+Ordinary [Main](main.en.md) replies enter MainLog. Proactive master_notify uses Notification.queue to commit a local inbox entry and visible event. Both reference published content without implicit external push or grants to other material. [Execution](execution.en.md) requests Main to commit Feedback atomically. Required notices publish automatically as specified below. Main reports other results separately.
 
 ```rust
 struct Notice { id: NoticeId, origin: SourceId, body: ObjectRef, related: Vec<VersionRef> }
@@ -19,3 +19,9 @@ enum Receipt { ChannelAccepted(ChannelId, Proof), Presented(ClientId), Read(Prin
 Page by ID or unread filter. Return origin, protected content, publication and individual receipts. Recheck withdrawals and access before display. A superseded notice links to its replacement without overwriting evidence. For a reporting obligation use local publication or specific channel proof as agreed. [Work](consciousness.en.md) evaluates fulfillment. Execution success alone cannot prove reporting.
 
 **Acceptance.** Disconnect after commit and resume at the [transaction watermark](../contracts/client-api.en.md). Show one message. Duplicate presentation from two clients yields two presentations and zero reads. Restart after Master's read and verify the original read time. Old cursors cannot retrieve withdrawn content.
+
+## Deduplicating local publication
+
+Even with Task disabled, Main can use master_notify to publish to the local inbox. Core derives unique publication identity from the authorizing source, agreed purpose and explicitly granted occurrence. Rewording, new call IDs or turns cannot increase that count. Return original proof for the same authorized notice, or Conflict if the published body differs. Clarify uncertain duplicates. A fresh publication requires explicit new authority from Master. Competing requests use the same identity inside queue. Look up the original publication receipt after restart.
+
+For [execution feedback](main.en.md), the unique Feedback key determines identity. The system generates a local event directly from the registered question or result, without invoking a model tool or authorizing external delivery. Later Main reports concerning that feedback cite the original notice. Do not push it again via master_notify. Replayed withdrawn or obsolete notices return only permitted status.

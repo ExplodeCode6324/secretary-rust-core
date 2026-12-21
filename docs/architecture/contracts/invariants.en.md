@@ -48,3 +48,14 @@ These are prospective requirements. WP03 should assign real entry, fault point, 
 | N22 Context · D17 | After 4 idle hours at low occupancy inject alignment failure, input and crashes on each side of switch separately. No blocked dialogue, lost pending exchange or duplicate switch | After recovery and renewed eligibility publish once per generation. Inspect actual minimal continuation, reset notice, surviving forced gaps and progress after readback |
 | N23 World / Executor · D18 | Two namesakes, first Agent lacks Computer Use, second probe times out. No identity guess or assumption from registration | Resolve contact, restore probes, verify evidence, current account and approvals, then select an allowed route. No raw credentials in model inputs or diagnostics |
 | N24 Task / Action · D18 B06 | Rebinding the account or correcting the target after delegation blocks the old route. Separately lose a send receipt and change Agent. No resend | Reconcile original operation, entity, channel account and content. Late evidence applies only to the original. Distinguish sent, delivered, read and reported. Never reassign historical results |
+
+## v4 · Deciding audit counterexamples
+
+[WP03 candidate cases](../acceptance/index.en.md) retain N identifiers. The following are additional necessary conditions for existing assertions.
+
+| Assertions | Required decision |
+|---|---|
+| N21, N24 · [A1](../modules/action.en.md) | Cover every potentially relevant accepted input through final permit commit. Pause unresolved effects, continue demonstrably independent work. Later corrections require separate mitigation and reconciliation |
+| N06, N18, N24 · [A2](../modules/task.en.md) | Consume the same authorized delivery occurrence at most once across tasks. Revision, rekeying or release cannot replenish it. No refunds on uncertainty |
+| N05, N12, N18 · [A3](../modules/main.en.md) | Permit explicit replan or evidenced end after parking. One turn owns input. No mixed exchanges, lost usage or abandoned verification |
+| N07, N08 · [A4](../modules/execution.en.md) | Relay questions and reportable partial results before settlement. Deduplicate per revision and accept only valid replies. Partial results cannot prove full fulfillment |

@@ -49,3 +49,24 @@ Only a successful commit path constructs a `DispatchPermit` bound to attempt, ex
 For the [WeChat delegation](world.en.md), Action checks current identity links, [capability evidence](executor.en.md), sender account, destination, channel, content revision and authorization before dispatch commit. Immediately before sending, the executor must verify signed-in identity and destination in the same controlled session. Nicknames, window positions or earlier screenshots alone are insufficient. Exclude routes unable to maintain target binding. If changes surface after handoff, stop subsequent actions and verify this attempt's effects.
 
 Verification must tie channel evidence to the same attempt, both accounts and the message revision. Identical historical messages, a click or an executor claim alone cannot establish this send. After disconnect check only the original operation. Keep Reconciling while delayed effects remain possible and forbid resending through another agent.
+
+## A1 · Accepted corrections and final release
+
+“Do not send today” enters the decision at [Main](main.en.md) acceptance. Persist authorized source sequence `input_seq`, possible impact `potential_scope` and pending review atomically with acceptance. Without a task ID or clear meaning, conservatively include all targets and operation classes that cannot be ruled out, including future tasks. Missing keywords, an empty queue, summaries or alignment watermarks cannot rule out relevance.
+
+1. Gather evidence outside the transaction. Main provides a contiguous review position `verified_through`, unresolved `pending_ranges` and evidence per potentially conflicting scope. Independent scopes may advance. Unrelated requires proof of exclusion. Applied invalidates the old requirement atomically. NeedsDecision, unchecked or missing pages and uncertain scope retain dependencies. Master may decide directly.
+2. In the final [write transaction](../system/persistence.en.md), read the current input boundary and affected scope and test the conjunction below for each target. Use the latest potentially related input in scope as the minimum review boundary, including unclassified inputs. Establish absence of relevant additions across the whole scope, beyond checking revisions of previously read rows. Bind the decision to requirement revision, target, acceptance boundary, scope, review position and resolutions. Preserve release or block reasons.
+
+```text
+release =
+    verified_through >= latest_possible_input
+    AND no_intersecting_pending_range
+    AND current_sources_and_requirement_rev
+    AND valid_role_settings_scope_and_approval
+    AND current_target_capability_conditions_and_controls
+    AND resources_available
+    AND authorized_delivery_available_for_each_effect
+```
+
+3. The last predicate requires Available for each new effect. Continuing requires proof that Reserved belongs to this live attempt without retriggering it. Uncertainty permits only verification or mitigation. Never resend Spent. If accepting a delegation enables external action, decide atomically for all tracked targets at start before handoff. Check native work at launch and again at the latest boundary for each effectful tool. Revalidate continuations, steering and replies that can enable effects. In-flight targets retain their original reservations without a second effect permit. Reads, verification and mitigation consume no delivery counts and still require authorization.
+4. On failure consume no approval, new resource hold or delivery reservation. Persist a dependency or explicit rejection against the original operation. Recheck from the latest snapshot after change. If release commits first, a later correction freezes subsequent effects. Prove handoff prevention when possible, otherwise stop within executor capability and reconcile. Retain uncertainty without proof of non-application and no late effects. See [dispatch cases](../acceptance/dispatch.en.md).

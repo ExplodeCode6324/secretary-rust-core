@@ -49,3 +49,24 @@ enum Process { NotApplicable, Unknown, Running(Instance), Stopped(Proof) }
 对[微信委托](world.zh-CN.md)，Action 在派发提交前核对当前有效的身份关系、[能力证据](executor.zh-CN.md)、发件账户、目标、渠道、内容版本和所需授权。真正发送前执行端仍须在同一受控会话核验登录主体和目标，不能只认昵称、窗口位置或先前截图。无法保持目标绑定的路径不得用于发送。已交付后发现变化，先停后续动作并核查本次效果。
 
 核查须把渠道记录关联到同一次尝试、双方账户和正文版本。同文历史消息、点击发送或执行器自述均不能单独证明本次发送。断线后仅查同一操作。不能排除迟发时保持 Reconciling，禁止经其他 Agent 补发。
+
+## A1 · 更正受理与最后放行
+
+“今天先别发”在 [Main](main.zh-CN.md) 受理后即参与判定。授权来源的输入序号 `input_seq`、可能影响的范围 `potential_scope` 及待核记录与受理同笔持久化。没有任务 ID 或含义未明时，保守包括所有不能排除的目标及操作类别，必须覆盖后建任务。单靠关键词缺失、队列清空、摘要或对齐水位不能排除关联。
+
+1. 事务外获取证据。Main 按可能冲突的范围分别给出连续核对位置 `verified_through`、未决区间 `pending_ranges` 及依据。允许无关范围独立推进。Unrelated 要有明确排除依据。Applied 须同时使旧要求失效。NeedsDecision、未核、缺页和范围不明均保留依赖，Master 可直接裁定。
+2. 最后一笔[写事务](../system/persistence.zh-CN.md)读取当前输入上界与影响范围，逐目标检查下列合取条件。以该范围内最新可能相关的输入为核对下限，包含未细分输入。验证“无相关新增”必须覆盖整个范围，不能只核已读行的修订。事务内新建许可时绑定要求修订、目标、受理上界、范围、核对位置及处置证据，留存允许或阻断原因。
+
+```text
+release =
+    verified_through >= latest_possible_input
+    AND no_intersecting_pending_range
+    AND current_sources_and_requirement_rev
+    AND valid_role_settings_scope_and_approval
+    AND current_target_capability_conditions_and_controls
+    AND resources_available
+    AND authorized_delivery_available_for_each_effect
+```
+
+3. 末项对新效果要求 Available。原尝试内续办须证明 Reserved 归本次、仍在途且不会重复触发，状态未知只可核查或止损。Spent 不得再发。外部 Agent 接单即可操作时，在 start 交付前与所有追踪目标同笔判定。内置在启动时复查，实际产生效果的工具还须逐次按最新上界判定。可直接导致新效果的继续、指导和回复也要复验，已有在途目标沿原预占，不能签发第二份业务许可。仅读取、核查、止损不占履约次数，仍验权。
+4. 不满足时不消费批准、不新占资源、不预占履约。按原操作保存等待依赖或明确拒绝，依赖变化后从最新快照复查。许可提交在先时，后到更正立即冻结后续效果，能阻止交付则取证，否则按执行器能力停止并核查。无法证明未生效及无迟发时保持未知。见[派发验收](../acceptance/dispatch.zh-CN.md)。

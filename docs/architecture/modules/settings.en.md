@@ -33,3 +33,5 @@ Master may configure `send_allowance` separately for Main or native execution wi
 ## Applying memory policy
 
 Version segment capacity, decay thresholds, alignment period, restoration lead time, idle threshold and enablement. [Soft reset](soft-reset.en.md) requires its maintenance and verification capabilities. Preserve original activity time and same-generation success on changes. Invalidate incompatible unpublished candidates. Shortening thresholds cannot remove protected work, replay past business operations or renew actual use. Work and Log remain directly readable with cleanup disabled.
+
+**Explicit window change within a turn.** Only [Main turn.replan](main.en.md) can bind a new plan generation to a turn parked on capacity or protocol. The new generation interprets future steps only. Existing calls, tool results and approvals keep their identities. Reread after a pointer race. Switching cannot expand grants, reset usage or recreate input.

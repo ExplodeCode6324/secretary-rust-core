@@ -49,3 +49,29 @@ Application services request closure at immediate-run settlement. A single recur
 When [World](world.en.md) resolves a target, Task pins the selected identity and relationship revisions, sources, channel identity and acceptance criteria. Distinguish requester, operating account, recipient, device and executor. Deliver only necessary authorized target material. Executors need no access to the full relationship graph. Recheck current mappings at scheduled trigger and before dispatch. Record the verification basis for a rename with unchanged bindings. Freeze affected dispatch on rebinding, ambiguity or lost access and apply the target change rules.
 
 Execution matches each receipt to the original task, attempt, target and criterion. Judge multiple targets separately. For a wrong or ambiguous destination retain the observation and pass known deviations and unresolved effects to [Action](action.en.md). Another contact's receipt cannot satisfy the criterion. Main explains history against original bindings and reports current changes separately. New relationships take effect only after World admission.
+
+## A2 · Authorized delivery count
+
+Even after [Scope](scope.en.md) release, Task retains cross-task delivery identities and decisions within the domain. The business key is `(authorization_id, delivery_id, occurrence_id)`. Core resolves the original confirmed authorization, an indivisible item from its normalized delivery list and the authorized ordinal or [schedule](scheduler.en.md) occurrence. A one-off immediate action uses a fixed first occurrence. A new command, model-generated ordinal, text digest, executor or task ID cannot substitute.
+
+- Resolve the original item by source and authorization chain, then check current `requirement_rev` and target binding. Splitting, rewording, replanning, task replacement and switching immediate or scheduled entry preserve the opportunity. Corrections invalidate old plans without adding counts. If a distinct item or explicit additional mandate cannot be proven, pause for Master. “Send once more” preserves predecessor and new evidence and adds exactly one occurrence, even on replay of that authorization.
+- At admission atomically bind a valid key to the current delegation. Refer to existing work or proven results without creating another Ready execution. Recurring plans bind authorization and items first and claim each occurrence at enqueue. For replacement, freeze old dispatch, verify authority and residual scope, and transfer unused links atomically. Never transfer spent, unresolved or withdrawn scope. Model instructions cannot expand items or counts.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Available: authorized
+    Available --> Reserved: final dispatch
+    Reserved --> Spent: effect proven
+    Reserved --> Available: no effect and no late delivery
+    Spent --> [*]
+```
+
+| Opportunity owned by Task | Atomic evidence and permitted actions |
+|---|---|
+| Available | Recheck grant, requirement revision, active binding and [A1](action.en.md). Compare and reserve each item at dispatch, binding the Action attempt. External start reserves every possible effect together. Native launch checks only and reserves at tool dispatch. Group failure rolls back all |
+| Reserved | Reconcile or revalidate under [Action](action.en.md) to continue the provably same in-flight attempt without retriggering it. When uncertain allow only verification and mitigation. Return the opportunity atomically only when Action proves non-application and excludes late effect. Recheck grants before reuse. Discontinuation, timeout, cancellation request, restore or missing receipt cannot refund it |
+| Spent | Consume atomically when Action proves the item effect. Reuse matching proof read-only. Sent without confirmed delivery prohibits resending while delivery checks continue. Failed acceptance, absent report, archival and release do not refund counts |
+
+Each independently possible effect requires separate Action evidence. Keep inseparable mixed effects reserved until resolved. Schedule only the proven unapplied and still authorized remainder. Keep Task conclusions as of settlement. Reconcile late proof through the original Action and linked opportunity without reopening terminal tasks. Never claim exactly-once delivery unsupported by the channel. See [delivery cases](../acceptance/dispatch.en.md).
+
+**Concurrency and restart.** Serialize grant changes, reservation and effect decisions in [single-writer transactions](../system/persistence.en.md). Core binds the unique source position and authorized item at grant. Enforce a unique claim per business key. Never infer allowed counts from the number of created tasks. After restart reconcile each reservation against its Action. Isolate missing links, restored copies spanning snapshot gaps or conflicting states until evidence supports a return to Available.

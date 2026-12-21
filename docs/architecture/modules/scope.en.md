@@ -33,3 +33,7 @@ Wait with existing holds only, never with a subset of newly requested locks. Det
 **Recovery assertion.** Rebuild conflict checks from durable holds and linked operations. Timeouts, restart, relocation or PID disappearance cannot lift fences. Exercise overlapping roots, concurrent overwrite and mutual waits. Observe no conflicting dispatch and continued independent work. Once the run has ended and late evidence clears risks, the original scope becomes usable again.
 
 **Shared devices.** Account custody in [World](world.en.md) helps locate resources. Scope independently checks device, application, operator and permitted destination. Computer Use dispatch must hold both interactive session and destination. Resolve conflicts by the actual shared desktop. Two agents sharing a desktop cannot compete for focus even for distinct contacts. Changing devices cannot bypass outstanding destination fences.
+
+## Business checks after release
+
+Release allows eligible operations to compete again for the resource. [Task](task.en.md) durably retains authorization and consumption evidence for each delivery. For new tasks, sessions, renewed grants or reconnected devices, check pending corrections, business opportunities and intersecting holds in the same [dispatch transaction](action.en.md). Even a fresh grant permits no new delivery while the destination is fenced. Reconcile first. Prior successes remain spent after risk clearance.

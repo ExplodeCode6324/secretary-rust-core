@@ -47,3 +47,20 @@ On restart look up Action and native session by StartRef and check stored result
 **Acceptance.** Inject stale input, a disconnect after a valid reply and late completion into an external run awaiting input. Reject stale input and verify valid delivery without relaunch. Separately restart after discontinuation. Show progress on an independent target, a fence despite rekeying the same target, and late evidence updating verification without reviving execution.
 
 **Quota waits.** Execution owns [send allowance](agent-runtime.en.md) for native work. Adding Quota to Waiting preserves checkpoint and continuation. QuotaGranted clears only this blocker. Never repeat start. Report external executor allowances only as observed.
+
+## A1–A2 · Dispatch or wait
+
+Validate start and every effect target against [Action final release](action.en.md) and [Task business grants](task.en.md). For unresolved checks move Ready to Waiting with input, resource or verification dependencies. Blocked native tools in Running preserve their checkpoint and wait. Recheck all conditions after proving irrelevance. Invalidated plans cannot reuse permits or resume via unblock. Handle cancellation or failure and let Task determine whether a linked replacement is needed.
+
+## A4 · Proactive handoff during execution
+
+Execution coordinates these transactions with [Main](main.en.md). Execution owns question revisions, item evidence and wait dependencies. Main alone owns Feedback keyed by `(execution_id, kind, subject_id, revision)`. Any write failure rolls back observation and handoff together. Never acknowledge the external cursor early. Recover from observations and receipts without requiring user polling.
+
+| Event | Atomic decision |
+|---|---|
+| observe / wait | Record routine progress only. A real question moves Running or Ready to Waiting or adds a dependency in Waiting. Record the reply path and Question. Without reliable subject identity keep an unresolved observation and verify the session. Never merge by text or invent a reply identity |
+| partial | For requested milestones, actionable partial delivery or material exceptions, record evidence, known and unknown scope by item revision and enqueue Partial. Clear satisfied conditions only. Add no wait without a question |
+| replace / expire / cancel | Invalidate the question and suppress obsolete feedback together. Preserve and mark published history. A replacement gets a new revision and dependency. On expiry without a continuation basis await reissue or explicit disposition. Stop business replies upon cancellation acceptance, still checking controls and effects |
+| reply / finish | Recheck question, revision and grants before handoff. Stale replies cannot advance work. Clear only the answered dependency and reconcile uncertain delivery on the original control. Enqueue Final at settlement with previously relayed items marked. Never redeliver the whole batch |
+
+**Partial cancellation.** Keep completed evidence and spent counts. Stop confirmed unsent, cancelled remainder. Reconcile any possible effect. At normal settlement, prior fulfillment of all criteria yields success with ineffective cancellation. Show partial results and cancelled remainder explicitly. With cancelled work, close as Cancelled only if every other required item completed or was cancelled. Report independent failures and close as Failed. Ending execution cannot release [Work](conscious-work.en.md) commitments automatically.

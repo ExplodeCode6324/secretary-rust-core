@@ -28,3 +28,9 @@ On shutdown stop new acceptance and dispatch while retaining receipt collection 
 Read [Work](../modules/conscious-work.en.md) and durable acceptance, release and pending verification evidence first. Then read the last published [Context](../modules/soft-reset.en.md) generation and success receipt. Isolate inconsistent continuations and repair from a consistent snapshot. Trial assemblies without receipts cannot replace the active window. Power loss, offline status and restored copies cannot finalize original operations.
 
 Offline, verify work sources, unread pages, attention times, segment receipts, alignment cursors and gaps. Check only restricted credential references. Do not signal attention, probe devices or reset automatically before takeover. After takeover rebuild the attention index, filter memory by current withdrawals and grants, reuse saved job responses and reconcile proposal deliveries. Recheck [live capabilities](../modules/executor.en.md) from Unknown. Rebuild progress changes neither commitments nor actual usage times.
+
+## First checks after reopening
+
+1. Rebuild review ranges and positions from accepted inputs and requeue missing wakeups. Rotate from durable positions. Revalidate expired claims before requeueing. Check run generation, restore_epoch and takeover_id. Freeze only scopes whose exposure cannot be excluded.
+2. Reconcile delivery counts, issued permits, original attempts and late effects per item. Query by original key. An empty queue cannot prove non-application. Preserve claims, quotas and pending actions of parked turns. Recover committed replans or endings by receipt.
+3. Check sent feedback, withdrawals and pending replies per question or item revision. Reconcile missing publication receipts first and requeue valid unpublished feedback by original key. See the [acceptance index](../acceptance/index.en.md) for retries.

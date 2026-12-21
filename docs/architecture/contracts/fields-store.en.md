@@ -1,0 +1,47 @@
+# Initial fields and interfaces · WP04 storage, provenance and reads
+
+[Architecture](../README.en.md) · [中文](fields-store.zh-CN.md) · [Runtime](fields-runtime.en.md) · [Main](fields-main.en.md) · [Acceptance](../acceptance/index.en.md)
+
+These three pages define initial logical fields and call boundaries. Module chapters govern transitions. Physical storage can split or group records. References point to the original record. The TUI uses the same typed commands exercised early.
+
+## Reading the tables
+
+- All records are scoped by domain_id, omitted below. IDs are opaque and typed. Check domain, type and existence on references. Never reuse assigned identities. Ref binds identity and version, or identity alone for immutable records. Mutable records have rev starting at 1 and increasing on successful change. Unique keys survive restarts.
+- N is nonnegative, Pos positive, Seq a domain-ordered sequence with 0 reserved for an empty starting boundary. Reject overflow and lossy conversions. Utc represents instants. Seq governs order. Text is UTF-8 and Digest is SHA-256. Enum values follow linked modules.
+- Grouped fields share a type. A trailing ? allows absence and defaults to absent. All others are required without implicit defaults. Conditional fields are mandatory in the indicated states. Brackets denote ordered lists. Supply empty lists explicitly. Unknown differs from known empty. The host binds identity and authority from connection and durable state, outside model control.
+
+## [Store](../system/persistence.en.md)
+
+| Object | Logical fields | Constraints and checks |
+|---|---|---|
+| Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq | Single writer. Increment the recovery epoch and allocate a fresh identity on each takeover. Ordinary restart preserves identity. Reject stale client commands and cursors. Every commit advances transaction head. Event head tracks actual appends |
+| Command | v Pos, domain_id ID, restore_epoch N, takeover_id ID, principal ID, command_id ID, op Text, target Ref?, expected_rev Pos?, args ObjectRef | Unique by principal and command_id. Creation may omit target. Updates require target and expected revision. Handshake-bound fields need not recur in every frame. principal denotes the stable caller identity. args is the canonical intent including affected targets |
+| Receipt | command Ref, intent_digest Digest, tx_seq Seq, outcome Enum, subjects [Ref], result ObjectRef?, followups [Ref] | At most one committed receipt per command. Digest covers route, target, expected versions and content. Asynchronous acceptance requires a locator. Read final outcomes from their owners |
+| ObjectRef | digest Digest, length N, format Text, version Pos, role Enum | Publish and verify before committing references. Shared bytes retain distinct provenance, purpose and rights. No reading by bare digest |
+| Backup | snapshot_id ID, domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, database_digest Digest, tx_head Seq, event_head Seq, settings Ref, objects [ObjectRef], missing [Ref], complete Bool | Use heads from the backup copy. Retain reverse references and decoder versions. Missing objects prevent completion. Offline inspection issues no runtime permit |
+
+Bind every request, response, receipt, sync watermark and cursor to domain, recovery epoch and takeover identity. Preserve original identity on historical receipts. Reject stale branch requests and resync. Access old evidence only from an authorized current connection after takeover.
+
+**Commit order.** Authenticate principal, domain and epoch first. In the write transaction look up the original key before checking fresh preconditions. A matching replay returns the original receipt subject to current visibility. Mismatched payload or stale revision on a fresh command returns Conflict. Commit domain changes, business keys, events, follow-ups and receipt together or roll back all. Look up receipt by original key on lost response. Connection failure cannot establish absence. Retry by the same key only after ruling out both commit and outstanding effect. Never overwrite a prior receipt on rejection.
+
+## [Log](../modules/log.en.md)
+
+| Object | Logical fields | Constraints and checks |
+|---|---|---|
+| Event | event_seq Seq, tx_seq Seq, stream Enum, recorded_at Utc, kind Enum, subject Ref, correlation_id ID, causes [Seq], sources [ID] | Unique event_seq. A stream binds a Main session, Task with optional execution, or System. Causes reference earlier events only |
+| Source | source_id ID, origin Seq, actor Ref, content ObjectRef, dependencies [SourceSpan], scope Ref, visibility Enum, withdrawal Seq? | origin is the first event. actor includes author and role. Content is immutable. Withdrawal revises visibility only and requires an event for Withdrawn. Equal content does not merge sources |
+| SourceSpan | source_id ID, content_rev Pos, start N, end N | Half-open byte range with start ≤ end ≤ length. Empty ranges prove no content. Never split characters on text pages |
+| Cursor | restore_epoch N, takeover_id ID, principal Ref, role Enum, grant_rev Pos, visibility_epoch ID, filter Digest, upper Seq, last_key Key, source Ref?, offset N? | Tamper-resistant token bound to domain. Use event sequence plus source order as needed, or frozen manifest revision and member ordinal. Body continuation binds both source and next byte |
+| Page | upper Seq, members [Ref], total N, next Cursor?, done Bool, coverage [SourceSpan], gaps [Ref] | Count authorized members only. done excludes next, otherwise require advancement. Report gaps where coverage is unproven without disclosing restricted counts |
+
+## Entry points and refusals
+
+| Entry | Input → output | Guards |
+|---|---|---|
+| append | Command, [Event], [Source] → Receipt | Host composition only. Reject missing objects or invalid sources. Orphaned bytes stay invisible |
+| log.withdraw | Command, source_id, reason → Receipt | Authorized updates only. Commit event, source state and visibility epoch together. No automatic reinstatement |
+| log.list | filters / manifest, limit Pos, cursor? → Page | Mutually exclusive modes. Default to the authorized current stream with time and sequence filters. Freeze first upper bound, recheck each page. Changed or expired cursor scope returns ResyncRequired |
+| log.read | source_id, offset N, max_bytes Pos, cursor? → SourceSpan, length, digest, bytes, next?, done | Reject out-of-bounds reads. End offset yields an empty terminal page. Return Capacity if the first character cannot fit. Distinguish MissingObject, CorruptObject and Denied. Recheck dependency grants before returning |
+| snapshot / sync | subject, filter, watermark? → snapshot / transactions | Start from a consistent snapshot watermark and deliver whole transactions only. Gaps or epoch changes require fresh sync. Never splice across epochs |
+
+[Client](client-api.en.md) queries never mutate business records. Per-object diagnostics include component, health epoch, observation time, validity deadline, cause and recovery entry. An independent process channel reports unwritable storage. For T01 and T12 [acceptance](../acceptance/index.en.md), compare original receipt, source, object range and page upper bound after restart.

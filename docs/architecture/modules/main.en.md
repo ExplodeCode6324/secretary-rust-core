@@ -6,7 +6,7 @@ Main hears Master's requests, answers directly, checks evidence, accepts obligat
 
 ## Authority and transitions
 
-Initialization creates the domain's sole SessionId. Main owns Input, Turn and Feedback. Published answers belong to MainLog, obligations to [Work](consciousness.en.md), model calls to [Call](provider.en.md). A uniqueness constraint on Turn enforces the active slot. These illustrative types store data with variants. All changes follow the [transaction contract](../system/persistence.en.md).
+Initialization creates the domain's sole SessionId. Main owns session activity, Input, pending review scopes and coverage, Turn and Feedback. Published answers belong to MainLog, obligations to [Work](consciousness.en.md), model calls to [Call](provider.en.md). A uniqueness constraint on Turn enforces the active slot. These illustrative types store data with variants. All changes follow the [transaction contract](../system/persistence.en.md).
 
 ```rust
 enum Origin { Master, Environment(SourceId), Timer(WakeId), Feedback(ExecutionId) }
@@ -28,7 +28,7 @@ enum Feedback { Queued(ResultRef), Linked(InputId), Suppressed(Reason) }
 | resume · Parked | Return to Active only on changed dependency, free slot and recheck of grants and intervening corrections. Bind explicit answers to question ID and revision. New input does not implicitly answer prior questions. Keep conflicts pending |
 | finish · Active | A saved answer, explicit failure or cancellation disposition closes the turn as Closed with Handled inputs. Commit publication and first promise together or reference prior acceptance. Reporting delegation handles only this turn |
 | discontinue · Active / Parked | Only Master's direct decision about a permanently unreachable operation may close under [Discontinued](execution.en.md) evidence, fencing and dedup rules. Keep outstanding references. Closed never reopens |
-| enqueue / link · result | Commit Queued with Execution settlement. Create one non-Master input per result ID and mark Linked. Follow Input thereafter. A superseded Queued record can become Suppressed on evidence. Duplicate receipts cannot create new inputs |
+| enqueue / link · Question, Partial, Final | Commit Queued with the corresponding Execution event. Link one non-Master Input per feedback identity, or mark an obsolete Queued entry Suppressed with proof. See below |
 
 Accept replies as new inputs first. Use the question reference to allocate them to the waiting turn or a new turn, never both. Record new requirements affecting parked turns in their revalidation sets. A parked turn cannot consume unrelated input capacity. Share only authorized sources and explicit references across turns. Old tool groups and request checkpoints stay with the original turn.
 
@@ -76,3 +76,34 @@ A Parked turn retains all blocking dependencies in wait. Each event clears only 
 On real foreground input and release of the corresponding active slot, Main atomically records [idle timing evidence](soft-reset.en.md). After claim, read [working memory segments](consciousness.en.md) and surface outstanding scope and missing evidence. Explicit registration, formal promises, acceptance and reporting drive [Work](conscious-work.en.md) through domain events. Synchronize existing evidence without manual model transcription or bypassing strict approval of new commitments. Ordinary conversation may yield only a summary.
 
 > Verify aliases, entities and relations with world_search. For device operations also use task_query to check the device and current execution capabilities. Clarify ambiguous candidates. Delegate target identity, scope and acceptance evidence to Task. Never solicit or reproduce raw credentials.
+
+## From acceptance to effective correction
+
+Main.accept atomically allocates `input_seq` and records `potential_scope` for inputs that could change authority or requirements. Bound scope conservatively by trusted channel and known subjects. Missing task ID never implies irrelevance. If indistinguishable, cover all possibly affected actions in that authority domain. Feedback cannot grant authority. Owners still recheck observations affecting the target.
+
+Main checks originals in sequence for each intersecting scope. Models can suggest classifications only outside the transaction. Main validates source, current revisions and evidence. Record the exclusion basis for Unrelated, or on Applied have owners freeze future dispatch under stale grants and requirements atomically. If relevance cannot be excluded or a change applied, mark NeedsDecision for Master. Recheck after explicit resolution. Persist `verified_through` and `pending_ranges` by scope. Contiguous progress cannot skip unresolved entries. Recheck gaps at startup. Closing inputs or turns cannot clear them. [Action](action.en.md) rechecks at final commit.
+
+## Changing windows or ending after parking
+
+```mermaid
+stateDiagram-v2
+    Active --> Parked: capacity or incompatible protocol
+    Parked --> Parked: approved plan but other waits
+    Parked --> Active: validated plan and slot
+    Parked --> Closed: authorized disposition
+    Active --> Closed: finish
+```
+
+Master can use [direct controls](../contracts/client-api.en.md) for a Parked turn blocked on capacity or protocol. For both commands look up the original command key, checking identity and identical payload before returning the authorized receipt. Fresh commands require matching turn, expected revision and ownership of all claimed inputs. Deny unauthorized commands. Reject stale, competing or changed payloads as conflicts. Never reopen Closed.
+
+- `turn.replan(command_id, turn_id, expected_rev, settings_rev)` selects compatible active settings. Check prior [Call](provider.en.md), [tool group](agent-runtime.en.md), effective sources and intervening corrections. Trial-assemble the complete pending step with the new binding. Require encodability and budget fit. On overflow, missing evidence or no progress retain parking and show specific remedies. Tuning cannot automatically reclaim input.
+- In one transaction Main rechecks assembly evidence, settings pointer, grants, turn, old slot and protocol progress. Close only obsolete Prepared proven unsent or unaccepted. Append successor step generation, binding, original references, event and receipt. Keep turn_id, claims, historical gaps, debits and remaining allowance. Replanning sends nothing. Clear only satisfied capacity or protocol dependencies. Retain all others. Reassemble under current residency at resumption and recheck before dispatch.
+- `turn.end(command_id, turn_id, expected_rev, reason)` permits explicit termination even if capacity remains insufficient. Record unexecuted, completed and outstanding scope separately. Keep tool results and withdraw unsent intents. Reconcile unresolved calls first or explicitly abandon under original rules. Unknown actions require independent durable reconciliation ownership and containment before closure. Commit Closed, Handled inputs, reason, remaining references, event and receipt together. Discontinuation still requires discontinue. No implied cancellation of promises or tasks.
+
+## In-flight communication
+
+When [Execution](execution.en.md) records a user question, agreed milestone, deliverable part or material exception, or final result, Main creates Queued in the same transaction. Key by `(execution_id, kind, subject_id, revision)` with Question, Partial or Final and the corresponding question, deliverable part or settlement result. Use actual content revisions. Ordinary progress, refresh and polling cannot generate new questions. Preserve and investigate conflicting content under one key. Without stable identity retain observations and a verification alert. Never merge by text or guess a reply target.
+
+After commits and startup the application scans Queued without requiring Task views. Recheck visibility and current revision. Suppress superseded, cancelled or expired entries no longer requiring delivery. For valid entries create a non-Master input and mark Linked atomically. Publish Question and Partial via [local notification](notification.en.md) in that transaction, independent of model readiness and without assuming reading. On lost visibility mask content and retain verification or withdrawal evidence. Preserve history after linking, mark stale questions invalid and reject stale replies. Queue new versions separately.
+
+Replies via task_control or direct task.control bind execution, question, revision and authorized respondent. At acceptance and before delivery require an unanswered, unexpired, unsuperseded and uncancelled question. Accept one competing answer. Return the same receipt on replay. For unknown delivery reconcile only the original control. Only verified delivery can clear this dependency. [Per-part acceptance](task.en.md) distinguishes results, remainder, effects and reporting. Final feedback cites prior evidence without republishing that part. See [continuation cases](../acceptance/continuation.en.md).

@@ -1,0 +1,47 @@
+# 首批字段与接口 · WP04 存储、来源及读取
+
+[架构](../README.md) · [English](fields-store.en.md) · [运行时](fields-runtime.zh-CN.md) · [主会话](fields-main.zh-CN.md) · [验收](../acceptance/index.zh-CN.md)
+
+三篇定义首批逻辑字段和调用边界。模块章节规定允许的状态迁移。底层可拆表或聚合存储，同名引用指向原记录。前期可通过类型化入口验证，TUI 接入后仍走同一命令。
+
+## 读表规则
+
+- 所有记录按 domain_id 隔离，表中省略共同前缀。ID 是不透明的分类型身份，外键核对域、类型和存在性，已分配的身份禁止复用。Ref 表示相应身份及明确版本，指向不可变记录时只需身份。可变记录带 rev，首次为 1，每次成功更改递增。唯一键跨重启有效。
+- N 为非负整数，Pos 为正整数，Seq 为域内有序序号，0 只表示尚无记录的起点。拒绝溢出和有损转换。Utc 表示绝对时刻，顺序以 Seq 为准。Text 为 UTF-8，Digest 为 SHA-256。Enum 的合法值取自所链接的模块。
+- 括号内同组字段共享类型。后缀 ? 可缺，默认缺省，其余必填且无隐式默认。条件必填项在对应状态不许缺。方括号是有序列表，空列表须显式提供。未知与已知空值分开。命令由宿主从连接和持久状态补齐身份及权限，模型不得指定。
+
+## [Store](../system/persistence.zh-CN.md)
+
+| 对象 | 逻辑字段 | 约束及验证点 |
+|---|---|---|
+| Domain | domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, tx_head Seq, event_head Seq | 单实例写。恢复代递增，每次新接管分配独立身份，普通重启沿用原身份，旧客户端命令和游标不能复用。每笔提交推进事务上界，事件上界以实际追加为准 |
+| Command | v Pos, domain_id ID, restore_epoch N, takeover_id ID, principal ID, command_id ID, op Text, target Ref?, expected_rev Pos?, args ObjectRef | 域内按 principal、command_id 唯一。创建可省目标，变更指定目标及预期修订。首次接入握手绑定的字段可不在每帧重复。principal 为稳定调用者引用。args 是规范化意图，含受影响目标集合 |
+| Receipt | command Ref, intent_digest Digest, tx_seq Seq, outcome Enum, subjects [Ref], result ObjectRef?, followups [Ref] | 一条命令至多一份已提交回执。摘要覆盖路由、目标、预期版本和内容。受理异步工作必须给定位引用，最终结果按业务对象查 |
+| ObjectRef | digest Digest, length N, format Text, version Pos, role Enum | 引用前已发布且逐件可验证。物理字节可共享，来源、用途和权限分别保留。禁止通过裸摘要读取 |
+| Backup | snapshot_id ID, domain_id ID, restore_epoch N, takeover_id ID, schema_version Pos, database_digest Digest, tx_head Seq, event_head Seq, settings Ref, objects [ObjectRef], missing [Ref], complete Bool | 上界取自备份副本。保留反向引用目录和解码版本。缺件时拒绝完整标记。离线核查不签发运行许可 |
+
+所有请求、响应、回执、同步水位和游标绑定域、恢复代和接管身份。历史回执保留原身份。旧分支请求先拒绝并重新同步，接管后查旧证据必须由当前获权连接发起。
+
+**提交顺序。** 每个写入口先校验主体、域和恢复代。在写事务中先查原键，再核新命令前置条件。同意图重放优先返回原回执，返回正文仍验现权。异载荷或新命令修订过期返回 Conflict。域变更、业务唯一键、事件、后续工作与回执全成或全退。若响应丢失，按原键查 receipt。连接故障不等于未提交。仅确认未提交且无未决外效才按原键重试。拒绝新命令不得覆盖旧回执。
+
+## [Log](../modules/log.zh-CN.md)
+
+| 对象 | 逻辑字段 | 约束及验证点 |
+|---|---|---|
+| Event | event_seq Seq, tx_seq Seq, stream Enum, recorded_at Utc, kind Enum, subject Ref, correlation_id ID, causes [Seq], sources [ID] | event_seq 域内唯一。流绑定 Main 会话、Task 及可选执行，或 System。因果引用只能指向已有的更早事件 |
+| Source | source_id ID, origin Seq, actor Ref, content ObjectRef, dependencies [SourceSpan], scope Ref, visibility Enum, withdrawal Seq? | origin 为首次事件，actor 含原作者和角色。内容不可变，撤回只更新可见性及其修订，Withdrawn 必有撤回事件。相同正文不能合并来源 |
+| SourceSpan | source_id ID, content_rev Pos, start N, end N | 半开字节区间，起点 ≤ 终点 ≤ 长度。空区间不证明读到正文。文字页不得截断字符 |
+| Cursor | restore_epoch N, takeover_id ID, principal Ref, role Enum, grant_rev Pos, visibility_epoch ID, filter Digest, upper Seq, last_key Key, source Ref?, offset N? | 绑定域的防篡改令牌。事件键取事件序号及必要的来源次序，清单取固定版本和成员序号，正文续页必须同时绑定来源和下一字节 |
+| Page | upper Seq, members [Ref], total N, next Cursor?, done Bool, coverage [SourceSpan], gaps [Ref] | total 仅计获权成员。done 为真时无 next，否则必须推进。无法证明覆盖时标缺，不把不可见成员数泄露给调用者 |
+
+## 入口与拒绝
+
+| 入口 | 输入 → 输出 | 不可越过的条件 |
+|---|---|---|
+| append | Command, [Event], [Source] → Receipt | 仅限宿主组合提交，缺件或无效来源拒绝，孤立字节不成为可见记录 |
+| log.withdraw | Command, source_id, reason → Receipt | 仅获权更新，撤回事件、来源状态、可见性代次同笔。不得自动恢复正文 |
+| log.list | filters / manifest, limit Pos, cursor? → Page | 两种模式互斥。默认列当前授权流，限制时段和序号。固定首次上界，续页重验。条件失配或过期返回 ResyncRequired |
+| log.read | source_id, offset N, max_bytes Pos, cursor? → SourceSpan, length, digest, bytes, next?, done | 越界拒绝。末尾返回空终页。首字符放不下返回 Capacity。缺件、损坏、撤权分别给 MissingObject、CorruptObject、Denied。返回前重查依赖权限 |
+| snapshot / sync | subject, filter, watermark? → snapshot / transactions | 首次按一致快照设水位，后续只交完整事务。缺口或恢复代变化须重同步，禁止跨代拼接 |
+
+[客户端](client-api.zh-CN.md)查询不写业务记录。按对象诊断至少返回组件、健康代次、观测时间、失效时间、原因及恢复入口。存储不可写时仍能从独立进程出口获知失败。[验收](../acceptance/index.zh-CN.md)重点核 T01、T12，重启后对照原命令回执、来源身份、原件区间和页上界。

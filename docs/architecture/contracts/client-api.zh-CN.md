@@ -16,10 +16,10 @@
 
 ## 协议与直接控制
 
-每帧为 4 字节大端无符号长度和对应字节数的 JSON 对象。连接由本机身份和配对凭据绑定主体，禁止相信载荷自称的角色。握手确认协议版本、域、restore_epoch、最大帧长、可用能力和访问范围。超长或无效帧在受理前拒绝，大结果走分页。示例中的 ID 为示意。
+每帧为 4 字节大端无符号长度和对应字节数的 JSON 对象。连接由本机身份和配对凭据绑定主体，禁止相信载荷自称的角色。握手确认协议版本、域、restore_epoch、takeover_id、最大帧长、可用能力和访问范围。超长或无效帧在受理前拒绝，大结果走分页。示例中的 ID 为示意。
 
 ```json
-{"v":1,"domain_id":"d1","restore_epoch":3,"command_id":"c9","op":"main.accept","args":{"text":"列出未完成的承诺"}}
+{"v":1,"domain_id":"d1","restore_epoch":3,"takeover_id":"k7","command_id":"c9","op":"main.accept","args":{"text":"列出未完成的承诺"}}
 ```
 
 ```json
@@ -30,6 +30,9 @@
 
 | 人工入口 | 所需依据与效果 |
 |---|---|
+| turn.replan / turn.end | Master 以原轮修订重拟或明确结束。[轮次合同](../modules/main.zh-CN.md)保留原输入、耗额与未决核查 |
+| input.review | Master 按来源序号、影响范围、依据和预期修订裁定关联。Main 复验，应用更正与冻结旧派发同笔，不允许一键清空所有待核 |
+| task.control · reply | 答复明确绑定执行、问题和修订。重复查原控制，交付不明不能再次提交新回答 |
 | turn.reply / resume, call.abandon | 问题 ID、修订与明确答复，或原调用与未知风险确认。放弃不宣告未收费 |
 | approval.decide, scope.import / revise, settings.stage / activate | Master 直接决定，检查目标版本、范围和展示摘要，不以模型输出代签 |
 | schedule.resolve, execution.discontinue, turn.discontinue | Master 指定漏触发和跳过或补办，或确认核查耗尽、未决清单和风险摘要。引用 [Execution](../modules/execution.zh-CN.md) 与 [Scope](../modules/scope.zh-CN.md)，不提供手动清空隔离的命令 |

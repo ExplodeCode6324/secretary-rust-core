@@ -6,7 +6,7 @@ Main 听取 Master 的要求，直接回答、查证、接受承诺、安排工�
 
 ## 权威与迁移
 
-域内唯一 SessionId 由初始化事务创建。Main 只写 Input、Turn 和 Feedback。已公开的答复属于 MainLog，义务由 [Work](consciousness.zh-CN.md) 保存，模型调用归 [Call](provider.zh-CN.md)。活跃槽由 Turn 的唯一约束决定。下列是类型示意，状态字段随变体保存，所有变更遵守[统一事务](../system/persistence.zh-CN.md)。
+域内唯一 SessionId 由初始化事务创建。Main 写会话活动、Input、待核范围与核对进度、Turn 和 Feedback。已公开的答复属于 MainLog，义务由 [Work](consciousness.zh-CN.md) 保存，模型调用归 [Call](provider.zh-CN.md)。活跃槽由 Turn 的唯一约束决定。下列是类型示意，状态字段随变体保存，所有变更遵守[统一事务](../system/persistence.zh-CN.md)。
 
 ```rust
 enum Origin { Master, Environment(SourceId), Timer(WakeId), Feedback(ExecutionId) }
@@ -28,7 +28,7 @@ enum Feedback { Queued(ResultRef), Linked(InputId), Suppressed(Reason) }
 | resume · Parked | 仅在依赖改变、槽空闲、重验权限和停放后的所有相关更正后回 Active。明确答复须绑定问题 ID 和修订。新消息不默认回答旧问题。冲突留待澄清 |
 | finish · Active | 已存答复、明确失败或取消处置使 Turn 变 Closed、输入变 Handled。发布与首次承诺登记同笔，或引用已有接受回执。告知已委托仅处理本轮，不结清任务 |
 | discontinue · Active / Parked | 仅限与永久失联操作相关的 Master 直接决定，按 [Discontinued](execution.zh-CN.md) 的证据、隔离和去重条件关闭，保留未决引用。Closed 不重开 |
-| enqueue / link · 结果 | Execution 结算同笔写 Queued。以结果 ID 唯一创建非 Master 输入并置 Linked，后续跟踪 Input。已被明确替代的 Queued 可带依据转 Suppressed。重复回执不得生成新输入 |
+| enqueue / link · Question、Partial、Final | 与相应 Execution 事件同笔写 Queued。按反馈身份关联唯一非 Master 输入，或凭证据将过时的 Queued 置 Suppressed。见下文 |
 
 当问题的回答本身是新输入，先独立受理，按问题引用分配给等待轮或新轮，不能由两轮重复认领。依赖某个等待轮的新要求先记入待核修订集。不得让停放轮占住无关输入的容量，跨轮只传受权来源和明确引用，旧工具组及旧请求检查点保留在原轮。
 
@@ -76,3 +76,34 @@ Parked 的 wait 同时保留所有阻塞依赖。每个事件只解除证据匹�
 接收实际前台输入、相关轮次让出活动槽时，Main 同笔登记[空闲计时依据](soft-reset.zh-CN.md)。认领输入后读取[各段工作记忆](consciousness.zh-CN.md)，显示未决范围和仍缺的依据。Master 明示登记、正式承诺、验收与汇报通过领域事件驱动 [Work](conscious-work.zh-CN.md)。自动同步已有证据无需模型逐条抄录，不能借此绕过 strict 的新增承诺审批。普通对话可只产生摘要。
 
 > 通过 world_search 核对别名、主体和关系。要操作设备时，再用 task_query 核对该设备与当前执行能力。候选不唯一时先澄清。把目标身份、操作范围和验收依据交给 Task，禁止询问或转述凭据原值。
+
+## 从受理到更正生效
+
+Main.accept 同笔给可能改变授权或要求的输入分配 `input_seq` 并登记待核范围 `potential_scope`。按可信通道和已知对象取保守上界，不能因无任务 ID 默认无关。无法区分时覆盖该授权域可能受影响的全部动作。没有指令权的反馈不能授予权限，影响目标的观察仍由相应所有者重验。
+
+Main 依每个相交范围按序核对原件。模型只能在事务外提出分类。Main 验来源、当前修订及证据，记录 Unrelated 的排除依据，或在 Applied 时同笔由领域所有者冻结旧许可与旧要求的后续派发。若无法排除相关性或落实变更，置 NeedsDecision 并展示给 Master。明确裁决后重新核对。按范围保存 `verified_through` 与 `pending_ranges`，连续位置不能跨过未决项。重启重查缺口。关闭输入或轮次不会清掉待核。最后由 [Action](action.zh-CN.md) 同笔复验。
+
+## 停放后的换窗与结束
+
+```mermaid
+stateDiagram-v2
+    Active --> Parked: capacity or incompatible protocol
+    Parked --> Parked: approved plan but other waits
+    Parked --> Active: validated plan and slot
+    Parked --> Closed: authorized disposition
+    Active --> Closed: finish
+```
+
+Master 可从[直接入口](../contracts/client-api.zh-CN.md)处置容量或协议受阻的 Parked 轮次。两个命令按原命令键查回执，重放先验身份和同载荷，再返回受权结果。新命令须匹配原轮、预期修订和全部输入认领归属。无权拒绝，过期、竞争失败或异载荷冲突。已经 Closed 不再重开。
+
+- `turn.replan(command_id, turn_id, expected_rev, settings_rev)` 指定当前已生效的兼容配置。先核查原 [Call](provider.zh-CN.md)、[工具组](agent-runtime.zh-CN.md)、有效来源和新增更正。用新绑定试装完整待发步骤，须能编码且满足预算。不能装入、缺证据或无进展时保留原停放及具体修复入口。仅调参不会自动重领输入。
+- Main 在同笔事务复验试装依据、设置指针、授权、轮次、旧槽及协议进度。只关闭确证未发或未受理的失效 Prepared，追加后继步骤代次、绑定、原依据引用、事件与回执。保持 turn_id、认领、历史缺口、实耗和剩余额度。重拟不是发送。只解除已满足的容量或协议依赖，其余按原规则等候。恢复时按当前窗口重新装配，派发前再验。
+- `turn.end(command_id, turn_id, expected_rev, reason)` 可在仍超窗时明确结束。逐项记录未执行、已完成与仍待履行的范围。保留工具结果并撤销未发送意图。未决调用必须先核查或显式按原规则放弃。未知操作须有可追踪的独立核查归属及隔离，否则不得结束。与 Closed、输入 Handled、理由、剩余工作引用、事件和回执同笔提交。停止跟进仍须另走 discontinue，不自动取消承诺或任务。
+
+## 执行中的转达
+
+[Execution](execution.zh-CN.md) 登记需用户回答的问题、约定里程碑、可交付分项或重要异常、最终结果时，同笔请求 Main 建立 Queued。唯一键 `(execution_id, kind, subject_id, revision)`，种类为 Question、Partial、Final。主体分别为问题、交付分项和结算结果。修订取实际内容版本，普通进度、刷新和轮询不能制造新问题。键相同但内容冲突时保留冲突并核查。无稳定身份时保留原始观察与待核提示，不凭文本合并或猜测回复目标。
+
+启动和提交后由应用服务扫描 Queued，不等用户打开任务。复核可见性与现行修订。已替代、取消或过期且无须转达的转 Suppressed。仍有效的原子创建非 Master 输入并置 Linked。Question 和 Partial 同笔交[本地通知](notification.zh-CN.md)，不等模型，不假定已读。失去可见性时隐藏正文并保留待核或撤回依据。链接后变化保留历史，标记旧问题失效、禁止回复旧版。新版本独立入队。
+
+回答经 task_control 或直接 task.control 绑定执行、问题、修订和有权答复者。受理与实际交付前均检查仍待答、未过期、未被替代或取消。并发答复只接受一个，重复查同一回执，交付未知只核查原控制。已交付才可解除该项依赖。[分项验收](task.zh-CN.md)区分成果、剩余范围、外效和汇报。最终反馈引用已转达证据，禁止再次推送同一分项。见[续办用例](../acceptance/continuation.zh-CN.md)。

@@ -60,13 +60,16 @@ Provider normalizes configured and native limits to the same unit. For a shared 
 
 ```text
 W = min(config_window, native_window)
-U = min(config_input_cap, native_input_cap, W - O - R - G - S)
+I = min(config_input_cap, native_input_cap)
+U = min(I, W - O - R) - G - S
 admit = U > 0 && estimate(prepared_request) <= U
 ```
 
+With only independent limits and no configured or native shared budget, use U = I - G - S. Enforce output and reasoning limits independently. Do not subtract output from input alone. When only a shared budget applies, omit I. If the application adds a shared cap, enforce it too. A missing critical limit cannot mean unlimited. The same growth and safety margins count once even if both limits bind.
+
 O reserves bounded output. R is 0 with reasoning disabled or included in O. Deduct R separately only for additional shared-window reasoning with an independently enforceable cap. Effort levels cannot be converted to hard limits. G reserves only future tool growth. S covers estimation error. Omit inapplicable independent caps. Unknown critical limits require a verified conservative range or a pause. Unsupported mandatory limits return Unsupported. Receipts record actual usage separately. It cannot establish admission retroactively.
 
-For example, W of 16 384, an input cap of 14 000, O of 2 048, R of 0 and G and S of 512 each give U of 13 312. An estimate of 13 313 with the status block requires reassembly. Every change to history or tools regenerates status and manifest. Encode system instructions, protocol wrapper, views, current input, attachments, all tool definitions and exchanges together. Measure the final `WireRequest` and bind method, version, reserves and payload digest. Dispatch consumes that payload. Estimates from before eviction or without the block cannot authorize dispatch.
+For example, W of 16 384, an input cap of 14 000, O of 2 048, R of 0 and G and S of 512 each give U of 12 976. An estimate of 12 977 with the status block requires reassembly. Every change to history or tools regenerates status and manifest. Encode system instructions, protocol wrapper, views, current input, attachments, all tool definitions and exchanges together. Measure the final `WireRequest` and bind method, version, reserves and payload digest. Dispatch consumes that payload. Estimates from before eviction or without the block cannot authorize dispatch.
 
 | Order | Allowed change | Boundary |
 |---|---|---|
@@ -92,7 +95,7 @@ The table specifies assembly flow. Persist only published revisions, wait eviden
 
 **Oversized individual items.** Persist originals first. Segment large inputs with task intent, source manifest, segment purpose and unread ranges, saving each outcome. Ask to narrow scope or change window when whole-input reasoning is required or intent cannot be preserved. On first assembly represent a large tool result as a legal result for its original call ID, with source, total, actual range and continuation cursor. Never truncate arguments or separate calls from results. Park if the protocol cannot represent references or its minimum structure cannot fit. Only when the protocol permits, replace consumed page bodies with range references after use, preserving continuation data.
 
-**No spinning.** On confirmed provider capacity rejection record the sent digest and refusal evidence, then change reserves or segment before requesting a new slot. Uncertain acceptance requires Call reconciliation. Versioned policy bounds assembly, correction and wait duration. With no useful change in inputs, protected groups, capabilities and health, budget, segment or page position, return NoProgress. New IDs, restart or unchanged retries cannot replenish allowances. Apply [new settings](settings.en.md) on reassembly in a new turn.
+**No spinning.** On confirmed provider capacity rejection record the sent digest and refusal evidence, then change reserves or segment before requesting a new slot. Uncertain acceptance requires Call reconciliation. Versioned policy bounds assembly, correction and wait duration. With no useful change in inputs, protected groups, capabilities and health, budget, segment or page position, return NoProgress. New IDs, restart or unchanged retries cannot replenish allowances. Apply [new settings](settings.en.md) in a new turn or after explicit replanning of a parked turn.
 
 ## 5 · From a gap to a decision
 

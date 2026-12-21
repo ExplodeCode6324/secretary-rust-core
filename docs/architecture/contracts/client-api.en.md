@@ -16,10 +16,10 @@ Preserve continuous Main conversation, streaming previews, original pages, setti
 
 ## Protocol and direct controls
 
-Frame each JSON object with its byte length as a 4-byte unsigned big-endian integer. Bind principal through local identity and paired credentials, ignoring self-asserted roles. Negotiate protocol version, domain, restore_epoch, maximum frame size, capabilities and grants. Reject malformed or oversized frames before acceptance. Page large results. IDs below are illustrative.
+Frame each JSON object with its byte length as a 4-byte unsigned big-endian integer. Bind principal through local identity and paired credentials, ignoring self-asserted roles. Negotiate protocol version, domain, restore_epoch, takeover_id, maximum frame size, capabilities and grants. Reject malformed or oversized frames before acceptance. Page large results. IDs below are illustrative.
 
 ```json
-{"v":1,"domain_id":"d1","restore_epoch":3,"command_id":"c9","op":"main.accept","args":{"text":"列出未完成的承诺"}}
+{"v":1,"domain_id":"d1","restore_epoch":3,"takeover_id":"k7","command_id":"c9","op":"main.accept","args":{"text":"列出未完成的承诺"}}
 ```
 
 ```json
@@ -30,6 +30,9 @@ Separate reads and writes. Queries never create domain activity. Errors include 
 
 | Human control | Evidence and effect |
 |---|---|
+| turn.replan / turn.end | Master replans or ends by original turn revision. [Turn rules](../modules/main.en.md) preserve claims, usage and pending checks |
+| input.review | Master resolves relevance by source sequence, scope, basis and expected revision. Main verifies. Apply correction and freeze prior dispatch atomically. No blanket clearance |
+| task.control · reply | Bind reply to execution, question and revision. Reconcile the original control on replay. No fresh reply on uncertain delivery |
 | turn.reply / resume, call.abandon | Question ID, revision and explicit answer, or prior call and confirmation of unknown risks. Abandonment does not mean zero charge |
 | approval.decide, scope.import / revise, settings.stage / activate | Direct Master decision with target revision, scope and display digest. No model proxy signature |
 | schedule.resolve, execution.discontinue, turn.discontinue | Master identifies missed occurrence and skip or catch-up, or confirms exhausted checks, outstanding items and risk digest. Follow [Execution](../modules/execution.en.md) and [Scope](../modules/scope.en.md). No manual fence erasure |
