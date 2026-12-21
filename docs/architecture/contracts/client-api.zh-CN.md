@@ -34,10 +34,16 @@
 | approval.decide, scope.import / revise, settings.stage / activate | Master 直接决定，检查目标版本、范围和展示摘要，不以模型输出代签 |
 | schedule.resolve, execution.discontinue, turn.discontinue | Master 指定漏触发和跳过或补办，或确认核查耗尽、未决清单和风险摘要。引用 [Execution](../modules/execution.zh-CN.md) 与 [Scope](../modules/scope.zh-CN.md)，不提供手动清空隔离的命令 |
 | action.verify, task.control, notification.acknowledge | 绑定原对象、问题或尝试及操作者。核查不能重做业务操作，展示不代表已读 |
-| log.withdraw, world.decide, items.resolve | 核验来源权限、目标修订和后继依赖。撤回立即限制读取，事实和义务各由所属模块决定 |
+| log.withdraw, world.decide, conscious.resolve | 核验来源权限、目标修订和后继依赖。撤回立即限制读取，事实和义务各由所属模块决定 |
 
 **验收。** 在提交受理与回复之间断线，重新连接后按原键取得同一输入。同步时跨越大事务，验证旧快照不会混入半笔新状态。对同一命令伪造载荷、过期授权和恢复代，分别确认冲突、拒绝与重同步。
 
 ## 额度控制
 
 Master 调用 turn.resume 或 execution.resume 时，可明确附加 grant_id（前驱）、expected_rev、increment 和 command_id。返回 QuotaGranted、后继授权 ID 及仍待解除的依赖。普通 resume 不增额。maintenance.reauthorize 另需原作业 ID、修订、修复依据和后继上限。全部仅开放给直接管理身份，展示授权来源、已用次数和本次增量。超时查回执。参见[内置续办](../modules/agent-runtime.zh-CN.md)和[维护重授权](../modules/maintenance.zh-CN.md)。
+
+## 工作记忆与实体入口
+
+TUI 按当前权限从 [Work](../modules/conscious-work.zh-CN.md) 分页查询未完成事项、保护状态、下次关注和实际处置依据。另列摘要、摘录与未展示范围。直接管理入口 conscious.resolve 调用同一个 Work 校验器，不能用隐藏、降档或重置代替取消。对齐冲突和未补缺口有独立核查入口。
+
+[World](../modules/world.zh-CN.md) 按实体提供来源、别名、关系、有效期、修改与停用入口。设备页并列登记情况与实时观察，主动探测须经获权命令。关系冲突、授权不足、无法验证和确认不支持分别显示。批准页展示精确目标及作用范围，禁止暴露凭据内容。

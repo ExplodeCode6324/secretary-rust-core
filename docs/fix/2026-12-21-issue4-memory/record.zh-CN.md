@@ -24,3 +24,9 @@ Python 核对旧版工具、规则、状态、引用、双语结构、代码、�
 [projection]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/memory-state.ts#L94-L154
 [alignment]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/docs/memory-and-prompts.md#L106-L136
 [idle]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/memory-maintenance.ts#L241-L264
+
+## 候选验收
+
+Claude Code 对 247e7bb56c69faba97bc7eb4ea0387d2311ec49d 复核 #4、WP01 §3、相对 36717b6 的 57 个文件差异统计及相对 main 的 77 个文件全文。核对状态图与守卫、双语、义务保护、对齐、重置中断、探测、授权及恢复，无阻断。原判 PASS_PENDING_CI。main 未设置必需检查，Actions 工作流为零。复核者未独立执行工具校验。
+
+执行侧复查时 zsh 将旧版变量后的冒号解释为修饰符，改用带花括号的版本再核两版。发现客户端遗留事项名称，统一为 conscious.resolve，补工作与实体入口。最终检查 32 对架构文档、22 份模块规格、18 项决定、24 条断言、26 个 Mermaid 图块、950 处相对路径及 14 个旧版文件引用，未见错误。沿用前轮 Git Data API 核对树与提交后非强制快进。增量独立复核和最终 SHA 见 [PR #8][p] 与 [#4][i]，保留草稿交 Master 讨论。

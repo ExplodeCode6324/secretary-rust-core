@@ -34,10 +34,16 @@ Separate reads and writes. Queries never create domain activity. Errors include 
 | approval.decide, scope.import / revise, settings.stage / activate | Direct Master decision with target revision, scope and display digest. No model proxy signature |
 | schedule.resolve, execution.discontinue, turn.discontinue | Master identifies missed occurrence and skip or catch-up, or confirms exhausted checks, outstanding items and risk digest. Follow [Execution](../modules/execution.en.md) and [Scope](../modules/scope.en.md). No manual fence erasure |
 | action.verify, task.control, notification.acknowledge | Bind original object, question or attempt and actor. Verification cannot rerun an effect. Presentation never implies reading |
-| log.withdraw, world.decide, items.resolve | Check source grants, target revision and successors. Withdrawal immediately restricts reads. Facts and obligations remain with their owners |
+| log.withdraw, world.decide, conscious.resolve | Check source grants, target revision and successors. Withdrawal immediately restricts reads. Facts and obligations remain with their owners |
 
 **Acceptance.** Disconnect after commit before acknowledgement and retrieve the same input by key on reconnect. Cross a large transaction during sync and verify no partial changes enter an older snapshot. Try altered payload, stale grant and stale restore epoch separately and verify conflict, denial and resynchronization.
 
 ## Allowance controls
 
 On turn.resume or execution.resume Master may explicitly supply grant_id (predecessor), expected_rev, increment and command_id. Return QuotaGranted, successor grant ID and remaining dependencies. Ordinary resume adds no quota. maintenance.reauthorize requires original job ID, revision, repair basis and successor limits. Direct administration only. Show grant origin, consumption and increment. Look up receipts on timeout. See [native continuation](../modules/agent-runtime.en.md) and [maintenance reauthorization](../modules/maintenance.en.md).
+
+## Working memory and entity access
+
+The TUI pages through [Work](../modules/conscious-work.en.md) for open items, protection, next attention and evidence of decisions under current permissions. Show summaries, excerpts and omitted ranges separately. The direct conscious.resolve control uses the same Work validator. Hiding, fading or reset cannot substitute for cancellation. Provide separate inspection of alignment conflicts and outstanding gaps.
+
+[World](../modules/world.en.md) offers sources, aliases, relations, validity, edits and retirement by entity. Device views distinguish registration from live observations. Active probing requires an authorized command. Show relationship conflicts, missing authority, inability to verify and confirmed lack of support separately. Approval displays the exact target and scope without credential contents.

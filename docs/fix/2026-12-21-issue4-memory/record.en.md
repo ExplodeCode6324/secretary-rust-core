@@ -24,3 +24,9 @@ Python checks legacy tools, rules, states, references, bilingual structure, code
 [projection]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/memory-state.ts#L94-L154
 [alignment]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/docs/memory-and-prompts.md#L106-L136
 [idle]: https://github.com/ExplodeCode6324/Secretary/blob/0fd78858ae022308f0870ccd94bbc67276f65e8d/src/pi_secretary/src/memory-maintenance.ts#L241-L264
+
+## Candidate acceptance
+
+Claude Code reviewed 247e7bb56c69faba97bc7eb4ea0387d2311ec49d against #4, WP01 §3, the 57-file diffstat from 36717b6 and all 77 files changed from main. Reviewed state diagrams and guards, language parity, protection, alignment, reset interruption, probing, authorization and recovery with no blockers. Verdict PASS_PENDING_CI. No required checks on main and zero Actions workflows. The reviewer did not independently execute tool checks.
+
+During a source recheck zsh interpreted a colon after a revision variable as a modifier. Rechecked both versions using braces. Replaced a stale client operation name with conscious.resolve and documented work and entity access. Final checks covered 32 bilingual architecture pairs, 22 module specifications, 18 decisions, 24 assertions, 26 Mermaid blocks, 950 relative paths and 14 legacy file references with no errors. Used the prior Git Data API path with verified trees and commits and a non-force fast-forward. See [PR #8][p] and [#4][i] for independent incremental review and final SHA. Hold the draft for Master.
