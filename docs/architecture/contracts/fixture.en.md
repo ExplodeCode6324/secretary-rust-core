@@ -24,6 +24,7 @@ stateDiagram-v2
     Tracking --> Tracking: parked or progress
     Tracking --> Resync: gap or disconnect
     Resync --> Tracking: same lineage and verified cursor
+    Resync --> Tracking: same lineage and fresh snapshot with declared gaps
     Tracking --> Answered: published reply for input
     Tracking --> Disposed: closed without reply
     Answered --> Report: evidence through cutoff
