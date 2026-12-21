@@ -1,31 +1,34 @@
 # Secretary · Rust Core 架构
 
-[English](README.en.md) · [架构决策](decisions/architecture-decisions.zh-CN.md) · [总体设计](system/overview.zh-CN.md) · [验收断言](contracts/invariants.zh-CN.md) · [工作记录](../fix/2026-12-21-issue4-detail/record.zh-CN.md)
+[English](README.en.md) · [架构决策](decisions/architecture-decisions.zh-CN.md) · [总体设计](system/overview.zh-CN.md) · [验收断言](contracts/invariants.zh-CN.md) · [工作记录](../fix/2026-12-21-issue4-memory/record.zh-CN.md)
 
-**WP02 v2 · 设计规格。** Secretary 在一个持续存在的主会话里接收要求、记住承诺、安排工作、核验结果并向 Master 汇报。窗口可以缩小，执行器可以离线，但仍应能回答三件事。原要求是什么？已经完成了什么？下一步凭什么继续？
+**WP02 v3 · 设计规格。** Secretary 在一个持续存在的主会话里接收要求、记住承诺、安排工作、核验结果并向 Master 汇报。窗口可以缩小，执行器可以离线，但仍应能回答三件事。原要求是什么？已经完成了什么？下一步凭什么继续？
 
 [任务 #4][issue] 的正式基线以合入 main 的修订为准。引用时附提交 SHA、文档路径和决定或断言编号。本文定义目标行为，[WP03][wp3] 承接实现和测试。每个文件有对应语言入口。类型片段用于表达接口约束，未实现的模块不得报告已可用。
 
 ## 建议阅读路径
 
-1. 评审架构，先看 [16 项决策](decisions/architecture-decisions.zh-CN.md) 的证据和代价，再读[跨模块时序](system/overview.zh-CN.md)、[进程与依赖](system/dependencies.zh-CN.md)、[所有权与事务](system/persistence.zh-CN.md)和[恢复顺序](system/recovery.zh-CN.md)。
+1. 评审架构，先看 [18 项决策](decisions/architecture-decisions.zh-CN.md) 的证据和代价，再读[跨模块时序](system/overview.zh-CN.md)、[进程与依赖](system/dependencies.zh-CN.md)、[所有权与事务](system/persistence.zh-CN.md)和[恢复顺序](system/recovery.zh-CN.md)。
 2. 评审模型行为，从 [Main 的 14 个工具](modules/main.zh-CN.md)进入[原生循环](modules/agent-runtime.zh-CN.md)，沿 [Context 的请求 100–102](modules/context.zh-CN.md) 检查强裁后模型实际看到了什么，最后看 [Provider](modules/provider.zh-CN.md) 怎样核对实发体。
 3. 评审任务，从[要求与验收](modules/task.zh-CN.md)出发，经[计划](modules/scheduler.zh-CN.md)、[执行](modules/execution.zh-CN.md)、[操作](modules/action.zh-CN.md)追到效果凭据，再检查[履约](modules/consciousness.zh-CN.md)和[汇报](modules/notification.zh-CN.md)。
+4. 追踪长期工作，先看[自主记忆](modules/consciousness.zh-CN.md)，再看[三个月后恢复](modules/alignment.zh-CN.md)与[空闲重置](modules/soft-reset.zh-CN.md)。在[陈院士的微信案例](modules/world.zh-CN.md)中核对实体、设备和可执行权限。
 
-## 17 份模块规格
+## 22 份模块规格
 
 | 责任区 | 规范入口 | 需要核对的关键边界 |
 |---|---|---|
 | 主会话与推理 | [Main](modules/main.zh-CN.md) · [AgentRuntime](modules/agent-runtime.zh-CN.md) · [Provider](modules/provider.zh-CN.md) | 谁认领输入、谁驱动循环、谁保存模型响应 |
 | 历史与窗口 | [Log](modules/log.zh-CN.md) · [Context](modules/context.zh-CN.md) | 可按权限取回的原件与当次实际可见内容 |
-| 事项与知识 | [Consciousness](modules/consciousness.zh-CN.md) · [World](modules/world.zh-CN.md) · [Maintenance](modules/maintenance.zh-CN.md) · [Index](modules/index.zh-CN.md) | 持久事项、可重建看板、接受的事实与检索候选 |
+| 工作记忆 | [Consciousness](modules/consciousness.zh-CN.md) · [工作](modules/conscious-work.zh-CN.md) · [摘要](modules/conscious-summary.zh-CN.md) · [原文](modules/conscious-excerpt.zh-CN.md) | 义务、活跃度和原件可见性 |
+| 记忆维护 | [Maintenance](modules/maintenance.zh-CN.md) · [双向对齐](modules/alignment.zh-CN.md) · [软重置](modules/soft-reset.zh-CN.md) | 分段纠错、长期恢复与窗口切换 |
+| 实体与查找 | [World](modules/world.zh-CN.md) · [Index](modules/index.zh-CN.md) | 已接受的实体关系、登记能力和检索候选 |
 | 委托与调度 | [Task](modules/task.zh-CN.md) · [Scheduler](modules/scheduler.zh-CN.md) · [Execution](modules/execution.zh-CN.md) · [Executor](modules/executor.zh-CN.md) | 目标、触发、一次执行与实际能力 |
 | 操作与资源 | [Action / Approval](modules/action.zh-CN.md) · [Scope](modules/scope.zh-CN.md) | 授权、核查和冲突资源释放 |
 | 配置与汇报 | [Settings](modules/settings.zh-CN.md) · [Notification](modules/notification.zh-CN.md) | 版本切换、在途工作及实际送达 |
 
 ## 公共合同与待证问题
 
-[客户端与管理入口](contracts/client-api.zh-CN.md) · [健康与诊断](contracts/diagnostics.zh-CN.md) · [观测与测量](contracts/measurement.zh-CN.md) · [N01–N18](contracts/invariants.zh-CN.md)
+[客户端与管理入口](contracts/client-api.zh-CN.md) · [健康与诊断](contracts/diagnostics.zh-CN.md) · [观测与测量](contracts/measurement.zh-CN.md) · [N01–N24](contracts/invariants.zh-CN.md)
 
 以下由 WP03 安排后续证据，不改变首批权威和恢复边界。后到批次按版本单列，只有推翻保证的证据才触发对应决定回审。
 

@@ -16,9 +16,9 @@
 | D04 · A01、X02 需要区分执行细节、主线和原件 | 保留逻辑分流。[Log](../modules/log.zh-CN.md) 强化跨流定位、原文分页与执行器离线读取 | 长期保留目录和引用，每页重新检查访问权 |
 | D05 · A06、B04 普通退出等完整周期及索引，强裁却可缺回读依据 | 废弃周期门槛。[Context](../modules/context.zh-CN.md) 逐组证明可回读，强裁仅放宽近期保护。降级禁强裁 | 必要内容放不下时单步暂停 |
 | D06 · [送测提示][hint] 仅通告可能发生裁剪。29 次退出中 28 次混合。X02 的 10 个退步样本答前未见读页，因果未证 | 重写为[请求内可见缺口](../modules/context.zh-CN.md)、稳定指令、跨轮清单及关键决定的证据检查 | 占用请求预算，增加必要读页，不能保证模型理解 |
-| D07 · A04 的事项、承诺、投影与驻留共用工作记忆。遗漏可能被误当不存在 | [conscious](../modules/consciousness.zh-CN.md) 内分 Items 和 Board。保留首次接受证据，废弃独立 Ledger 命名和看板写权威的路径 | 上层只能通过事项命令修改义务，视图须核修订 |
+| D07 · A04 同时承载义务和临时背景，B05a 暴露维护校验失败风险 | [工作记忆](../modules/consciousness.zh-CN.md) 自动维护 Work、Summary、Excerpt，Metadata 记录活跃依据。保留首次接受证据，废弃单列 Ledger 和人工整表更新 | 分段可独立变旧。展示需核修订，受保护工作不能因不活跃而退出 |
 | D08 · A04、X03、X05 中历史陈述、纠正和当前事实可能分歧 | [World](../modules/world.zh-CN.md) 持久记录接受、双时点与补偿，禁止从摘要重判已接受事实 | 争议保留待定，派生内容需跟踪依赖 |
-| D09 · B05、B05a、P03 模型填机械字段、失败重试及维护耦合 | [维护](../modules/maintenance.zh-CN.md) 分段增量，Core 配 ID。[索引](../modules/index.zh-CN.md) 独立追赶，无强制向量服务 | 需展示缺段与过期版本，语义冲突不能机械修复 |
+| D09 · B05、B05a、P03 记账与模型输出耦合，失败拖累多段 | [分段维护](../modules/maintenance.zh-CN.md)与[双向对齐](../modules/alignment.zh-CN.md)独立从原文发现遗漏，按需恢复旧事项。Core 分配身份。[索引](../modules/index.zh-CN.md) 独立追赶 | 请求次数可能增加，必须区分扫描、采纳、实发与真实效果 |
 | D10 · A03 的多种等待和初始化分支负责防止漏派重派 | [Task](../modules/task.zh-CN.md) 拥有目标，[Scheduler](../modules/scheduler.zh-CN.md) 仅触发，统一等待原因并持久去重 | 重叠与漏触发需 Master 决定 |
 | D11 · A07、B07–08 的程序退出和外部回执表达能力不同 | [Execution](../modules/execution.zh-CN.md) 按验收条件裁定，[Executor](../modules/executor.zh-CN.md) 声明真实能力，保留原生身份 | 无法证明内部步骤，失联可能需人工处理 |
 | D12 · A03、B06 重复目标、未知效果、进程和许可相互影响 | [Action](../modules/action.zh-CN.md) 分开效果与进程，[Scope](../modules/scope.zh-CN.md) 唯一管占用。允许停止跟进，保留隔离 | 风险长存时原目标仍不可重用 |
@@ -26,6 +26,8 @@
 | D14 · A05 设置申请可能依赖语义重建 | [Settings](../modules/settings.zh-CN.md) 切生效版本，已发按原版，派发验现权 | 保留历史解码能力，不兼容工作单独隔离 |
 | D15 · A01、B05b 展示截断导致证据不全 | [客户端](../contracts/client-api.zh-CN.md) 固定快照分页，[通知](../modules/notification.zh-CN.md) 区分发布、展示和已读，[诊断](../contracts/diagnostics.zh-CN.md) 独立 | 需支持重同步与全量取证 |
 | D16 · B09–11、X01–05 的执行、评分和适配缺口不同 | [测量](../contracts/measurement.zh-CN.md) 与业务隔离，保留所有分母和未知 | 可能没有可比较的配对成绩 |
+| D17 · Master 补充长期窗口整理目标，A06 与 B04 提醒退出依赖风险 | 空闲时[软重置](../modules/soft-reset.zh-CN.md)，先维护与核对，保留少量接续信息。与压力裁剪及普通退出分开 | 整理额外耗费资源，证据不足只能推迟，效果待测 |
+| D18 · D08 的长期事实需支撑别名、设备、代管关系与能力判断，B06 暴露外效验据风险 | [World](../modules/world.zh-CN.md) 提供实体和登记关系，[Executor](../modules/executor.zh-CN.md) 提供实时能力，授权与效果另验 | 探测需时，歧义与不可核能力可能暂停派发 |
 
 ## 旧 Main 工具的去向
 
@@ -33,7 +35,7 @@
 
 | 原入口 | 新入口和边界 |
 |---|---|
-| memory_state, memory_update | conscious_query, conscious_update。看板离线仍可用 |
+| memory_state, memory_update | conscious_query, conscious_update。工作视图离线仍可用 |
 | memory_candidate_resolve | 事项走 conscious_update，事实走 world_propose。须批准的决定经管理端 |
 | memory_search, memory_list, memory_read | world_search 与 log_recall 分域，log_list、log_read 确保无索引直读 |
 | memory_propose_change, memory_undo_change | world_propose 提案及补偿，按现权审查 |
@@ -75,8 +77,8 @@
 | 17 通知 | 重写 · A01 B02b | Notification 分开记录渠道接受、逐客户端展示和首次已读。外发若启用走 Action，取消固定四次重发，渠道失联不伪造已读。 |
 | 18 迁移表 | 废弃 · A01 A03 | 取消运行时读取旧 JSON 状态对作为准入。各领域以类型化命令检查前态、修订和证据，拒绝非法组合，离线还原也核验关系。 |
 | 19 执行指导 | 重写 · A03 A07 B08 | Execution 关联指导和受影响轮次。内置在继续前核对旧响应及新指导，外部分记可证阶段。缺确认保留未知，禁止捏造采用或统一判失败。 |
-| 20 事项承诺 | 重写 · A04 B05a | conscious::Items 从首次接受起独立保存来源、修订和剩余义务。稳定操作去重，任务进展不自动结清。终态重开须更新的 Master 依据。 |
-| 21 有界投影 | 保留 · A04 B05b | conscious::Board 可省略，conscious::Items 允许按版本查全。只读不刷新活动。删除固定槽数与字节数，跨页仍须证明完整性。 |
+| 20 事项承诺 | 重写 · A04 B05a | conscious::work 从首次接受起独立保存来源、修订和剩余义务。稳定操作去重，任务进展不自动结清。终态重开须更新的 Master 依据。 |
+| 21 有界投影 | 保留 · A04 B05b | 工作视图 可省略，conscious::work 允许按版本查全。只读不刷新活动。删除固定槽数与字节数，跨页仍须证明完整性。 |
 | 22 条件 | 保留 · A03 P04 | Schedule 根据实际观察区分满足、不满足、未知，派发前复查。结果、原因、指纹与证据不变时不改修订或重复通知。 |
 | 23 冻结读取 | 保留 · A04 A06 X03 | Log 与 World 固定成员范围，逐页重验权限、撤回与完整性。空页可续，历史引用、缓存和索引不能复活撤回正文。Task 不继承 Main 读权。 |
 | 24 补读 | 重写 · A04 X02 | 维护区分补充阅读与必读范围。缺读须标明，发布前重核依据。读过不证明已接受事实、已处理全部来源或已经退出。 |
@@ -98,8 +100,8 @@
 | Authorization · PENDING / APPROVED / REJECTED / REVOKED / EXPIRED / CONSUMED | Approval 受理后凭匹配决定授予或拒绝。撤销与到期同归 Invalidated 并留原因。派发事务消费一次，失效或已消费均须重新申请。 |
 | AttachmentImport · PENDING / READY / FAILED | 可选导入由 Log 来源入口管理。预留后验证 CAS 才可引用，明确失败释放预留，存疑按原 ID 对账。未启用则明确拒绝。 |
 | Feedback · QUEUED / DELIVERED / HANDLED / SUPPRESSED | Main 排队后原子关联唯一输入，处理进度读该输入。无效提示记原因抑制，避免维护第二份已处理状态。 |
-| MemoryItemState · OPEN / COMPLETED / CANCELLED | conscious::Items 的 Open 可按证据追加进展。范围结清转 Fulfilled，有权撤销转 Cancelled。重开见第 20 条。 |
-| MemoryCommitment · OPEN / COMPLETED / CANCELLED | 同由 conscious::Items 按第 20 条迁移。承诺保留接受依据与履行条件，不能由看板或任务终态代替。 |
+| MemoryItemState · OPEN / COMPLETED / CANCELLED | conscious::work 的 Open 可按证据追加进展。范围结清转 Fulfilled，有权撤销转 Cancelled。重开见第 20 条。 |
+| MemoryCommitment · OPEN / COMPLETED / CANCELLED | 同由 conscious::work 按第 20 条迁移。承诺保留接受依据与履行条件，不能由工作视图或任务终态代替。 |
 
 [图片附件][I] 若启用，继续预留容量、校验原件、保护在途输入。沿用 K=0，后续新轮只见元数据，显式复用才重新送图。撤回前核实无在途交付及冲突。诊断保留只读与稳定请求证据，废弃配置升级必等记忆重算、旧 DTO 和副本同步前置（A05）。新增的直接读回、局部恢复、真实能力及完整分页保证见[验收](../contracts/invariants.zh-CN.md)。
 

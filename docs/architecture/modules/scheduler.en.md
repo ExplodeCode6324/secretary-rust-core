@@ -39,3 +39,9 @@ Catch-up records a unique disposition on the original occurrence. Create one run
 On restart resume from the due index and pending misses after checking original keys. On backup restore first rule out post-snapshot execution under [recovery rules](../system/recovery.en.md). Quiesce enqueue on shutdown. Rotate bounded backlog batches while reserving foreground and diagnostic service.
 
 **Assertion.** Cut power after enqueue and before dispatch, redeliver and roll the clock back. Expect one linked run. Leave it unresolved and check that overlap pauses while unrelated plans run. After repair submit the same catch-up decision twice and expect one effective enqueue. Separately race Wake against cancellation and require either successful cancellation or one TIMER.
+
+## Renewing attention independently of execution
+
+[Work](conscious-work.en.md) supplies the next attention time and revision for open work. Scheduler uniquely delivers an internal due signal by item, revision and attention time to [targeted alignment](alignment.en.md) for material recovery only. Commit the signal and durable acceptance receipt together. Recheck the original key on lost contact. On startup rebuild the due index from current open work and coalesce missed signals for the same reminder. Revalidate stale signals for completed, rescheduled or withdrawn items. Do not await the latest full-history sweep.
+
+Without a business Schedule, restoring material cannot create execution, send messages or promise a timed reminder. When a business plan also exists, honor its original occurrence identity. Missing required evidence blocks only the dependent execution at dispatch. Restoration never redispatches work.

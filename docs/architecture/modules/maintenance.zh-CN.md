@@ -4,23 +4,18 @@
 
 Maintenance 唯一持有语义作业、分段清单、候选、校验反馈与处理进度。它既不取得 [Context](context.zh-CN.md) 的退出权限，也不能写事项、任务或事实。底座在未启用维护时照常运行。
 
-## 从事件到作业
+## 从事件到独立作业
 
-```rust
-enum Stage { Summarize, Extract, Align }
-struct Segment {
-    id: SegmentId, required: Vec<SourceSpan>, supplemental: Vec<SourceSpan>,
-    objects: Vec<VersionRef>, stage: Stage, prior_output: Option<ObjectRef>,
-}
-enum Phase {
-    Frozen, Candidate(CallId), Paused(Reason, Checkpoint),
-    Ended(Disposition),
-}
-struct Job {
-    id: JobId, boundary: EventSeq, manifest: ObjectRef, phase: Phase,
-    policy: PolicyRef, validator: Version, prompt: Version, attempts: AttemptBudget,
-}
-```
+[工作记忆](consciousness.zh-CN.md)的四个逻辑段可独立更新。Core 从已提交事件同步确定性的工作进度，由[摘录](conscious-excerpt.zh-CN.md)选择原文引用，按实际使用更新关注记录。以上路径无需等模型。只有需要理解语义的段才申请模型调用。
+
+| 单次请求的唯一目的 | 输入和允许产物 |
+|---|---|
+| Summarize | 新原文范围、相关旧摘要 → 带来源的增量摘要，交 [Summary](conscious-summary.zh-CN.md) |
+| Consolidate | 同主题已核摘要及出处 → 合并建议，保留冲突及原文入口 |
+| Discover | 独立枚举的历史段 → 遗漏的事项或承诺候选，须核查后文 |
+| Align | 少量主张和原始依据 → 差异、纠正建议或无变化结论 |
+| Restore | 指定事项及核对后的新旧依据 → 有来源的接续背景和缺口 |
+| Extract | 原文和相关实体 → [World](world.zh-CN.md) 事实提案 |
 
 1. 订阅 [Log](log.zh-CN.md) 已提交的输入、履约、任务、纠正和撤回事件。批量阈值、空闲窗口、周期到期或显式请求可唤起扫描。同一阶段及范围按来源上界、目标版本、策略与因果键合并重复触发。启动先恢复未结作业再补空档。前台无须等扫描完成。
 2. `stage` 中的 `freeze` 步骤绑定事件上界、来源可见范围、模型、提示、预算和[设置](settings.zh-CN.md)版本，按可装入的完整请求切分清单。每段标记必读和补充区间。读取时核对权限、长度及摘要。必读缺件暂停，补充缺件标明省略且不计覆盖。上界之后的事件留给后续作业，但撤回与撤权立即生效。
@@ -38,29 +33,49 @@ struct Job {
 {"changes":[{"op":"suggest_progress","target":"o2","basis":["s4"],"text":"List prepared. Delivery unverified."}],"gaps":[]}
 ```
 
-摘要仅产出带来源的卡片，提取仅提出事实候选，对齐仅提出待核差异及建议。示例属于对齐。Core 检查阶段允许集、大小、重复与矛盾操作、原文引证、对象修订和约束权限，分配 ID 并计算确定性关系。单个变更集全成或全拒。校验通过不保证模型理解正确。
+示例属于对齐。Core 检查阶段允许集、大小、重复与矛盾操作、原文引证、对象修订和约束权限，分配 ID 并计算确定性关系。单个变更集全成或全拒。校验通过不保证模型理解正确。
 
 ## 分段迁移与原子发布
 
+每个可独立重试的段各有一份作业。一次扫描按依赖关系排队，同一主题合并须等所引用的修订发布。作业只能引用已提交的前驱，不允许循环依赖。缺段仅停其依赖链。前台请求到达时停止领取新段，在途调用按原键保存和核查。在每次让出或重启后，按已保存的游标继续。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Frozen
+    Frozen --> Candidate : saved
+    Frozen --> Paused : blocked
+    Candidate --> Frozen : correct
+    Candidate --> Paused : blocked
+    Paused --> Candidate : reuse response
+    Paused --> Frozen : resume
+    Candidate --> Ended : committed or stale
+    Paused --> Ended : replaced or stale
+    Frozen --> Ended : stale
+    Ended --> [*]
+```
+
 | 状态与下一步 | 依据、提交和恢复 |
 |---|---|
+| Frozen → Paused | 缺必读原件、最小段超窗或依赖失效时保存原因、未读范围与继续条件。无法确认受理的调用须先核查 |
 | Frozen → Candidate | 按作业、段、阶段和纠错轮查 Call。先复用 Saved，保存完整响应后关联候选。发送不明转 Paused，禁止以纠错名义重发 |
 | Candidate → Frozen 或 Paused | 格式或引用错保留候选，反馈字段位置、错误码与允许引用。仅在冻结次数与总期限内用新纠错轮回 Frozen，重复同错无进展或耗尽则暂停 |
-| Candidate → Frozen 或 Ended | `advance` 复核版本、来源和授权。由 [Board](consciousness.zh-CN.md) 发布该段卡片，或持久登记待送建议。与段回执、覆盖和事件同笔提交。下一段回 Frozen，末段以 Completed 结束该作业 |
+| Candidate → Ended | `advance` 复核版本、来源和授权。由 Summary 发布该段摘要，或持久登记待送建议、缺口或无变化结论。与段回执、处理进度和事件同笔提交，以 Completed 结束本段。缺口不计已核范围 |
 | Paused → Frozen 或 Candidate | 缺件、依赖故障或超时保留旧可用版本和检查点。补齐证据、恢复服务或明确重新安排后，复核原 Call 和剩余限额。有保存的候选先接续校验。限额已耗尽需新作业和新授权预算 |
 | Paused → Ended | Master 核准重新授权且修复依据有效时，以 Exhausted 结束并同笔创建后继 Frozen。只交接未完成段 |
 | 任意未结束 → Ended | 冻结依据失效、目标已变或政策不兼容时标 Stale。按新版本重建受影响段，已完成段不重复发布。Ended 只读。未决 Call 始终独立核查 |
 
-## 双向对齐与验收
+## 领域交接与验收
 
-正向将当前权威变化投影到看板。反向将未处理建议按稳定因果键交给 [World](world.zh-CN.md) 的提案入口，或交 Main 核对 [Items](consciousness.zh-CN.md) 与 [Task](task.zh-CN.md)。接收方独立核验证据，只有有权命令能改变对象。每条建议保留来源上界和观察修订。待送记录与接收方回执按同一键核对，崩溃后只补缺失的交接。对齐消费自身反馈时跳过同一因果链上的相同建议。
+[双向对齐](alignment.zh-CN.md)发现差异后，Maintenance 按稳定因果键向 [Work](conscious-work.zh-CN.md)、Summary 或 World 提交建议，涉及任务则交 [Main](main.zh-CN.md) 核对 [Task](task.zh-CN.md)。接收方独立核验证据，只有有权命令能改变对象。每条建议保留来源上界和观察修订。待送记录与接收方回执按同一键核对，崩溃后只补缺失的交接。对齐消费自身反馈时跳过同一因果链上的相同建议。
 
 **不变量。** 每个作业迁移在同一事务持久化前序修订、段状态、来源和结果引用、事件与回执。批次原子提交失败时以旧进度为准。按命令键核实结果后再继续。
 
 **验收。** 摘要已提交后让提取持续引用不存在的对象。检查首错、次数和暂停原因可见，旧摘要仍可核查，普通调参和 Main 安全退出仍可用。耗尽预算触发[健康降级](../contracts/diagnostics.zh-CN.md)，禁止强裁。修复后重启，仅补缺段，确认新建议只送达一次、待审仍未生效，记录哪次实际请求使用了该摘要。
 
+**并发验收。** 同次扫描核对两项工作、生成两段摘要并更新摘录。让后一段摘要连续返回错误格式。前一段和无关工作照常提交，摘录不等模型。依赖两段的合并保持等待。复用已存响应校验，从错误段纠错，修复后合并只引用有效修订。
+
 ## 暂停后的预算来源
 
-Maintenance 在 freeze 持久保存 Master 批准的设置版本、分段和纠错限额、总发送上限及期限。每次发起 [Call](provider.zh-CN.md) 时按作业与尝试 ID 幂等扣减，同笔进入 Sending，跨重启保留。耗尽进入 Paused 并报告具体缺口，禁止自行消耗 Main 或任务额度。
+Maintenance 在 freeze 持久保存 Master 批准的设置版本、分段和纠错限额、总发送上限及期限。每次发起 [Call](provider.zh-CN.md) 时按作业与尝试 ID 幂等扣减，同笔进入 Sending，跨重启保留。耗尽进入 Paused 并报告具体缺口，禁止自行消耗 Main 或任务额度。分段和重排沿用原授权的剩余上限，拆段不得增额。
 
 仅 Master 经 maintenance.reauthorize 指定旧作业、预期修订、修复依据与新上限。先核清发送不明、校验新配置和来源，再同笔将原 Paused 作业置 Ended(Exhausted)，以原作业与授权键唯一创建后继 Frozen，写授权回执并只继承未完成范围。未变化的失败方案不得直接原样重复。成功推进真实缺段后按 Supervisor 规则恢复健康，授权本身不能恢复强裁。

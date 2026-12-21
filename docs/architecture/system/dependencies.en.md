@@ -30,7 +30,7 @@ The graph shows runtime calls. Dashed reads are optional with deadlines. Task to
 | domain | Shared ID, revision, event and evidence types and read snapshots | No SQL, client, model or private peer tables. Application services compose owners |
 | application | Domain commands, query ports, clock and UnitOfWork | No direct domain row changes. External I/O runs outside transactions with version rechecks |
 | runtime | Role contract, Context, Call, tool execution ports and checkpoints | No Main or Scheduler business dependency. Missing Provider pauses inference, missing Executor pauses delegation, queries remain independent |
-| maintenance | Committed events, scoped reads, independent model share and command ports | No reverse wait. World, Board and Index never gate one another's startup or publication. Mark missing optional coverage |
+| maintenance | Committed events, scoped reads, independent model share and command ports | No reverse wait. World, Working view and Index never gate one another's startup or publication. Mark missing optional coverage |
 | infrastructure | Implement inward Store, CAS, Provider, Executor, transport and diagnostic ports | No application policy. Inject at process entry. No extra service or message bus required initially |
 
 ## Resource order

@@ -16,6 +16,6 @@ enum Receipt { ChannelAccepted(ChannelId, Proof), Presented(ClientId), Read(Prin
 | acknowledge · Read | 仅凭 Master 身份的已读操作，保留首次时间。允许另一客户端先读，不能据此补造本机展示 |
 | ChannelAccepted | 若将来启用外部推送，仅凭相关 [Action](action.zh-CN.md) 的渠道回执登记。缺失保留未知，禁止依据本地发布自动重发 |
 
-按 ID 或未读过滤分页，返回来源、受限正文、发布和各类回执。每次显示重验撤回与引用权限。旧通知可标注被替代并链接新版本，不覆盖原证据。若承诺要求“汇报”，按接受条件选择本地发布或指定渠道证明，交 [Items](consciousness.zh-CN.md) 决定是否履约。不得将执行成功推导为已汇报。
+按 ID 或未读过滤分页，返回来源、受限正文、发布和各类回执。每次显示重验撤回与引用权限。旧通知可标注被替代并链接新版本，不覆盖原证据。若承诺要求“汇报”，按接受条件选择本地发布或指定渠道证明，交 [Work](consciousness.zh-CN.md) 决定是否履约。不得将执行成功推导为已汇报。
 
 **验收。** 提交后断线，客户端按[事务水位](../contracts/client-api.zh-CN.md)恢复，一条消息只能出现一次。两个客户端各重复上报展示，预期两条展示记录和零次已读。Master 阅读后重启，已读时间不改变。撤回来源后，旧游标不能再取正文。

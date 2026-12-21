@@ -1,6 +1,6 @@
 # Secretary 怎样持续工作
 
-[架构](../README.md) · [English](overview.en.md) · [D01–D16](../decisions/architecture-decisions.zh-CN.md) · [依赖](dependencies.zh-CN.md) · [恢复](recovery.zh-CN.md)
+[架构](../README.md) · [English](overview.en.md) · [D01–D18](../decisions/architecture-decisions.zh-CN.md) · [依赖](dependencies.zh-CN.md) · [恢复](recovery.zh-CN.md)
 
 一个本地数据域长期保留一个 Main 会话。Master 可以在秘书执行后台任务时继续对话。窗口会变化，当前要履行的责任、原始要求和可核验的执行结果始终按稳定身份定位。任务可以换执行器，历史查询只依赖 Core。
 
@@ -13,7 +13,7 @@ sequenceDiagram
     participant U as Master
     participant M as Main
     participant C as Context + Log
-    participant I as conscious::Items
+    participant I as conscious::work
     participant S as Schedule + Task
     participant E as Execution
     participant X as Executor
@@ -43,5 +43,40 @@ sequenceDiagram
 | 问题 | 从哪里恢复 | 不要求什么 |
 |---|---|---|
 | 当时说了什么 | Log 来源和受权原件 | 旧模型、索引或摘要服务 |
-| 现在还欠什么 | Items、Task、Schedule 和实际报告 | 看板、上一次请求仍在窗口 |
+| 现在还欠什么 | Work、Task、Schedule 和实际报告 | 工作视图、上一次请求仍在窗口 |
 | 接下来可以做什么 | Turn、Call、Execution、Action、权限和隔离 | 全量重放、无关任务全部恢复 |
+
+## 日常工作、恢复与空闲整理
+
+[Log](../modules/log.zh-CN.md) 留下经历，[World](../modules/world.zh-CN.md) 记录接受的实体关系。[Consciousness](../modules/consciousness.zh-CN.md) 维持近期认知和待履行责任。[Context](../modules/context.zh-CN.md) 只装配这一刻推理需要且有权看到的内容。下图中箭头表示交付事件、依据或请求。底层读取与故障恢复不需沿图走完一圈。
+
+```mermaid
+flowchart TD
+    M[Main] -->|input and response| L[Log]
+    M -->|acceptance| W[Work]
+    T[Task and Execution] -->|evidence| W
+    T --> L
+    L -->|new ranges| J[Segment maintenance]
+    J --> S[Summary]
+    C[Context] -->|exit candidates| E[Excerpt]
+    W --> V[Working memory selection]
+    S --> V
+    E --> V
+    V --> C
+    C -->|authorized request| M
+    L -->|independent scan| A[Bidirectional alignment]
+    F[World] -->|accepted versions| A
+    W -->|claims| A
+    K[Periodic sweep or attention due] --> A
+    A -->|verified proposals| O[Domain owners]
+    I[Idle interval] --> R[Prepare soft reset]
+    R -->|scoped segments| J
+    R -->|retiring ranges| A
+    J --> H[Verify continuation]
+    A --> H
+    H -->|only if still idle and complete| C
+```
+
+1. **普通工作。** 先持久接受，再按受影响的段整理。Context 可提前通知维护程序，但独立执行安全退出。摘要失败时按来源补段。工具调用不要求 Main 手抄进展。
+2. **恢复长期工作。** [订阅关注时间](../modules/scheduler.zh-CN.md)与[核对三个月后的原始要求](../modules/alignment.zh-CN.md)只恢复可验证的工作背景。若计划或收件人改变，必须核对新的有效范围和[执行能力](../modules/executor.zh-CN.md)，不能凭旧记忆发送。
+3. **空闲整理。** 只有[软重置](../modules/soft-reset.zh-CN.md)候选才汇合相关维护与对齐结果。前台随时优先。若输入先到，旧代继续接待。若交换先提交，新代提示重置并保留原件入口。

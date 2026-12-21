@@ -6,7 +6,7 @@ Main hears Master's requests, answers directly, checks evidence, accepts obligat
 
 ## Authority and transitions
 
-Initialization creates the domain's sole SessionId. Main owns Input, Turn and Feedback. Published answers belong to MainLog, obligations to [Items](consciousness.en.md), model calls to [Call](provider.en.md). A uniqueness constraint on Turn enforces the active slot. These illustrative types store data with variants. All changes follow the [transaction contract](../system/persistence.en.md).
+Initialization creates the domain's sole SessionId. Main owns Input, Turn and Feedback. Published answers belong to MainLog, obligations to [Work](consciousness.en.md), model calls to [Call](provider.en.md). A uniqueness constraint on Turn enforces the active slot. These illustrative types store data with variants. All changes follow the [transaction contract](../system/persistence.en.md).
 
 ```rust
 enum Origin { Master, Environment(SourceId), Timer(WakeId), Feedback(ExecutionId) }
@@ -40,15 +40,15 @@ R denotes reads and W secretary commands. After scope checks default allows auto
 
 | Tool | Input and purpose | Reliable output and handling failures |
 |---|---|---|
-| `world_search` R | Look up [facts](world.en.md) by query or id, as_of, valid_at and cursor | Fact IDs, revisions, validity and basis. No match may warrant history checks and cannot prove absence |
+| `world_search` R | Look up entity aliases, relations, registered capabilities and [facts](world.en.md) by query or id, as_of, valid_at and cursor | Fact IDs, revisions, validity and basis. No match may warrant history checks and cannot prove absence |
 | `world_propose` W | accept / correct / retract / compensate with sources, target revision and change, optional proposal_id | Proposal ID or applied receipt. Pending is unaccepted. Reread on conflict |
 | `log_recall` R | Find [index candidates](index.en.md) by query, filters, cursor and limit | Candidate references and watermark. Fall back to listing when empty or unavailable |
 | `log_list` R | Enumerate [sources](log.en.md) by stream, object, time, sequence or manifest | Stable IDs, ranges and next page. Check done even when empty. Restart invalid snapshots |
 | `log_read` R | Read originals by source_id, offset, max_bytes and cursor | Verified span, length and continuation. On missing or withdrawn material suspend dependent work without rerunning tools |
-| `conscious_query` R | Query [items](consciousness.en.md) by id or state, due time and cursor | Items, remaining obligations, revisions and proof. Board omission cannot prove completion |
+| `conscious_query` R | Query [items](consciousness.en.md) by id or state, due time and cursor | Items, remaining obligations, revisions and proof. Working view omission cannot prove completion |
 | `conscious_update` W | create / progress / fulfill / cancel / reopen with target, revision, evidence and delta | Committed revision or rejection. Task completion alone cannot discharge compound obligations |
-| `task_create` W | Immediate goal, requirements, criteria, [scope](scope.en.md), route basis and sources | task_id and execution_id. Creation precedes dispatch. Resolve timeouts by original key |
-| `task_query` R | Inspect catalog, history, progress, evidence or discover scopes and [executor](executor.en.md) capabilities without a task | Versioned state, evidence pages and unknowns. Live registry absence cannot disprove history |
+| `task_create` W | Immediate goal, requirements, criteria, [scope](scope.en.md), entity and channel identity, route basis and sources | task_id and execution_id. Creation precedes dispatch. Resolve timeouts by original key |
+| `task_query` R | Inspect catalog, history, progress, evidence or enumerate and probe current scopes and [executor](executor.en.md) capabilities on authorized devices without a task | Versioned state, evidence pages and unknowns. Live registry absence cannot disprove history |
 | `task_control` W | Target execution and revision with steer / reply / pause / resume / cancel / verify, or cancel a whole task | Control ID and observable phase. Offer manual path on Unsupported. Verify Unknown without starting a copy |
 | `schedule_create` W | Submit wake content or complete TaskSpec, time, zone and source to [scheduling](scheduler.en.md) | Wake or schedule ID, applicable task link and next instant. Never claim scheduling without receipt |
 | `schedule_query` R | Inspect by ID, state or time range | Current revision, occurrences and run links. Being due proves no completion |
@@ -70,3 +70,9 @@ Restart after a forced cut. This request has no new cut but still shows a gap. C
 **Quota waits.** Main alone writes Turn allowance. Debit with send intent under the [allowance contract](agent-runtime.en.md). QuotaGranted resolves its own wait only. Exhaustion still permits accepting new input, answering independent questions and explaining the parked turn.
 
 A Parked turn retains all blocking dependencies in wait. Each event clears only dependencies matched by evidence. When the last clears, revalidate and claim the active slot atomically or wait for SlotAvailable. After restart check actual occupancy independently of earlier wake notifications.
+
+## Automatic upkeep by default
+
+On real foreground input and release of the corresponding active slot, Main atomically records [idle timing evidence](soft-reset.en.md). After claim, read [working memory segments](consciousness.en.md) and surface outstanding scope and missing evidence. Explicit registration, formal promises, acceptance and reporting drive [Work](conscious-work.en.md) through domain events. Synchronize existing evidence without manual model transcription or bypassing strict approval of new commitments. Ordinary conversation may yield only a summary.
+
+> Verify aliases, entities and relations with world_search. For device operations also use task_query to check the device and current execution capabilities. Clarify ambiguous candidates. Delegate target identity, scope and acceptance evidence to Task. Never solicit or reproduce raw credentials.

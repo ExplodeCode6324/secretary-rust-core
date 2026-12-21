@@ -2,7 +2,7 @@
 
 [架构](../README.md) · [English](task.en.md) · [D10、D11](../decisions/architecture-decisions.zh-CN.md)
 
-Task 持有一份有版本的委托。它回答“谁要求在什么范围内完成什么，以什么为准”。每次尝试的进度和结果由 [Execution](execution.zh-CN.md) 持有。秘书向 Master 接受的承诺由 [conscious::Items](consciousness.zh-CN.md) 保管。三者以 ID 和证据引用关联。
+Task 持有一份有版本的委托。它回答“谁要求在什么范围内完成什么，以什么为准”。每次尝试的进度和结果由 [Execution](execution.zh-CN.md) 持有。秘书向 Master 接受的承诺由 [conscious::work](conscious-work.zh-CN.md) 保管。三者以 ID 和证据引用关联。
 
 ## 对象与入口
 
@@ -43,3 +43,9 @@ Core 分配 task_id、修订号和逐项检查 ID。每个来源指向稳定 ID�
 [Main](main.zh-CN.md) 对原要求逐项提出判断。Execution 检查每项的主体、来源、时点、目标、证据类型与有效性。文字质量可接受标注来源的语义判断。缺失原要求、最新版更正或已撤回的依据返回 MissingEvidence 并指明待查来源，禁止无依据派发。代码能验证所列来源与检查项的对应关系，无法保证模型没有漏解自然语言。
 
 **验收反例。** 要求“整理并发送”。外部摘要直接给出所需清单，可满足 Answer。它声称“已发”，却没有约定渠道凭证，Delivery 仍未决。重启从 Core 目录找到同一 execution_id，经原会话或目标侧取得有效证明才结算。卸载执行器后仍可沿 MainLog 和 [TaskLog](log.zh-CN.md) 检查两项依据。报告发布另由 Main 记录。
+
+## 把任务和结果归到正确的实体
+
+[World](world.zh-CN.md) 参与目标解析时，Task 固定被选实体及关联断言的版本、来源、实际渠道身份和验收依据。区分请求者、操作账户、收件人、设备与执行器。委托只交付必要且获权的目标资料。执行器无需浏览完整关系网。定时触发及实际派发前复核当前映射。名称变化但绑定未变时记录复核依据。目标改绑、歧义或失去访问权时冻结受影响派发，按目标变更规则处理。
+
+Execution 将回执与原任务、尝试、目标和检查项逐一匹配。多目标分别判断。错发或对象不明时保留原始观察，将已知偏差和未知效果交 [Action](action.zh-CN.md) 处理，不得将其他联系人的回执用于达标。Main 按当时绑定解释历史结果，另列当前变更。新增关系仅经 World 准入后生效。

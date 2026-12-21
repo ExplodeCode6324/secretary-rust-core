@@ -55,3 +55,23 @@ External execution defaults to allow. Native platforms determine actual approval
 | Unknown | Possible delivery with lost contact. Check original session and same-attempt targets first. Seek manual verification for ambiguous identity. No replacement launch |
 
 **Acceptance.** Test the same external completion receipt against a list and a file write. Adequate list text permits settlement. Missing target proof leaves a write unresolved. Disable continuation or cancellation and inspect actual routes and limits. After reconnect observe the original session only and reconcile newer events separately from prior outstanding work.
+
+## Discovering live capabilities on a device
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unknown
+    Unknown --> Supported: verified positive
+    Unknown --> Unsupported: verified negative
+    Supported --> Unknown: stale or changed
+    Unsupported --> Unknown: stale or changed
+```
+
+Executor judges each capability for a specific device, instance version, session and operation. Start each fresh probe at Unknown. Retain older snapshots for audit only.
+
+1. [Main](main.en.md) can request device capabilities through `task_query` before task creation. Executor verifies device identity on an authorized trusted control channel and requests a current inventory from the Secretary device agent or connected device manager. Compare each stable identity against [World](world.en.md). Report registration, live observations, version, observation time and coverage gaps separately. Never extend authorization automatically to an unregistered instance.
+2. Query the selected instance's exposed tools and permissions through its adapter. In a trusted session use readiness checks without business effects to assess Computer Use, interactive desktop, target app, sender identity, destination identification and receipt capability separately. The device agent may provide discovery alone. Never send a test message, switch accounts or launch unauthorized programs for discovery.
+3. Require valid evidence from the current environment for support. Confirmed absence or incompatibility yields Unsupported. Disconnects, historical claims alone, partial enumeration, conflicting evidence and unsafe probes leave the affected parts Unknown. Other verified results remain visible. Reconnection, session changes, permission changes, expiry or Core restart invalidate affected conclusions.
+4. Submit for [Action](action.en.md) checks only when all required capabilities are verified, routing is valid and [Scope](scope.en.md) isolation is enforceable. If selection authority for an alternative is missing, offer candidates to Master. Revalidate before dispatch. Changes after dispatch trigger verification of the original attempt only.
+
+A capability probe is a bounded read-only observation. Validate source, scope and required approval first. Under strict, each Main `task_query` still requires approval. Bound network waits outside write transactions. Recheck access, device and session generation at observation commit, discarding stale conclusions on mismatch. On timeout return the verified subset and remaining gaps without blocking unrelated queries.

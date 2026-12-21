@@ -43,3 +43,9 @@ Only a successful commit path constructs a `DispatchPermit` bound to attempt, ex
 - Reopen against the same attempt, target preimage and postimage and channel evidence. Only proven non-application with no possible late delivery permits a reauthorized linked Action. Under actual service idempotency guarantees recover the original receipt with the same key and payload within scope and lifetime. For partial application separately arrange approved remaining work only. [Discontinuation](execution.en.md) never clears uncertainty.
 
 **Acceptance.** Lose the receipt after a successful write and switch to strict. Fresh approval cannot substitute for verification. If restart proves application but process state remains unknown, settle only the effect. Scope can release under its guards after confirmed stop. Complete the original tool protocol without another write.
+
+## Identity checks around sending
+
+For the [WeChat delegation](world.en.md), Action checks current identity links, [capability evidence](executor.en.md), sender account, destination, channel, content revision and authorization before dispatch commit. Immediately before sending, the executor must verify signed-in identity and destination in the same controlled session. Nicknames, window positions or earlier screenshots alone are insufficient. Exclude routes unable to maintain target binding. If changes surface after handoff, stop subsequent actions and verify this attempt's effects.
+
+Verification must tie channel evidence to the same attempt, both accounts and the message revision. Identical historical messages, a click or an executor claim alone cannot establish this send. After disconnect check only the original operation. Keep Reconciling while delayed effects remain possible and forbid resending through another agent.

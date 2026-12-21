@@ -2,7 +2,7 @@
 
 [Architecture](../README.en.md) · [中文](task.zh-CN.md) · [D10, D11](../decisions/architecture-decisions.en.md)
 
-Task owns a versioned delegation. It defines who requested what, within which boundaries and under which criteria. [Execution](execution.en.md) owns progress and results per run. [conscious::Items](consciousness.en.md) keeps commitments to Master. Link these records by IDs and evidence references.
+Task owns a versioned delegation. It defines who requested what, within which boundaries and under which criteria. [Execution](execution.en.md) owns progress and results per run. [conscious::work](conscious-work.en.md) keeps commitments to Master. Link these records by IDs and evidence references.
 
 ## Objects and entry points
 
@@ -43,3 +43,9 @@ Application services request closure at immediate-run settlement. A single recur
 [Main](main.en.md) proposes judgments against original requirements. Execution checks subject, source, time, target, evidence type and validity per criterion. Text quality can use an attributed semantic judgment. Missing original instructions, latest corrections or withdrawn evidence lead to MissingEvidence with unresolved references and prevent unsupported dispatch. Code checks declared source-to-criterion links. It cannot guarantee complete interpretation of natural language.
 
 **Counterexample for acceptance.** In “prepare and send”, the list delivered in an external summary can satisfy Answer. “Sent” without agreed channel proof leaves Delivery unresolved. Reopen the same execution_id from Core's catalog and settle only after obtaining valid proof from that session or destination. After uninstall, both criteria remain inspectable via MainLog and [TaskLog](log.en.md). Main separately records report publication.
+
+## Attributing a task and its results to the right entities
+
+When [World](world.en.md) resolves a target, Task pins the selected identity and relationship revisions, sources, channel identity and acceptance criteria. Distinguish requester, operating account, recipient, device and executor. Deliver only necessary authorized target material. Executors need no access to the full relationship graph. Recheck current mappings at scheduled trigger and before dispatch. Record the verification basis for a rename with unchanged bindings. Freeze affected dispatch on rebinding, ambiguity or lost access and apply the target change rules.
+
+Execution matches each receipt to the original task, attempt, target and criterion. Judge multiple targets separately. For a wrong or ambiguous destination retain the observation and pass known deviations and unresolved effects to [Action](action.en.md). Another contact's receipt cannot satisfy the criterion. Main explains history against original bindings and reports current changes separately. New relationships take effect only after World admission.

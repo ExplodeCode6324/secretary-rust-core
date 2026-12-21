@@ -19,3 +19,13 @@ Core links raw evidence by input, role, turn, call, attempt, tool and execution.
 | Correctness | Criteria, real outcome and independent grade with version and cutoff | One success proves memory benefit |
 
 Use visible membership at a specified revision as the population. Sort by stable key and digest length-prefixed members in a versioned canonical encoding. Require coverage without duplicates or gaps. Missing pages, digest mismatch or grant changes invalidate that proof. Record request digest and observed delivery stage. Label intent-only evidence explicitly without inferring service receipt.
+
+## Evaluating working memory
+
+Use identical inputs, model, window and task conditions. Compare reset enabled versus disabled and whole versus segmented maintenance separately, changing only the designated factor. Retain missing responses, incomplete and indeterminate cases. Report denominators per candidate, workload and condition.
+
+| Question | Separate observations |
+|---|---|
+| Long-term recovery | Count protected items due for attention, signals, valid later evidence read, accepted corrections, actual model receipt and correct continuations. Separate unlinked amendments and damaged pages |
+| Segmentation | Match source coverage. Compare calls, first format errors, failed segments, repeated ranges, valid publications, usage and foreground wait. Measure omissions and incorrect repairs separately |
+| Reset | Eligible idle periods, deferrals, successful switches, next request size, superseded constraint errors, outstanding obligation recall and continuation accuracy. Smaller requests alone cannot establish improved quality |

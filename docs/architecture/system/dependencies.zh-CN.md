@@ -30,7 +30,7 @@ flowchart TD
 | domain | 共享 ID、版本、事件、证据类型及只读快照 | 不依赖 SQL、客户端、模型或其他领域私有表。不同领域由应用服务组合 |
 | application | 领域命令、读取端口、时钟和 UnitOfWork | 不直接改领域行。外部 I/O 在事务外执行，结果重新核版本 |
 | runtime | 角色合同、Context、Call、工具执行端口、检查点 | 无 Main 或 Scheduler 业务依赖。缺 Provider 只停推理，缺 Executor 只停委托，查询始终独立 |
-| maintenance | 已提交事件、限定读取、独立模型额度与命令入口 | 无反向等待。World、Board、Index 不互为启动或发布前置。可选输入缺失时标缺范围 |
+| maintenance | 已提交事件、限定读取、独立模型额度与命令入口 | 无反向等待。World、Working view、Index 不互为启动或发布前置。可选输入缺失时标缺范围 |
 | infrastructure | 实现内层定义的 Store、CAS、Provider、Executor、传输和诊断端口 | 不拥有应用策略。进程入口负责注入，首期不要求独立服务或消息总线 |
 
 ## 资源次序

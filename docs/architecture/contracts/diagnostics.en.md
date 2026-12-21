@@ -19,4 +19,10 @@ Supervisor consumes time-bounded probes, progress and real failures on a separat
 | request_id, attempt_id, checkpoint, context_status, manifest, budget | Distinguish simulation, committed eviction, sent request and reads. Expand authorized gaps and pages |
 | task_id, execution_id, action_id, effect, process, holds, proofs | Separate outcome, holds, effect and process. Show verification routes or explicit unknowns |
 
-Hang Board and index while Main reaches capacity. Diagnostics must show three separate issues, preserving input, original reads and remediation controls. Eligible history with working readback can still leave safely. Verify health epoch change, resumed request and grouped errors after repair. Then lose writes and confirm independent diagnostics report nonacceptance with no new dispatch.
+Hang Working view and index while Main reaches capacity. Diagnostics must show three separate issues, preserving input, original reads and remediation controls. Eligible history with working readback can still leave safely. Verify health epoch change, resumed request and grouped errors after repair. Then lose writes and confirm independent diagnostics report nonacceptance with no new dispatch.
+
+## Identifying failed segments
+
+- For forgotten work show authorized Work obligations, protection, attention signal, alignment coverage and unread ranges, corrective decisions, inclusion or omission and actual send evidence per segment. A healthy summary cannot mask a Work write failure.
+- For missing idle cleanup show foreground activity, threshold, candidate and active generation, deferral cause, next condition and receipt. Observe summaries, original reads, alignment and window switch separately.
+- When a contact resolves but sending fails, show authorized broken links, registered versus observed capabilities, ambiguity, approval and effect reconciliation phases. Suppress secret material, verification content and restricted account relationships.

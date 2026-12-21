@@ -19,11 +19,14 @@
 | Action（即 Operation） | plan / commit_local / dispatch / reconcile / settle 管派发、效果和进程证据。此处也记录外部执行器的启动和控制 | 按 action_id 查意图、尝试与证明，待核状态限制重复及冲突动作 |
 | Approval | request / decide / consume 绑定操作、展示摘要、政策和资源版本。消费与本地执行或派发意图同笔 | 读出决定和适用范围。过期或失配重新评估 |
 | Schedule | arm / tick / cancel 管计划、occurrence 和 Wake。触发与 Execution 创建或 Main 入队同笔 | 从到期索引和唯一键恢复。暂停不取消在途工作 |
+| Scheduler / Executor | Scheduler 去重记录内部关注信号与交接回执，Executor 独占设备能力观察 | Work 重建到期来源，重启后重验设备。二者均无权登记新事实或扩大授权 |
 | Settings | stage / activate 管配置和指令修订、申请与生效指针 | 按版本读旧请求依据。局部隔离不兼容项 |
-| conscious::Items | accept / revise / resolve 管重要非任务事项与承诺，首次接受不晚于公开承诺 | 按来源或开放义务直接查询。写失败不得声称已承诺 |
+| conscious::work | accept / revise / resolve 管重要非任务事项与承诺，首次接受不晚于公开承诺 | 按来源或开放义务直接查询。写失败不得声称已承诺 |
 | World | accept / correct / retract 追加带来源的决定及当前版本，含路由登记 | 按时点查历史并验当前有效性。按决定重建，故障停用不可信事实 |
 | Maintenance | stage / advance 保存作业、作业额度、来源集合、分段与校验进度 | 按作业恢复已存步骤，失败留缺段 |
-| conscious::Board | publish 原子换工作视图与覆盖版本 | 从 conscious::Items、任务、Log 与可用 World 重建。可省略 |
+| Summary / Excerpt | 各自核对范围与版本，分别发布摘要或原文引用。依赖关键版本时同笔比较 | 可分段重建，失效先隐藏。缺页不能补成空白 |
+| Metadata | Consciousness 保存派生关联与有据的活跃变更，Work 独占原约定与关注时间 | 重建时按有效证据恢复，不能刷新热度或解除保护 |
+| Context 的软重置 | 同一活动代仅一次切换，窗口、退出原因、接续引用、回执同笔 | 查生效代和原件，不重放退出，不自动调用模型 |
 | Index | build / advance / swap 管派生代与处理水位，只有成功批次推进 | 以来源和事实版本重建。缺失时直接枚举 |
 | Notification | queue / acknowledge 保存通知、渠道接受、按客户端展示和首次已读。外发另走 Action | 按通知查真实回执。渠道失败保留本地消息 |
 | Supervisor | observe / probe 发布进程内健康代次，状态变化尽力附系统事件 | 由当前探针和故障信号重建，进程启动从 Unknown 开始。见[故障合同](../contracts/diagnostics.zh-CN.md) |

@@ -1,6 +1,6 @@
 # How Secretary keeps working
 
-[Architecture](../README.en.md) · [中文](overview.zh-CN.md) · [D01–D16](../decisions/architecture-decisions.en.md) · [Dependencies](dependencies.en.md) · [Recovery](recovery.en.md)
+[Architecture](../README.en.md) · [中文](overview.zh-CN.md) · [D01–D18](../decisions/architecture-decisions.en.md) · [Dependencies](dependencies.en.md) · [Recovery](recovery.en.md)
 
 One local data domain preserves a single Main session. Master can keep talking while background work runs. Windows change. Obligations, original requirements and verifiable outcomes remain addressable by stable identity. Executors can change while Core alone serves historical queries.
 
@@ -13,7 +13,7 @@ sequenceDiagram
     participant U as Master
     participant M as Main
     participant C as Context + Log
-    participant I as conscious::Items
+    participant I as conscious::work
     participant S as Schedule + Task
     participant E as Execution
     participant X as Executor
@@ -43,5 +43,40 @@ sequenceDiagram
 | Question | Recovery source | Unnecessary prerequisite |
 |---|---|---|
 | What was said | Log source and authorized original | Old model, index or summary service |
-| What remains due | Items, Task, Schedule and actual report | Board or residency of prior request |
+| What remains due | Work, Task, Schedule and actual report | Working view or residency of prior request |
 | What is allowed next | Turn, Call, Execution, Action, grants and fences | Full replay or all unrelated work recovering |
+
+## Routine work, restoration and idle cleanup
+
+[Log](../modules/log.en.md) preserves experience and [World](../modules/world.en.md) records accepted relationships. [Consciousness](../modules/consciousness.en.md) keeps recent understanding and outstanding obligations. [Context](../modules/context.en.md) assembles what is needed and permitted at this step. Arrows show events, evidence or requests. Basic reads and recovery never require a full circuit.
+
+```mermaid
+flowchart TD
+    M[Main] -->|input and response| L[Log]
+    M -->|acceptance| W[Work]
+    T[Task and Execution] -->|evidence| W
+    T --> L
+    L -->|new ranges| J[Segment maintenance]
+    J --> S[Summary]
+    C[Context] -->|exit candidates| E[Excerpt]
+    W --> V[Working memory selection]
+    S --> V
+    E --> V
+    V --> C
+    C -->|authorized request| M
+    L -->|independent scan| A[Bidirectional alignment]
+    F[World] -->|accepted versions| A
+    W -->|claims| A
+    K[Periodic sweep or attention due] --> A
+    A -->|verified proposals| O[Domain owners]
+    I[Idle interval] --> R[Prepare soft reset]
+    R -->|scoped segments| J
+    R -->|retiring ranges| A
+    J --> H[Verify continuation]
+    A --> H
+    H -->|only if still idle and complete| C
+```
+
+1. **Routine work.** Persist acceptance first and maintain affected segments. Context may notify maintenance early and performs safe exits independently. Recover failed summaries by source. Main need not transcribe tool progress.
+2. **Long-running work.** [Attention signals](../modules/scheduler.en.md) and [checks of the original request after three months](../modules/alignment.en.md) restore verifiable context only. Recheck effective scope and [current capabilities](../modules/executor.en.md) if plans or recipients change. Old memory alone cannot justify sending.
+3. **Idle cleanup.** Only a [soft reset](../modules/soft-reset.en.md) candidate joins relevant maintenance and alignment results. Foreground always takes priority. Input arriving first continues on the old generation. A committed switch first yields a new generation with reset notice and original access.
