@@ -25,7 +25,7 @@
 | ToolGroup | group_id ID, owner ID, slot CallSlot, response_id ID, ordered_calls [ToolKey], results [Ref] | 由已存响应确定顺序。已确认结果可复用，缺项不可跳过。全组闭合才允许携带结果进入下一请求。不得跨所有者拼接 |
 | ToolKey | response_id ID, ordinal N, tool_call_id Text | ordinal 是响应内调用位置，与步骤序号分开。协议身份不明时整组拒绝。命令键稳定绑定该三元组 |
 | ToolResult | key ToolKey, action_id ID, outcome Enum, receipt Ref, payload ObjectRef, next Cursor?, unread [SourceSpan] | 每个键至多一个最终配对结果。拒绝也要有原因。未决外效保留等待，不能伪造可重试失败。续页另有新调用键 |
-| LocalAction | action_id ID, key ToolKey, actor Ref, args_digest Digest, basis [SourceSpan], target Ref, gate Ref, approval Ref?, state Enum, evidence [Ref] | 这里只定义本地命令和纯读。按键唯一。纯读无批准，逐页保存核权及结果证据。写入同笔消费所需批准并记录领域回执。外部效果不得走本地提交 |
+| LocalAction | action_id ID, key ToolKey, actor Ref, args_digest Digest, basis [SourceSpan], notice_selector Ref?, target Ref, gate Ref, approval Ref?, state Enum, evidence [Ref] | 仅本地命令和纯读。提醒按 [NoticeBasis](fields-main.zh-CN.md) 把来源和选择引用分别绑定到 basis 与 notice_selector，两者都计入参数摘要。其他操作不得带此引用。按键唯一。纯读无批准，逐页保存核权及结果证据。写入同笔消费所需批准并记录领域回执。外部效果不得走本地提交 |
 | ReadAttempt | action_id ID, number Pos, page Ref, target Ref, gate Ref, deadline Utc, max_attempts Pos, state Enum, evidence [Ref] | 事务外纯读按操作和序号唯一。page 固定筛选及区间或游标，target 含资源版本或设备会话代次。首次冻结期限和上限。同一操作至多一个当前尝试，记录当前、无结果、已结算或取消及依据 |
 | Approval | approval_id ID, subject Ref, display_digest Digest, gate Ref, expires_at Utc, state Enum, decision Ref?, consumed_by ID? | 精确绑定操作或新增承诺申请。Pending 无决定，Granted 或 Denied 须有 Master 决定。Consumed 必有唯一尝试和原决定。失效须留原因 |
 

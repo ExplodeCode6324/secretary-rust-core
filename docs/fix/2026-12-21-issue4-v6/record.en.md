@@ -21,3 +21,7 @@ Use [PR #8][p] for the exact final revision, Claude Code advice, independent agy
 
 [p]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8
 [r]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8#issuecomment-7912340964
+
+## Candidate follow-up
+
+Claude Code passed e7241fd8e314aca328e87bc846bfd73a071067a4 and recommended checking English permission wording and deduplication fields. The first agy input was truncated in Context and cannot establish approval. Independent review also found the field table ambiguous for multiple reminders from one source in A2-29. Added NoticeBasis criterion or item references, argument digest coverage, view identity mappings and reconnect checks. Aligned Metadata in Working view. Split review diffs by language and verify each end marker before synthesis.

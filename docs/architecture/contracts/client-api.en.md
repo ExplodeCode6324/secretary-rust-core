@@ -53,6 +53,7 @@ On turn.resume or execution.resume Master may explicitly supply grant_id (predec
 ## Working memory and entity access
 
 The TUI pages through authorized open [Work](../modules/conscious-work.en.md), protection, next attention and resolution evidence. Show summaries, excerpts, alignment conflicts and gaps separately. conscious.resolve reuses Work validation. Hiding or resetting cannot cancel work.
+
 The authorized status area shows per-boot Core forced crop count, thresholds and pending status. By default warn at 10 and recommend shutdown for maintenance at 20 while keeping service and input available. Show runtime log health, write-loss alerts and manual space guidance separately.
 
 [World](../modules/world.en.md) offers sources, aliases, relations, validity, edits and retirement by entity. Device views distinguish registration from live observations. Active probing requires an authorized command. Show relationship conflicts, missing authority, inability to verify and confirmed lack of support separately. Approval displays the exact target and scope without credential contents.

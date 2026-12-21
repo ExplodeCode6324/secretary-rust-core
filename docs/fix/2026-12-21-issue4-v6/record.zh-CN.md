@@ -21,3 +21,7 @@
 
 [p]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8
 [r]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8#issuecomment-7912340964
+
+## 候选增量
+
+Claude Code 对 e7241fd8e314aca328e87bc846bfd73a071067a4 通过，建议核英文权限措辞和去重字段。agy 首次材料在 Context 中截断，不能据此判通过。其独立审阅还发现 A2-29 同源多提醒在字段表中无法区分。现补 NoticeBasis 条件或分项引用、参数摘要、视图内身份映射和断线重验，同步 Working view 的 Metadata 范围。复核改按语言拆分差异，逐份核实末尾标记，再综合判断。

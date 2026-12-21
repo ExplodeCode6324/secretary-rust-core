@@ -52,4 +52,5 @@
 |---|---|---|
 | Grant | principal Ref, domain_id ID, session_id ID?, capability Enum, scope Ref, revision Pos | 按连接重验。投题、管理、观察与输出读取分别授权 |
 | Detail | domain_id ID, restore_epoch N, takeover_id ID, boot_id ID, detail_seq Seq, schema_version Pos, module Enum, kind Enum, stage Enum, observed_at Utc, elapsed_ms N, correlation_id ID, parents [Ref], scope Ref, dependencies [SourceSpan], provenance Ref, commit Ref?, output Ref? | 事务外也要固定来源闭包或无依赖证明。证明不全禁止披露，仅保留安全的缺证状态 |
-| TraceView | view_id ID, principal Ref, grant_rev Pos, visibility_epoch ID, filter Digest, bounds Ref, position Ref, coverage Ref | 继承域、接管和恢复代。内部位置与身份映射分页保存，令牌对外不透明。换视图不得按旧键拼接 |
+| TraceView | view_id ID, principal Ref, grant_rev Pos, visibility_epoch ID, filter Digest, bounds Ref, position Ref, coverage Ref, identity_map Ref | 继承域、接管和恢复代。内部位置与身份映射分页保存，令牌对外不透明。换视图不得按旧键拼接 |
+| TraceIdentity | view_id ID, boot_id ID, detail_seq Seq, detail_id ID | 同一视图按启动和序号唯一映射随机身份。仅对获权行分配。内部键不出域。断线续用，映射丢失则重取视图，禁止把跨视图记录相加 |

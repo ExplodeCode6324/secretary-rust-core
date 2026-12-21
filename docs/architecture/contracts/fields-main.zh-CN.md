@@ -41,7 +41,8 @@
 |---|---|---|
 | Work | item_id ID, kind Enum, protection Enum, accepted_at Seq, basis [SourceSpan], scope ObjectRef, criteria [Criterion], due_at Utc?, next_attention_at Utc?, state Enum, proof [Ref], release Ref? | 登记与承诺分开。按原接受依据与分项去重。首次承诺必须给非空条件并在发布前或同笔登记。被驳回的草稿不能创建义务。未到期或无期限均不能免除责任 |
 | Criterion | criterion_id ID, required ObjectRef, evidence [Ref], outstanding [Ref] | 关联条件和未决影响，按当前有效证据推导剩余条件。Protected 开放事项不能因省略或失去原文自动结清。Fulfilled 要求全部证据，Cancelled 需 Master 解除依据 |
-| Notice | notice_id ID, origin Ref, purpose Ref, occurrence Ref, body ObjectRef, related [Ref], receipts [Ref] | 按授权、分项、机会唯一。反馈通知沿用 Feedback 键。区分本地发布、客户端展示与 Master 已读，重试返回原时间 |
+| NoticeBasis | sources [SourceSpan], selector Ref? | 原件非空。selector 仅引用已登记的 Work 条件或 AuthorizationManifest.Entry 及修订。同源多项必须指定。逐项核实原文、权限、目的和机会。不得由模型分配身份 |
+| Notice | notice_id ID, origin Ref, purpose Ref, occurrence Ref, body ObjectRef, related [Ref], receipts [Ref] | 提醒的 origin、purpose、occurrence 依次引用 authorization_id、delivery_id、occurrence_id，三者组合唯一。反馈通知沿用 Feedback 键。区分本地发布、客户端展示与 Master 已读，重试返回原时间 |
 
 ## 公开命令与恢复路径
 
@@ -57,7 +58,7 @@
 | turn.replan | command_id, turn_id, expected_rev, settings_rev → step, dependencies | Master 指定当前有效且兼容的配置。核查未明尝试，已存响应复用，试装失败保持停放。成功同笔关闭失效未发槽、绑定后继及原认领 |
 | turn.end | command_id, turn_id, expected_rev, reason → disposition, residuals | 仅限授权处置受阻原轮。未决缺核查归属或隔离则拒绝。关闭同笔处置输入，不销账、不派发 |
 | conscious_query / conscious_update | filters, cursor? / op, target?, expected_rev?, basis, delta → page / item_id, rev, state | 非创建必有目标修订。依据缺失、无权或冲突时补证或重读。审批拒绝不发布承诺 |
-| master_notify | message, basis → notice_id | Core 从 basis 唯一映射授权、分项、机会。歧义待裁，同身份异载荷冲突，丢回执按原键查 |
+| master_notify | message Text, basis NoticeBasis → notice_id | Core 从 basis 唯一映射授权、分项、机会。歧义待裁，同身份异载荷冲突，丢回执按原键查 |
 | task.control · reply | execution_id, question_id, revision, answer → control_id, stage | 待执行器接入。重复答复查旧回执，过期拒绝，未知交付只查原控制 |
 
 **首试断点。** 在 A 轮保存响应并完成第一项工具后因容量不足停放并重启。B 轮独立结束，再为 A 轮换窗。对照 turn_id、步骤代次、原响应、已消费批准、剩余额度与实发组顺序，确认没有新认领或重做。另在本地通知提交后丢回执，按原授权与原命令两条路径各查到同一条通知。
