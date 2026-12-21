@@ -30,7 +30,7 @@ enum Call { Prepared(RequestRef), Sending(AttemptId), Saved(ResponseId),
 | 新槽 → Prepared | 已验完整体、指令与策略修订、预算证明、请求检查点或维护段引用同笔提交。未明提交先查回执 |
 | Prepared → Sending | 记录唯一 attempt_id、累计次数、剩余额度、时间与请求 ID（若有），提交前不得发。已证未发而计划失效则改转 Closed |
 | Sending → Saved | 完整成功响应、停止原因与请求关联先持久提交。Saved 为终态，复用已存成功，工具需另验完整性 |
-| Sending → Prepared / Closed | 仅确证未受理的瞬时失败可按冻结次数、退避与期限回 Prepared。认证失败、明确拒绝、预算耗尽等记原因终止该调用。容量拒绝须重新计量，不原样重试 |
+| Sending → Prepared / Closed | 仅确证未受理的瞬时失败可按冻结次数、退避与期限回 Prepared。认证失败、明确拒绝、单次调用重试耗尽等记原因终止该调用。容量拒绝须重新计量，不原样重试 |
 | Sending → Uncertain | 断流、缺终帧、发送后崩溃、取消缺确认、重启发现 Sending 且结论不清。只查相同尝试或等待可核实证据，缺查询能力显示人工处置 |
 | Uncertain → Saved / Prepared / Closed | 匹配完整响应可保存，确证未受理才适用上行重试条件。Master 显式放弃可关槽，保留未知费用与结果，迟到响应只附证。另发需独立授权，不解除关联 Action 的未知 |
 
@@ -41,3 +41,5 @@ enum Call { Prepared(RequestRef), Sending(AttemptId), Saved(ResponseId),
 通道按字段声明增量、累计快照或终帧。增量按帧身份去重累加，累计以更新版本替换，明确末帧优先按协议解释。不能证明帧身份或合并规则时标记冲突。若缓存读依次为缺失、0，结果为已知 0。若两个互斥终值为 0 和 512，保留冲突和原帧。迟到统计单独更新证据修订，不能重发或改业务结论。详见[计量](../contracts/measurement.zh-CN.md)。
 
 验收分别在意图提交前、提交后未取回响应、响应保存后工具前断电。观察零发送、先核查、复用原响应三种分支。另将受信状态移入隐藏字段或删去工具定义，须在发送许可签发前失败，并允许更换受支持的适配器后继续。
+
+**两层上限。** 单个逻辑调用的重试次数或期限耗尽才按相应失败边关闭。轮次、内置执行或维护的发送额度用尽仅阻止新 Sending，保留未发槽和已存响应，交[角色所有者](agent-runtime.zh-CN.md)或[维护](maintenance.zh-CN.md)保存等待。Call 只记录所用授权及余额快照，不能自行补充额度。

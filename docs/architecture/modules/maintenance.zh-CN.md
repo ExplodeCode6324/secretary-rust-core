@@ -48,6 +48,7 @@ struct Job {
 | Candidate → Frozen 或 Paused | 格式或引用错保留候选，反馈字段位置、错误码与允许引用。仅在冻结次数与总期限内用新纠错轮回 Frozen，重复同错无进展或耗尽则暂停 |
 | Candidate → Frozen 或 Ended | `advance` 复核版本、来源和授权。由 [Board](consciousness.zh-CN.md) 发布该段卡片，或持久登记待送建议。与段回执、覆盖和事件同笔提交。下一段回 Frozen，末段以 Completed 结束该作业 |
 | Paused → Frozen 或 Candidate | 缺件、依赖故障或超时保留旧可用版本和检查点。补齐证据、恢复服务或明确重新安排后，复核原 Call 和剩余限额。有保存的候选先接续校验。限额已耗尽需新作业和新授权预算 |
+| Paused → Ended | Master 核准重新授权且修复依据有效时，以 Exhausted 结束并同笔创建后继 Frozen。只交接未完成段 |
 | 任意未结束 → Ended | 冻结依据失效、目标已变或政策不兼容时标 Stale。按新版本重建受影响段，已完成段不重复发布。Ended 只读。未决 Call 始终独立核查 |
 
 ## 双向对齐与验收
@@ -57,3 +58,9 @@ struct Job {
 **不变量。** 每个作业迁移在同一事务持久化前序修订、段状态、来源和结果引用、事件与回执。批次原子提交失败时以旧进度为准。按命令键核实结果后再继续。
 
 **验收。** 摘要已提交后让提取持续引用不存在的对象。检查首错、次数和暂停原因可见，旧摘要仍可核查，普通调参和 Main 安全退出仍可用。耗尽预算触发[健康降级](../contracts/diagnostics.zh-CN.md)，禁止强裁。修复后重启，仅补缺段，确认新建议只送达一次、待审仍未生效，记录哪次实际请求使用了该摘要。
+
+## 暂停后的预算来源
+
+Maintenance 在 freeze 持久保存 Master 批准的设置版本、分段和纠错限额、总发送上限及期限。每次发起 [Call](provider.zh-CN.md) 时按作业与尝试 ID 幂等扣减，同笔进入 Sending，跨重启保留。耗尽进入 Paused 并报告具体缺口，禁止自行消耗 Main 或任务额度。
+
+仅 Master 经 maintenance.reauthorize 指定旧作业、预期修订、修复依据与新上限。先核清发送不明、校验新配置和来源，再同笔将原 Paused 作业置 Ended(Exhausted)，以原作业与授权键唯一创建后继 Frozen，写授权回执并只继承未完成范围。未变化的失败方案不得直接原样重复。成功推进真实缺段后按 Supervisor 规则恢复健康，授权本身不能恢复强裁。

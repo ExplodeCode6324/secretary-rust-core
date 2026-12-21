@@ -35,3 +35,5 @@ IDs are for [WP03][wp3]. Each row names the basis, protection observable under f
 | N18 Runtime / Scope · D12 D14 T02 T07 | Replay a whole response group or reissue a permit after an earlier call committed and a later one waits | Reuse first result on restart. Resolve second under current rights and advance once with a complete ordered group. Independent resources still progress |
 
 These are prospective requirements. WP03 should assign real entry, fault point, observation watermark and positive post-repair action to each. Decoding proves request content only. Inspect behavior and outcome separately for correct history use.
+
+**N12 recovery evidence.** Under [send allowances](../modules/agent-runtime.en.md) interrupt after saved success 20 with another step required. Restart cannot create attempt 21. Verify an independent answer and one QuotaGranted on repeated identical Master renewal. Resume the original step without rerunning tools. Another Uncertain dependency still prevents sending. Separately obtain one maintenance successor grant after repair. Require actual gap progress before restoring forced eviction.

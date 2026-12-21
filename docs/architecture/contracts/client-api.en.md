@@ -37,3 +37,7 @@ Separate reads and writes. Queries never create domain activity. Errors include 
 | log.withdraw, world.decide, items.resolve | Check source grants, target revision and successors. Withdrawal immediately restricts reads. Facts and obligations remain with their owners |
 
 **Acceptance.** Disconnect after commit before acknowledgement and retrieve the same input by key on reconnect. Cross a large transaction during sync and verify no partial changes enter an older snapshot. Try altered payload, stale grant and stale restore epoch separately and verify conflict, denial and resynchronization.
+
+## Allowance controls
+
+On turn.resume or execution.resume Master may explicitly supply grant_id (predecessor), expected_rev, increment and command_id. Return QuotaGranted, successor grant ID and remaining dependencies. Ordinary resume adds no quota. maintenance.reauthorize requires original job ID, revision, repair basis and successor limits. Direct administration only. Show grant origin, consumption and increment. Look up receipts on timeout. See [native continuation](../modules/agent-runtime.en.md) and [maintenance reauthorization](../modules/maintenance.en.md).

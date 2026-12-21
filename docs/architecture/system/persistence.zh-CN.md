@@ -10,19 +10,19 @@
 |---|---|---|
 | Store | commit 分配 tx_seq、幂等回执及对象引用，校验预期版本 | 按命令查结果。失写关闭写入和新派发 |
 | Log | append 追加 MainLog、TaskLog 或系统事件及 source_id。withdraw 写撤回版本 | 顺序和来源目录为原始记录。缺原件隔离依赖项，无法追加等同失写 |
-| Main | accept、claim、park、finish 管唯一会话、Input、Turn 与 Feedback。认领绑定轮次，结算附回复或明确处置 | 按会话查未结队列及检查点，故障保留已认领输入 |
+| Main | accept、claim、park、finish 管唯一会话、轮次额度、Input、Turn 与 Feedback。认领绑定轮次，结算附回复或明确处置 | 按会话查未结队列及检查点，故障保留已认领输入 |
 | Context | checkpoint / evict 提交驻留版本、分组映射、请求依据 | 从来源和最近合法映射恢复，缺组暂停该请求 |
 | Call | prepare、send intent、save、reconcile 管逻辑调用、尝试、终止与实际响应。prepare 绑定 Context 或维护段 | 按槽查原请求和响应。未知仅阻断该依赖 |
 | Scope | import / revise 版本化资源边界与许可根。仅 Scope 经 acquire / quarantine / release 写根与目标占用、隔离和释放 | 读取固定根与当前许可。失效暂停相关访问 |
 | Task | create / close 记录目标、验收条件、执行关联及结论 | Core 历史目录由 Task 和 Execution 权威行联查。目标不明时禁止新执行 |
-| Execution | create / observe / finish 管尝试实例、原生会话、指导、控制进度、固定工作根引用及交付证据。结算时 Main 同笔入反馈 | 按 execution_id 查快照与 TaskLog，失联只冻结相关实例和资源 |
+| Execution | create / observe / finish 管尝试实例、内置执行额度、原生会话、指导、控制进度、固定工作根引用及交付证据。结算时 Main 同笔入反馈 | 按 execution_id 查快照与 TaskLog，失联只冻结相关实例和资源 |
 | Action（即 Operation） | plan / commit_local / dispatch / reconcile / settle 管派发、效果和进程证据。此处也记录外部执行器的启动和控制 | 按 action_id 查意图、尝试与证明，待核状态限制重复及冲突动作 |
 | Approval | request / decide / consume 绑定操作、展示摘要、政策和资源版本。消费与本地执行或派发意图同笔 | 读出决定和适用范围。过期或失配重新评估 |
 | Schedule | arm / tick / cancel 管计划、occurrence 和 Wake。触发与 Execution 创建或 Main 入队同笔 | 从到期索引和唯一键恢复。暂停不取消在途工作 |
 | Settings | stage / activate 管配置和指令修订、申请与生效指针 | 按版本读旧请求依据。局部隔离不兼容项 |
 | conscious::Items | accept / revise / resolve 管重要非任务事项与承诺，首次接受不晚于公开承诺 | 按来源或开放义务直接查询。写失败不得声称已承诺 |
 | World | accept / correct / retract 追加带来源的决定及当前版本，含路由登记 | 按时点查历史并验当前有效性。按决定重建，故障停用不可信事实 |
-| Maintenance | stage / advance 保存作业、来源集合、分段与校验进度 | 按作业恢复已存步骤，失败留缺段 |
+| Maintenance | stage / advance 保存作业、作业额度、来源集合、分段与校验进度 | 按作业恢复已存步骤，失败留缺段 |
 | conscious::Board | publish 原子换工作视图与覆盖版本 | 从 conscious::Items、任务、Log 与可用 World 重建。可省略 |
 | Index | build / advance / swap 管派生代与处理水位，只有成功批次推进 | 以来源和事实版本重建。缺失时直接枚举 |
 | Notification | queue / acknowledge 保存通知、渠道接受、按客户端展示和首次已读。外发另走 Action | 按通知查真实回执。渠道失败保留本地消息 |

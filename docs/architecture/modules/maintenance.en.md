@@ -48,6 +48,7 @@ Summarization emits sourced cards only, extraction suggests facts only, and alig
 | Candidate → Frozen or Paused | Preserve invalid responses. Return field location, error code and allowed references for format or reference errors. Start a new correction round at Frozen only within frozen attempts and deadline. Pause on unchanged repeated errors or exhaustion |
 | Candidate → Frozen or Ended | `advance` rechecks revisions, sources and grants. [Board](consciousness.en.md) publishes segment cards or Maintenance persists suggestions for delivery. Commit with segment receipt, coverage and event. Return to Frozen for the next segment or end the job as Completed after the last |
 | Paused → Frozen or Candidate | Missing data, dependency failure or timeout preserves prior usable versions and checkpoint. After repair, service recovery or explicit rescheduling, check original Call and remaining allowance. Resume validation for saved candidates. Exhaustion requires a new job with a newly authorized budget |
+| Paused → Ended | On verified repair and reauthorization by Master, end as Exhausted and create the Frozen successor atomically. Transfer only unfinished segments |
 | Any nonterminal → Ended | Invalidated evidence, changed targets or incompatible policy yield Stale. Rebuild affected segments at the new revision without republishing completed ones. Ended is read-only. Outstanding Calls still require separate reconciliation |
 
 ## Two-way alignment and acceptance
@@ -57,3 +58,9 @@ Project authoritative changes onto the board. In reverse, route outstanding sugg
 **Invariant.** Each job transition persists the prior revision, segment state, source and output references, event and receipt in one transaction. Retain prior progress on failed batch commit. Verify outcomes by command key before continuing.
 
 **Acceptance.** After summary commit make extraction repeatedly cite an absent object. Observe first error, attempt count and pause reason. The old summary remains verifiable. Tuning and safe Main eviction continue. Exhaustion triggers [degraded health](../contracts/diagnostics.en.md) and prevents forced eviction. Restart after repair, fill only missing segments, verify a single effective handoff with pending proposals still inactive and record the actual request using the summary.
+
+## Budget after suspension
+
+At freeze Maintenance persists the settings revision approved by Master, segment and correction limits, total send allowance and deadline. Debit by job and attempt ID idempotently when [Call](provider.en.md) enters Sending, preserving counts across restarts. Exhaustion enters Paused with the exact gap. Never consume Main or task allowances.
+
+Only Master can use maintenance.reauthorize with original job, expected revision, repair basis and new limits. Reconcile uncertain calls and validate revised configuration and sources first. In one transaction set the Paused job to Ended(Exhausted), create a unique Frozen successor keyed by old job and grant, and record the receipt. Carry forward only unfinished ranges. Never repeat the identical stalled plan. Restore health under Supervisor rules after actual progress on missing segments. A grant alone cannot restore forced eviction.

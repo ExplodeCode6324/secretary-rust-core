@@ -37,3 +37,7 @@
 | log.withdraw, world.decide, items.resolve | 核验来源权限、目标修订和后继依赖。撤回立即限制读取，事实和义务各由所属模块决定 |
 
 **验收。** 在提交受理与回复之间断线，重新连接后按原键取得同一输入。同步时跨越大事务，验证旧快照不会混入半笔新状态。对同一命令伪造载荷、过期授权和恢复代，分别确认冲突、拒绝与重同步。
+
+## 额度控制
+
+Master 调用 turn.resume 或 execution.resume 时，可明确附加 grant_id（前驱）、expected_rev、increment 和 command_id。返回 QuotaGranted、后继授权 ID 及仍待解除的依赖。普通 resume 不增额。maintenance.reauthorize 另需原作业 ID、修订、修复依据和后继上限。全部仅开放给直接管理身份，展示授权来源、已用次数和本次增量。超时查回执。参见[内置续办](../modules/agent-runtime.zh-CN.md)和[维护重授权](../modules/maintenance.zh-CN.md)。

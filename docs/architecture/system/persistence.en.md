@@ -10,19 +10,19 @@ One local Rust process serves one data domain. An owner is the sole module that 
 |---|---|---|
 | Store | commit allocates tx_seq, dedup receipt and object references, checks expected versions | Look up by command. Losing write access stops commits and new dispatch |
 | Log | append adds MainLog, TaskLog or system events and source_id. withdraw versions withdrawal | Order and source catalog are original records. Isolate dependencies on missing originals. Append failure blocks writes |
-| Main | accept, claim, park, finish own the single session, Input, Turn and Feedback. Claim binds a turn, settlement includes reply or explicit disposition | Inspect open queue and checkpoints by session. Retain claimed inputs on failure |
+| Main | accept, claim, park, finish own the single session, turn allowance, Input, Turn and Feedback. Claim binds a turn, settlement includes reply or explicit disposition | Inspect open queue and checkpoints by session. Retain claimed inputs on failure |
 | Context | checkpoint / evict commit residency revision, group mapping and request basis | Restore from sources and last valid map. Missing groups pause this request |
 | Call | prepare, send intent, save, reconcile own logical call, attempts, stop and actual response. prepare binds Context or a maintenance segment | Retrieve original request and response by slot. Uncertainty blocks dependents only |
 | Scope | import / revise version resource boundaries and allowed roots. Only Scope writes root and target holds via acquire / quarantine / release | Read fixed root and current grants. Invalid scope pauses affected access |
 | Task | create / close record objective, acceptance, execution links and outcome | Core history joins Task and Execution rows. Unclear objectives block new runs |
-| Execution | create / observe / finish own run, native session, guidance, control progress, fixed root reference and delivery evidence. Main queues feedback at settlement | Query snapshot and TaskLog by execution_id. Contact loss fences affected runs and resources |
+| Execution | create / observe / finish own run, native execution allowance, native session, guidance, control progress, fixed root reference and delivery evidence. Main queues feedback at settlement | Query snapshot and TaskLog by execution_id. Contact loss fences affected runs and resources |
 | Action (Operation) | plan / commit_local / dispatch / reconcile / settle own dispatch, effect and process evidence including external executor start and control | Query intent, attempts and proof by action_id. Pending verification blocks duplicates and conflicts |
 | Approval | request / decide / consume bind operation, display digest, policy and resource revision. Consume with local execution or dispatch intent | Read decision and scope. Reevaluate expired or mismatched approvals |
 | Schedule | arm / tick / cancel own schedule, occurrence and Wake. Fire with Execution creation or Main enqueue | Recover via due index and unique keys. Pausing leaves live work intact |
 | Settings | stage / activate own settings and instruction revisions, applications and active pointer | Resolve old request basis by version. Isolate incompatible dependencies |
 | conscious::Items | accept / revise / resolve own important non-task items and commitments. Commit acceptance no later than publication | Query directly by source or open obligation. No commitment claim on write failure |
 | World | accept / correct / retract append sourced decisions and current version including routes | Read as of a point and check current validity. Rebuild from decisions. Suppress untrusted facts on fault |
-| Maintenance | stage / advance store jobs, source sets, segments and validation progress | Recover saved steps by job. Keep gaps on failure |
+| Maintenance | stage / advance store jobs, job allowance, source sets, segments and validation progress | Recover saved steps by job. Keep gaps on failure |
 | conscious::Board | publish swaps working view and coverage revision atomically | Rebuild from conscious::Items, tasks, Log and available World. Optional |
 | Index | build / advance / swap own derived generation and watermark. Advance only with successful batches | Rebuild from source and fact versions. Enumerate directly when absent |
 | Notification | queue / acknowledge store notice, channel acceptance, presentation per client and first read. Outbound sends use Action | Inspect actual receipts by notice. Keep local messages on channel failure |

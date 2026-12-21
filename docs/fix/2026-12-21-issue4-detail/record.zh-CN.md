@@ -25,3 +25,9 @@ Python 按两版源码核对旧工具 16 项、规则 26 条、8 类状态机 44
 
 [i]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/4
 [p]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8
+
+## 候选复核
+
+Claude Code 对 75a82cbae632638efb414e234c916fd3a923e73d 给出 CHANGES_REQUIRED。N12 仅描述停放，缺失额度所有者、跨重启计数和授权续办路径。对应 WP01 第 19 臂，补充 Main、Execution、Maintenance 的持久扣减、可授权主体、原步骤恢复与重复授权检查。区分单次调用重试上限和跨调用额度，补齐维护后继作业规则。
+
+首次推送遇到 HTTP/2 传输错误。经 GitHub Git Data API 逐笔核对父提交、树与提交 ID，非强制快进原草稿分支。

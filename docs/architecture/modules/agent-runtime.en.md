@@ -57,3 +57,19 @@ flowchart TD
 Stable rules come from the role chapter and Context. Dynamic inputs include trusted origin, active scope, current instructions, required evidence, tool results and unread ranges. Models may plan and request tools without changing grants, rewriting Core IDs or converting uncertainty to success. Declared promises in final output need structured acceptance or prior receipt. In strict mode new acceptance follows the same approval as conscious_update, even in final text.
 
 **Crash exercise.** One response creates a task then issues a local notice. Crash after task commit before its protocol result. Find the original task by key on restart. Never create a second one. If the notice now requires approval, wait at the second call. After a matching decision complete or return denial and supply both results in order before another request. Inspect business counts, approval, protocol messages and actual request independently.
+
+## Yield and replenishment
+
+The role owner controls how many model sends a scheduling grant permits. Count committed send attempts independently of Context size, retry caps on one logical call and external rate limits. The value 20 is an N12 fault injection setting only.
+
+```rust
+struct Allowance {
+    grant_id: GrantId, policy_rev: Revision, limit: u64, used: u64,
+    progress_at_grant: ProgressRef, expires_at: Option<InstantUtc>,
+}
+```
+
+- [Main](main.en.md) persists the first Allowance on claim and [Execution](execution.en.md) on native start under active settings. Each successor grant links its predecessor, retaining cumulative counts, attempts and remaining work. The owner debits one per send using unique grant_id and attempt_id in the same commit as Call entering Sending, event and receipt. Saved response interpretation, verification and protocol completion cost no send. Resolve an ambiguous commit by key first.
+- With no balance or an expired grant, create no send attempt. Save QuotaYielded, original step, tool progress and remaining intent. Main enters Parked or Execution enters Waiting on Quota(grant_id). Existing Prepared stays unsent. Neither restart nor new input resets counts. Never refund Sending attempts on crash.
+- Two replenishment paths only. Master approves by [direct administration](../contracts/client-api.en.md) with expected revision, predecessor and increment. Alternatively at the next service opportunity the dispatcher submits a bounded continuation preauthorized by Master's settings. Require remaining batches, a valid overall deadline and verifiable progress since grant start such as a newly satisfied criterion or consumed required range. Fresh IDs, repeated text and tool retries give no progress. Without progress defer to Master and never auto-renew.
+- The owner accepts one successor per predecessor, commits QuotaGranted and clears only the matching dependency. Duplicate commands return the original receipt. Resume from the original StepRef only once other dependencies clear, a slot is available and grants are current. Rebuild changed requests. Replenishment cannot reopen Closed, bypass NoProgress or clear Uncertain. [Maintenance](maintenance.en.md) uses job-specific authorization.

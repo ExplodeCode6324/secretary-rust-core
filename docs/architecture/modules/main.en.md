@@ -66,3 +66,5 @@ Environment inputs allow reads and local notices only. Timers and feedback can a
 ## Scenario · “Continue the previous list”
 
 Restart after a forced cut. This request has no new cut but still shows a gap. Check items, related tasks and latest revisions, then page the manifest to find a recipient correction. If withdrawn with no other current basis, ask for clarification. For uncertain delivery inspect the original run only. With clear requirements and no prior attempt, delegate sending with content version, target and criteria. Acceptance requires separate evidence for the page, actual request containing it, delegation basis, effect receipt and answer. An independent input must still finish.
+
+**Quota waits.** Main alone writes Turn allowance. Debit with send intent under the [allowance contract](agent-runtime.en.md). QuotaGranted resolves its own wait only. Exhaustion still permits accepting new input, answering independent questions and explaining the parked turn.

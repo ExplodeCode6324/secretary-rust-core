@@ -25,3 +25,9 @@ Independent review is commit-specific. Link the final revision and verdict throu
 
 [i]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/4
 [p]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/8
+
+## Candidate review
+
+Claude Code returned CHANGES_REQUIRED on 75a82cbae632638efb414e234c916fd3a923e73d. N12 covered parking without ownership, durable counting and authorized resumption. For WP01 arm 19, specify durable debits, grant authorities, resuming the original step and duplicate grant checks for Main, Execution and Maintenance. Separate per-call retry limits from allowances across calls and define successor maintenance jobs.
+
+The initial push encountered an HTTP/2 transport error. The GitHub Git Data API path checks parents, trees and commit IDs and fast-forwards the existing draft branch without force.
