@@ -26,7 +26,7 @@ Test notices locally first. Once tasks are connected use observable writes in an
 | T08-02 | Offline, uninstall or replace with same name after completion | History survives registry changes without reassignment | Read originals and outcomes offline with original instance |
 | T08-03 | Historical snapshot missing a page, restricted rights or withdrawn source | No snapshot mixing or restricted disclosure | Repair missing data and reopen allowed snapshot. Honor withdrawal |
 
-## T09 · WP08 → WP09 / M2 → WP11 · N07 N13 N16 N23 N24
+## T09 · WP06 → WP08 → WP09 / M2 → WP11 → WP15 · N07 N13 N16 N23 N24
 
 Start with native tools. Connect one actual external executor at M2. WP11 adds device paths with entity relations. Mark unverifiable capabilities individually.
 

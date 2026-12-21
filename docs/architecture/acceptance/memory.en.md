@@ -2,7 +2,9 @@
 
 [Case rules](index.en.md) · [中文](memory.zh-CN.md) · [Measurement](../contracts/measurement.en.md)
 
-## T04 · WP12 / M4 · N04 N14 N15 N20 N21 N22
+**Only the storage and observation portions in the [WP04 inventory](decisions/WP04.en.md) are finalized.** Later entries follow the [schedule](routes.md). Product untested.
+
+## T04 · WP12a → WP12b / M4 · N04 N14 N15 N20 N21 N22
 
 Start with two independent topics and one consolidation depending on both. Apply relevant checks to each [Maintenance](../modules/maintenance.en.md) request type.
 
@@ -50,7 +52,7 @@ Start with two independent topics and one consolidation depending on both. Apply
 | T12-04 | Missing model identity, changed revision, interruption, rerun or scoring failure | Keep denominators and first failures separate. No merging or resend for accounting | Report executed, observed, judgeable, passed and unknown separately |
 | T12-05 | Append Log, mutate, insert, remove, reorder or revoke Work and Task entries across pages. Lose the manifest separately | Pin upper or version set. Release SQL statements and transactions before CAS or client waits. Deny lost rights immediately | Check members, revisions, order and totals per view. Require ResyncRequired on snapshot loss and restart checks on a fresh view |
 
-## T13 · WP07 → WP10 → WP12 → WP13 · N11 N15 N20
+## T13 · WP04 → WP07 → WP10 → WP12a → WP13 · N11 N15 N20
 
 | ID | Condition | Protection | Recovery and evidence |
 |---|---|---|---|

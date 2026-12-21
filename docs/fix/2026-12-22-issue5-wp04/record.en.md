@@ -1,0 +1,14 @@
+# WP03 · WP04 batch record
+
+[中文](record.zh-CN.md) · [#5](https://github.com/ExplodeCode6324/secretary-rust-core/issues/5) · [Draft PR #11][pr] · [Approved plan](../2026-12-21-issue5-wp03/plan.en.md) · [Acceptance](../../architecture/acceptance/decisions/WP04.en.md) · [Publication](publication.en.md)
+
+2026-12-22 Hong Kong time. ExplodeCode6324/secretary-rust-core, codex/issue5-wp04-acceptance → main. Master confirmed plan 80682c4 and requested a preference for independent test authors on settled designs. Deliver 04 first. Later WPs remain provisional. Base c6eac53f4cb907c0a6ec4181c0322274a1a25fae. Commit 01e511c167e9cc6b0fd42e9e4cee335bb5416566 preserves tree 6c07fa6 of 03f5f03 including plan review records, with a private relay email for publication. Original local commit IDs remain historical identifiers.
+
+## Execution and verification
+
+- Coordinator checked main and #5, integrated schedule and traceability, inventoried fields, added application and queue cases and mapped #2 to publication drafts. Three separate test executors designed A storage, B originals and diagnosis, and C runtime observation in parallel. Review is a distinct assignment. Changes cover architecture acceptance, navigation and records only. No workflow, code or data changes.
+- Local Python compared bilingual v7 lines via git show, approved schedule and current suites. 131 T, 115 A, 34 FX and 4 XG total 284 families, with 568 source lines matching live IDs and monotone stages. Manually checked prerequisites and parallel delivery against earlier capabilities. Checked 26 old rules, D01–18, N01–24, WP01 evidence IDs, relative links, bilingual table rows and identifiers. The first check found a link to this pending record and an abbreviated Chinese T01-05. Rechecked with the record and full ID.
+- Joined bilingual decisions to CSV by row, checked 46 families, nine-column names, status and stems. 119 groups yield 1,233 rows plus 1,228 for 124 record fields and 20 inputs. 2,461 unique names. Both a22 and b17 include 3 × 4 cases, c05 includes 50. Checked git diff --check and changed paths. No Rust project or mandatory CI for this batch. No product, model or power tests. All NOT_TESTED. Coding Issues must verify reachability and implementation denominators.
+- Review covers the candidate and changes from the approved plan. Per [workflow](../../../workflows/review.md) use the same packet first for Claude Code advice then independent local agy findings and itemized consolidation. Pending at submission. See [PR #11][pr] for the final exact SHA, scope, dispositions and CI. Master's final acceptance, merge and publication remain pending. No child created or changes to #2, #5 or benchmark text. Keep #5 open. Recover by reading back per publication instructions and preserving concurrent changes.
+
+[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/11

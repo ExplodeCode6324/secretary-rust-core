@@ -39,7 +39,7 @@ WP06 最小 [Main](../modules/main.zh-CN.md) 先覆盖同轮停放、恢复和�
 
 ## A4 · 不等结算的转达
 
-WP08 用内置 [Execution](../modules/execution.zh-CN.md) 等待问题。WP09 / M2 通过真实外部执行器验证可观测能力，WP10 / M3 补 T14，WP12 / M4 补软重置。覆盖 T08、T09 与 N07、N08、N22。基线为正在执行、权限有效、一个已交付且要汇报的分项和一个需要 Master 回答的问题。未打开任务页。各例核对 TaskLog 观察、事务号、问题修订、Feedback 键、Main 输入、[通知](../modules/notification.zh-CN.md)及控制回执、剩余条件和执行阶段。
+WP08 用内置 [Execution](../modules/execution.zh-CN.md) 等待问题。WP09 / M2 通过真实外部执行器验证可观测能力，WP10 / M3 补 T14，WP12b / M4 补软重置。覆盖 T08、T09 与 N07、N08、N22。基线为正在执行、权限有效、一个已交付且要汇报的分项和一个需要 Master 回答的问题。未打开任务页。各例核对 TaskLog 观察、事务号、问题修订、Feedback 键、Main 输入、[通知](../modules/notification.zh-CN.md)及控制回执、剩余条件和执行阶段。
 
 | ID | 单独变化或注入 | 必须观察到的保护和恢复 |
 |---|---|---|
