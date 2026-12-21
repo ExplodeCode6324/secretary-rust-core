@@ -31,3 +31,5 @@ Python 按两版源码核对旧工具 16 项、规则 26 条、8 类状态机 44
 Claude Code 对 75a82cbae632638efb414e234c916fd3a923e73d 给出 CHANGES_REQUIRED。N12 仅描述停放，缺失额度所有者、跨重启计数和授权续办路径。对应 WP01 第 19 臂，补充 Main、Execution、Maintenance 的持久扣减、可授权主体、原步骤恢复与重复授权检查。区分单次调用重试上限和跨调用额度，补齐维护后继作业规则。
 
 首次推送遇到 HTTP/2 传输错误。经 GitHub Git Data API 逐笔核对父提交、树与提交 ID，非强制快进原草稿分支。
+
+Claude Code 全量回审 06521b451bc45afba41642179663bd65edf8e349，核对 #4、WP01 §3、Master 要求、首审意见和双语全文，确认额度阻断已解，结论 PASS_PENDING_CI。复核摘要的 67 是相对初稿的差异统计，实际送入的是相对 main 的 63 个文件全文。已核 main 无必需检查、Actions 工作流为零、候选无检查项。采纳三项非阻断建议，Main 明示多个依赖及槽位等待，Allowance 补前驱，Settings 明示默认关闭的预授权和应用服务的命令职责。增量另送复核，准确提交及结论见 [PR #8][p]。

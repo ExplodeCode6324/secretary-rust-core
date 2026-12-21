@@ -13,7 +13,7 @@ enum Origin { Master, Environment(SourceId), Timer(WakeId), Feedback(ExecutionId
 enum Input { Accepted(SourceId), Claimed(TurnId), Handled(DispositionId), Withdrawn(EventId) }
 enum Turn {
     Active(StepRef),
-    Parked { at: StepRef, wait: Dependency, observed: RevisionSet },
+    Parked { at: StepRef, wait: NonEmpty<Dependency>, observed: RevisionSet },
     Closed(DispositionId),
 }
 enum Feedback { Queued(ResultRef), Linked(InputId), Suppressed(Reason) }
@@ -68,3 +68,5 @@ R 为读取，W 为秘书命令。权限交集后 default 自动放行，显式 
 上轮强裁后重启。本次没有新裁剪，模型仍见历史缺口。先查事项、相关任务和最新修订，沿清单页找到后来更正的收件人。若更正已撤回且无其他现行依据，只能要求澄清。若发送效果不明，只查原执行。若要求明确且尚未执行，委托带内容版本、目标和验收条件的发送任务。验收需在日志中分别找到读页、包含该页的实际请求、委托依据、效果回执和答复。另一条不依赖历史的输入应仍能完成。
 
 **额度等待。** Main 是 Turn 额度的唯一写入者。按[额度合同](agent-runtime.zh-CN.md)与发送意图同笔扣减。QuotaGranted 是解除对应等待的事件，不能自动消除其他依赖。额度耗尽仍可接受新输入、回答独立问题和解释停放原因。
+
+Parked 的 wait 同时保留所有阻塞依赖。每个事件只解除证据匹配的依赖。最后一项解除时同笔重新校验并取得活动槽，或改等 SlotAvailable。重启后按实际占用复查槽位，不依赖曾经的唤醒通知。

@@ -25,3 +25,7 @@ Binding fixes interpretation for this turn. Gate tests present authority. The th
 | Lost maintenance or adapter capability | New [Context](context.en.md) never waits on old maintenance. For undecodable segments or sessions permit verification and export of readable portions only. Check fingerprint after restoring support. Failed enabled features cannot claim Disabled |
 
 **Acceptance.** Version A has a saved model reply and pending tool. Crash while activating B with revocation. Restart from the single active pointer. If B committed, reuse A's reply but deny the tool and use B next turn. Submit an invalid candidate. Verify B remains active and independent input and prior verification both progress.
+
+## Preauthorizing send allowances
+
+Master may configure `send_allowance` separately for Main or native execution with an initial limit and optional `auto_renew`. Renewal defaults off and requires a batch increment, maximum renewal count and overall deadline. The initial grant has no predecessor. When scanning waiting items the application service submits a [continuation command](agent-runtime.en.md) keyed by owner and predecessor without creating a Scheduler plan. Owners verify progress, batches used and the intersection of original and current grants. Revocation blocks new renewals immediately. Relaxed settings cannot expand old grants. Maintenance is excluded.

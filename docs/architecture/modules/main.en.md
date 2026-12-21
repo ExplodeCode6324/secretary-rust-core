@@ -13,7 +13,7 @@ enum Origin { Master, Environment(SourceId), Timer(WakeId), Feedback(ExecutionId
 enum Input { Accepted(SourceId), Claimed(TurnId), Handled(DispositionId), Withdrawn(EventId) }
 enum Turn {
     Active(StepRef),
-    Parked { at: StepRef, wait: Dependency, observed: RevisionSet },
+    Parked { at: StepRef, wait: NonEmpty<Dependency>, observed: RevisionSet },
     Closed(DispositionId),
 }
 enum Feedback { Queued(ResultRef), Linked(InputId), Suppressed(Reason) }
@@ -68,3 +68,5 @@ Environment inputs allow reads and local notices only. Timers and feedback can a
 Restart after a forced cut. This request has no new cut but still shows a gap. Check items, related tasks and latest revisions, then page the manifest to find a recipient correction. If withdrawn with no other current basis, ask for clarification. For uncertain delivery inspect the original run only. With clear requirements and no prior attempt, delegate sending with content version, target and criteria. Acceptance requires separate evidence for the page, actual request containing it, delegation basis, effect receipt and answer. An independent input must still finish.
 
 **Quota waits.** Main alone writes Turn allowance. Debit with send intent under the [allowance contract](agent-runtime.en.md). QuotaGranted resolves its own wait only. Exhaustion still permits accepting new input, answering independent questions and explaining the parked turn.
+
+A Parked turn retains all blocking dependencies in wait. Each event clears only dependencies matched by evidence. When the last clears, revalidate and claim the active slot atomically or wait for SlotAvailable. After restart check actual occupancy independently of earlier wake notifications.

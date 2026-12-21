@@ -64,12 +64,12 @@ flowchart TD
 
 ```rust
 struct Allowance {
-    grant_id: GrantId, policy_rev: Revision, limit: u64, used: u64,
+    grant_id: GrantId, predecessor: Option<GrantId>, policy_rev: Revision, limit: u64, used: u64,
     progress_at_grant: ProgressRef, expires_at: Option<InstantUtc>,
 }
 ```
 
 - [Main](main.zh-CN.md) 认领轮次或 [Execution](execution.zh-CN.md) 开始内置执行时，按生效配置持久化首份 Allowance。后继授权另存新记录并引用前驱，保留累计次数、尝试及剩余工作。在每次发送前由所属对象消费一份，唯一键为 grant_id 与 attempt_id，和 Call 进入 Sending、事件、回执同笔提交。已存响应的解释、核查和协议补齐不扣发送额度。提交结果不明先查原键。
 - 无余额或已过期时，不创建新发送尝试。保存 QuotaYielded、原步骤、工具进度和剩余意图。Main 转 Parked，Execution 转 Waiting，等待 Quota(grant_id)。已有 Prepared 保持未发。重启与新输入不能清零计数，已进入 Sending 的尝试不得因崩溃退款。
-- 仅两条补充路径。Master 经[直接管理接口](../contracts/client-api.zh-CN.md) 带预期修订、前驱授权和新增限额批准。或由调度器在下一调度机会提交已获 Master 配置预授权的有界续办命令，要求剩余批次、总期限有效，且相对该批开始有可验证进展，例如新增已验收条件或已消费必读区间。仅生成新 ID、重复文本或工具重试均不算进展。无进展交 Master，禁止自动续额。
+- 仅两条补充路径。Master 经[直接管理接口](../contracts/client-api.zh-CN.md) 带预期修订、前驱授权和新增限额批准。或由应用服务在下一调度机会依据 [Settings](settings.zh-CN.md) 中 Master 的预授权提交有界续办命令，要求剩余批次、总期限有效，且相对该批开始有可验证进展，例如新增已验收条件或已消费必读区间。仅生成新 ID、重复文本或工具重试均不算进展。无进展交 Master，禁止自动续额。
 - 所有者按前驱只接受一个后继，提交 QuotaGranted 并仅移除匹配依赖。重复命令返回原回执。其他依赖均已解除、获得槽且当前授权仍有效才从原 StepRef 继续。变更请求内容要重新组装。补充额度不能重开 Closed、绕过 NoProgress 或解除 Uncertain。[维护](maintenance.zh-CN.md) 另按作业授权。
