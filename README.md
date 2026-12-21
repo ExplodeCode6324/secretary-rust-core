@@ -27,6 +27,10 @@ Secretary 是一位持续存在型的个人秘书。它通过唯一的主会话�
 
 README 概述产品目标；详细约束以对应工作项及其后续引用的仓库文档为准。
 
+## 许可
+
+本项目采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)。使用和再分发须遵守许可全文，包括第 2 节的排除条款。
+
 ## English
 
 This is the Rust rewrite of [Secretary](https://github.com/ExplodeCode6324/Secretary). The original Pi-based prototype supplies functional experience, a frozen implementation, and failure evidence for this rewrite.
@@ -62,3 +66,7 @@ This README summarizes product goals. Detailed requirements live in the correspo
 2. 全称 / Full name：**Autonomous Yielding Nonvolatile Interactive eXecutive** — 半自律型非易失交互执行中枢
 3. 又称 / Also known as：**Ain't Your Normal unIX** — 这不是你家的普通unIX
 4. 记忆体系降级 / Memory degraded，或 benchmark 成绩很烂 / benchmark scores look terrible：**Allegedly Yoked Notably Incompetent eXecutive** — 据称已耦联（很健壮）的显著失能执行中枢
+
+### License
+
+This project uses [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE). Use and redistribution are subject to the full license, including the exclusions in Section 2.
