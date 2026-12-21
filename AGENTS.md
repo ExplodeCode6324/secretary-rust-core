@@ -6,7 +6,7 @@
 
 ### 职责划分
 
-agent 按职责分为调度、执行、复核。调度 agent 由 Master 指定。
+agent 按职责分为调度、执行、复核。调度 agent 由 Master 指定。按[复核流程](workflows/review.md)，Claude Code 提供参考，主复核由本地 agy 负责。
 
 | 工作内容或资源目录 | 阅读入口 | 交付点 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Before starting, confirm the issue or PR, repository, working branch, and target
 
 ### Responsibilities
 
-Agents serve as coordinators, executors, or reviewers. Master appoints the coordinator.
+Agents serve as coordinators, executors, or reviewers. Master appoints the coordinator. Under the [review process](workflows/review.md), Claude Code advises and local agy leads the review.
 
 | Work or resource | Entry point | Deliverable |
 | --- | --- | --- |

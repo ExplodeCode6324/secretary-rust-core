@@ -22,8 +22,8 @@
 
 | 可用 agent | 调用方式与要求 |
 | --- | --- |
-| 本机 Claude Code | 默认通过本机 Claude Code CLI 复核计划与本地实现。复核者不得参与本轮调度或编码 |
-| agy（Antigravity CLI） | Claude Code的fallback |
+| 本机 Claude Code | 通过 Claude Code CLI 先提供参考意见，无独立放行或否决权。 |
+| 本机 agy（Antigravity CLI） | 主复核模型。使用独立的本地 agy 会话，按[复核流程](review.md)先独立审查，再综合参考意见并出具完整报告。 |
 
 ## English
 
@@ -47,5 +47,5 @@ Master appoints the coordinator; there is no default coordinator.
 
 | Available agent | Invocation and requirements |
 | --- | --- |
-| Local Claude Code | By default, review plans and local implementation through the local Claude Code CLI. The reviewer must not have coordinated or implemented this round. |
-| agy (Antigravity CLI) | Fallback when Claude Code is unavailable. |
+| Local Claude Code | Run the Claude Code CLI first for advisory findings. It cannot independently approve or veto. |
+| Local agy (Antigravity CLI) | Primary review model. Use a separate local agy session for independent assessment, then consider the advisory findings and issue the full report under the [review process](review.md). |

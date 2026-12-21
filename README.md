@@ -27,6 +27,10 @@ Secretary 是一位持续存在型的个人秘书。它通过唯一的主会话�
 
 README 概述产品目标；详细约束以对应工作项及其后续引用的仓库文档为准。
 
+## 许可
+
+本项目采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)。使用和再分发须遵守许可全文，包括第 2 节的排除条款。
+
 ## English
 
 This is the Rust rewrite of [Secretary](https://github.com/ExplodeCode6324/Secretary). The original Pi-based prototype supplies functional experience, a frozen implementation, and failure evidence for this rewrite.
@@ -55,6 +59,10 @@ While Master is away, scheduled tasks and external state inputs can wake Secreta
 - [#5: WP03 implementation sequencing, test scenarios, and follow-up issues](https://github.com/ExplodeCode6324/secretary-rust-core/issues/5): implementation order, acceptance scenarios, and milestones.
 
 This README summarizes product goals. Detailed requirements live in the corresponding work items and the repository documents they subsequently reference.
+
+### License
+
+This project uses [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE). Use and redistribution are subject to the full license, including the exclusions in Section 2.
 
 ## 暂命名（与工程无关） / Working name (unrelated to engineering)
 
