@@ -8,7 +8,7 @@
 
 | 对象 | 逻辑字段 | 写入约束 |
 |---|---|---|
-| ModelLimits | provider ID, model Text, observed_version Text?, adapter_rev Pos, unit Enum, shared_window Limit, input_cap Limit, output_cap Limit, reasoning Enum, capabilities [Capability], layout Ref | Limit 区分 Known(Pos)、无此独立约束、未知。Capability 逐项列支持、缺失或未知及依据，含工具、截断、查单和取消。layout 固定协议、受信位置、角色优先级与工具编码。未知不当无限或支持 |
+| ModelLimits | provider ID, model Text, observed_version Text?, adapter_rev Pos, unit Enum, shared_window Limit, input_cap Limit, output_cap Limit, reasoning Enum, capabilities [Capability], valid_until Utc, layout Ref | Limit 区分 Known(Pos)、无此独立约束、未知。Capability 逐项列支持、缺失或未知及依据和限制，含系统角色、工具、截断、查单和取消。layout 固定协议、受信位置、角色优先级与工具编码。未知不当无限或支持 |
 | BudgetEvidence | limits Ref, policy Ref, method Text, method_rev Pos, estimate N, reserves (O,R,G,S) N, usable Signed, body_digest Digest, length N | 各项同单位，length 为字节。独立输入限额和共享余量按[预算公式](../modules/context.zh-CN.md)逐项核对。有符号余量为负时记缺口并拒绝，禁止回绕。未知关键量无验证过的保守界时不创建发送许可 |
 | CallSlot | role Enum, owner ID, ordinal N, generation N | 四项唯一，标识所有者的一个步骤版本。重组有新代，旧代可核查。相同槽只接受原载荷与绑定 |
 | Request | request_id ID, slot CallSlot, endpoint Ref, settings Ref, instructions Ref, tools ObjectRef, context Ref, budget Ref, wire ObjectRef, inspection ObjectRef | context 绑定交互检查点或独立维护段。wire 是逐字节可还原的冻结逻辑请求体，预算、长度、摘要和发送许可均绑定它。整包或分块由 [Store](../system/persistence.zh-CN.md) 决定，缺件拒发。inspection 保留可见分区边界、来源映射、工具配对及前缀对照依据 |

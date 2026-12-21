@@ -36,7 +36,7 @@ stateDiagram-v2
 
 | From → To | Entry and proof |
 |---|---|
-| New → Open | Explicit tracking, review duty or `create`. Commit first promises only via conscious_update → Work.accept, unique by acceptance basis and item. Check current rights in default. In strict also consume exact approval atomically. Formal replies cite valid acceptance receipts without creating commitments |
+| Absent → Open | Explicit tracking, review duty or `create`. Commit first promises only via conscious_update → Work.accept, unique by acceptance basis and item. Check current rights in default. In strict also consume exact approval atomically. Formal replies cite valid acceptance receipts without creating commitments |
 | Open → Open | `progress` adds proof, splits or amends scope, preserving prior terms. Changes to the undertaking require new Master evidence. Core derives outstanding criteria from evidence. Attention signals never implicitly [schedule Main wakes](scheduler.en.md) |
 | Open → Fulfilled | `fulfill` checks each criterion, leaving no outstanding work or dependent unknown effects. If reporting is a criterion, check a published reply or agreed channel receipt. Task success, summaries or drafts alone do not suffice |
 | Open → Cancelled | `cancel` requires explicit release by Master. Even after [Discontinued](execution.en.md) for permanent contact loss, require separate release and retain unresolved links. Cancelling a commitment cannot stop a task, resolve uncertainty or release resources |

@@ -10,7 +10,7 @@
 |---|---|---|
 | Session | session_id ID, activity_generation N, last_foreground Utc?, last_class Enum?, consecutive N, foreground_batches N, ready_heads [Ref] | 每域唯一。前台活动前时间为空。普通进度不刷新。活动槽由 Turn 约束，认领同笔保存上次类别、连续批次、前台批次与就绪队首，按[公平规则](../system/dependencies.zh-CN.md)恢复 |
 | Input | input_id ID, session_id ID, source_id ID, source_manifest Ref, origin Enum, accepted_at Utc, state Enum, turn_id ID?, disposition Ref?, withdrawal Ref? | Main 受理时同笔固定完整有序来源与内容版本，以便重启核覆盖。Claimed 有唯一轮，Handled 保留轮与处置。Withdrawn 仅限认领前。认领后撤回限制读取，保留原责任 |
-| LocatorUnit | unit_id ID, input_id ID, span SourceSpan, segmentation_rev Pos | Core 按原件身份、内容修订、分段规则和位置稳定定位。随检查点保留实际使用的映射。模型只选 ID，不填偏移与修订 |
+| LocatorUnit | unit_id ID, input_id ID, span SourceSpan, segmentation_rev Pos | Main 唯一定义单元，Context 只引用。按原件身份、内容修订、分段规则和位置稳定定位。随检查点保留实际使用的映射。模型只选 ID，不填偏移与修订 |
 | Pending review | input_seq Seq, input_id ID, potential_scope Ref, assessments [Ref] | 可能改变要求的受理输入同笔建立。按域内输入顺序唯一，保守范围不为空。每项判断绑定范围、审阅版本、依据和 Unrelated、Applied 或 NeedsDecision。空列表表示尚未核查 |
 | Coverage | scope Ref, verified_through Seq, pending_ranges [Range], evidence [Ref] | 按相交范围核到最新受理。Range 为未结输入区间。无判断或待裁决阻断。Applied 与创建并绑定新对象或冻结被更正的旧要求同笔。[派发](../modules/action.zh-CN.md)前事务内重验 |
 | Assessment | input_seq Seq, scope Ref, revision Pos, rule Ref, basis [SourceSpan], proposal Ref?, decision Enum, affected [Ref] | [Main](../modules/main.zh-CN.md) 核定。结构规则、Saved 提案或人工裁定可追溯。新对象的结论不能清除其他范围 |

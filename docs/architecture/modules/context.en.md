@@ -74,6 +74,8 @@ For semantic review, freeze unit_maps against the complete [Input](../contracts/
 | Current trusted dynamic view | Place current time, residency revision, crop status, effective corrections and working memory revision after stable history. Referenced originals remain data without instruction authority |
 | Current input and intact active groups | Encode a group once. Keep groups needed for the current step contiguous here even after closure. Never insert a block between calls and results |
 
+Within a multi-step turn keep its input and still-needed tool groups together after the dynamic block in step order. Recording closure in Residency does not duplicate the group in the prefix. Only retained closed groups outside the active chain join stable history in closure order on later assemblies.
+
 The actual protocol determines roles and order. With unchanged instructions, tools, grants and retained history, dynamic updates alone must preserve the entire stable region. Apply real cropping, revocations and instruction or tool changes immediately. Record prefix invalidation reasons in [send inspection](provider.en.md) without retaining stale content for cache hits.
 
 ## 3 · Budget and eviction path

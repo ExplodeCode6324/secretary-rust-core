@@ -34,6 +34,8 @@
 
 原 Issue #4 保持关闭。#5 按[验收索引](../../architecture/acceptance/index.zh-CN.md)拆到独立条件、实际入口、保护和恢复。产品、真实协议前缀、在线效果、同盘故障、格式迁移与部署均 NOT_TESTED。未启动实验。
 
+初轮 ba05459 相对 8addee0，Claude Code 与 agy 分别核对两种语言的补充差异，agy 综合结论 CHANGES_REQUIRED。新增布局时漏掉 ModelLimits.valid_until，旧能力快照可能越期。已恢复，T02-01 补装配与提交时效边界，T02-13 补轮内工具组。明确 Main 定位、任务材料位置、单次调用与累计额度，统一初态和 PR 引用。对照 v6 三份字段表，另两处替换为 Residency.owner 区分会话与执行、Work.registered_at 与接受回执分离登记和承诺。
+
 [i]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/4
 [w]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/5
-[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pulls?q=head%3Acodex%2Fissue4-wp02-supplement
+[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/10

@@ -34,6 +34,8 @@ Claude Code advice and independent then consolidated agy review passed the plan.
 
 Keep #4 closed. #5 expands the [index](../../architecture/acceptance/index.en.md) into predicates, real entry points, protection and recovery. Product, live prefix checks, online outcomes, shared-disk failures, migrations and deployment remain NOT_TESTED. No experiments started.
 
+Initial review of ba05459 against 8addee0 covered the supplement diff separately in both languages with Claude Code and agy. Consolidated agy verdict CHANGES_REQUIRED. Adding layout had dropped ModelLimits.valid_until, risking stale capabilities. Restored expiry with T02-01 assembly and commit boundaries and added intra-turn groups to T02-13. Clarified Main ownership, task material placement, per-call and cumulative limits, initial state and PR references. Compared all three v6 field tables. The other substitutions use Residency.owner for session or execution and separate Work.registered_at from the commitment receipt.
+
 [i]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/4
 [w]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/5
-[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pulls?q=head%3Acodex%2Fissue4-wp02-supplement
+[pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/10

@@ -15,7 +15,7 @@ Work in parallel by file. Share conscious_update → Work.accept, separate turns
 
 Recheck WP01 and pinned legacy code, separating evidence, counterexamples and untested behavior. Record decisions, boundaries and recovery cases for A1–A6, the six B items and R1–R5. Check bilingual fields, links, diagrams, case IDs, legacy mappings and diffs. Obtain Claude Code advice first, then independent agy judgment and synthesis. Provide a PR and handoff references for Master review. This round has no merge authorization.
 
+Check remote main against the stated base first. For B8 package 2 owns intake and assessment, package 3 owns dispatch and A1 cases. Recompute the subjects and denominators of 89.36%, 5.76%, 51.84% and 127×.
+
 [i]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/4
 [w]: https://github.com/ExplodeCode6324/secretary-rust-core/issues/5
-
-Check remote main against the stated base first. For B8 package 2 owns intake and assessment, package 3 owns dispatch and A1 cases. Recompute the subjects and denominators of 89.36%, 5.76%, 51.84% and 127×.
