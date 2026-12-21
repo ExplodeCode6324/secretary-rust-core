@@ -20,6 +20,8 @@ Supervisor consumes time-bounded probes, progress and real failures on a separat
 | Unknown effect B06 | Block duplicates, conflicting writes and dependent settlement. Allow queries, unrelated timers and Main | Action checks before and after state, trusted receipts or evidence in the same session for none, partial or full effect |
 | Unknown process A07 B08 | Keep leases even with known effects. Allow observation and control | Action verifies liveness or stop by launch identity. Execution reconciles the session. Release after all related risks clear |
 
+**N13 · Scope / Execution (A03, B06, B08, extending T07, T09).** On permanent contact loss list verification history, unresolved targets and holds through the administrative interface. Reject stale or unauthorized discontinuation. Restart after Master confirms Discontinued. Check that task closure is possible, original effect remains unknown, resending with a different key fails and work on an independent root completes. After late proof clears risk verify Scope lifts the fence without repeating the original action. See [runtime](runtime.en.md).
+
 ## Minimum client contract
 
 The local process serves authenticated, versioned requests and an event stream. Version one uses length-prefixed UTF-8 JSON over a restricted local socket. TUI, automation and benchmark share application entry points. If the socket fails the launcher still reads stderr, exit cause and version. The domain owner grants administrative rights and separate read-only observer rights. No public listener.

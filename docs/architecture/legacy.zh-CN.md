@@ -16,7 +16,7 @@
 | 04 成功响应 | 保留 · A02 | Call 完整保存成功响应后才按稳定身份执行工具。断电后复用已存响应，已执行工具查原回执。 |
 | 05 模型重试 | 重写 · B01 B02a B02b P03 | Call 跨重启累计尝试。只有可安全重复的暂时失败才有界退避。预算让出、授权拒绝、容量不足和发送结果未知分流，废弃固定三次及全会话阻断。 |
 | 06 审批 | 重写 · A03 A05 | Approval 按展示摘要、范围、目标与修订核验。默认放行，显式严格模式内置逐项批准，取消“记住”旁路。变更后旧授权不能派发。 |
-| 07 未决效果 | 保留 · A03 B06 | Action 保留目标前后证据和核查入口。核实写入或未生效才能据此推进。部分生效单列，未验证裁定不证明可重试。存活未知仍占用相关资源。 |
+| 07 未决效果 | 重写 · A03 B06 | Action 保留目标前后证据和核查入口。核实写入或未生效才能据此推进。部分生效单列，未验证裁定不证明可重试。存活未知仍隔离相关资源。允许 Master 终止跟进，保留未知，禁止据此宣告正常结算。 |
 | 08 进程启动 | 重写 · A03 A07 | Action 先记尝试与可用身份，Execution 按尝试绑定后到的原生会话。无可靠未启动证明就先核查。删专用启动帧要求，退出码不能证明目标效果。 |
 | 09 执行根 | 保留 · A03 | Execution 冻结 Scope 修订和根。编辑仅影响后续执行，冲突检测仍覆盖占用的旧根，禁止并发冲突写。 |
 | 10 隔离 | 保留 · A03 A07 B07 | Scope 与 Executor 在两档下均须落实边界。拒绝越界、链接逃逸及访问其他工作区、Core 私有数据、凭据或受保护服务。声明不明不能当作隔离达标。 |
@@ -45,7 +45,7 @@
 |---|---|
 | Input · ACCEPTED / CLAIMED / HANDLED / WITHDRAWN | Main 受理后可认领或撤回。绑定 Turn 后按原检查点继续，处理证据落盘才结清。已认领后撤回只限制原文并触发复核，已有外效仍须核查。 |
 | Execution · CREATED / READY / DISPATCHING / RUNNING | Execution 创建即 Ready。通过复查并登记启动 Action 同笔转 Running。启动是否送达查该 Action，重启只查同次尝试。 |
-| Execution · WAIT_PRECONDITION / WAIT_DECISION / WAIT_AUTH / RESULT_UNKNOWN / CANCEL_REQUESTED | Waiting 保存条件、决策、授权或待核依赖。取消是控制请求。分别等有效观察、用户决定、有效授权、核查或停机证据。取消与完成竞态查实际结果。 |
+| Execution · WAIT_PRECONDITION / WAIT_DECISION / WAIT_AUTH / RESULT_UNKNOWN / CANCEL_REQUESTED | Waiting 保存条件、决策、授权或待核依赖。取消是控制请求，需等确认时才进入 Waiting。分别等有效观察、用户决定、有效授权、核查或停机证据。取消与完成竞态查实际结果。 |
 | Execution · SUCCEEDED / FAILED / CANCELLED / EXPIRED | Finished 保留结果及原因。核验交付、明确失败或取消生效。过期在派发前可按取消处置，派发后须核查取消与效果，继续工作另建关联执行。 |
 | Operation · PREPARED / WAIT_AUTH / AUTHORIZED | Action 的 Planned 加审批依据。授权有效仍需派发前复查。未派发可中止并作废授权。纯本地变更可同笔结算。 |
 | Operation · DISPATCHED / RESULT_UNKNOWN / SUCCEEDED / FAILED / CANCELLED | InFlight 后按证据结算或进入 Reconciling。已知结果归 Settled，派发前撤销归 Aborted。效果与进程独立取证。删除旧授权恢复及 World 重派兼容边。 |

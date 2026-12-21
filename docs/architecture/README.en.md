@@ -11,7 +11,7 @@
 | Which record is authoritative across power failure or replacement? | [Authority, transactions, history, settings and restore](storage.en.md) · 1, 2, 9 |
 | When can originals leave a request and who keeps commitments? | [Memory, residency and request budget](memory.en.md) · 3, 4, 7, 10 |
 | How does a call, delegation or wake complete? | [Runtime, state machines and evidence](runtime.en.md) · 5, 6, 11 |
-| What still works during faults and how is recovery proven? | [Faults, clients and N01–N12](acceptance.en.md) · 5, 8, 11 |
+| What still works during faults and how is recovery proven? | [Faults, clients and N01–N13](acceptance.en.md) · 5, 8, 11 |
 | Which guarantees carry forward? | [26 legacy rules and 8 machine families](legacy.en.md) |
 
 ## Process and dependencies
