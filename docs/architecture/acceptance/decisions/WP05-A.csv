@@ -1,5 +1,5 @@
 case_id,stem,row,entry,variant,cut,lane,profile,wp,result
-T02-02,send_save_cut,a01,save,live,after_save,c,normal,wp05,NOT_TESTED
+T02-02,send_save_cut,a01,save,live,after_save,l,normal,wp05,NOT_TESTED
 T02-01,slot_limits_age,a02,prepare,same,none,c,normal,wp05,NOT_TESTED
 T02-01,slot_limits_age,a02,prepare,wire,none,c,normal,wp05,NOT_TESTED
 T02-01,slot_limits_age,a02,prepare,endpoint,none,c,normal,wp05,NOT_TESTED

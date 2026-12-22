@@ -2,7 +2,7 @@
 
 [WP05](WP05.zh-CN.md) · [English](WP05-B.en.md) · [运行模板](WP05-B.csv) · [条件对](WP05-B-pairs.csv) · [路由](../routes.md)
 
-**全部 NOT_TESTED。** [首批场景](../foundation.zh-CN.md)、[续接](../continuation.zh-CN.md)与[跨阶段](../index.zh-CN.md)共 11 个编号。36 组、315 个模板、185 个局部对照目标。按 WP03 合并版 `45470b6` 行号核对 v7 合同。每组标题列出原文行号。
+**全部 NOT_TESTED。** [首批场景](../foundation.zh-CN.md)、[续接](../continuation.zh-CN.md)与[跨阶段](../index.zh-CN.md)共 11 个编号。36 组、315 个模板、185 个局部对照目标。按 #11 合并版 `45470b6` 行号核对 v7 合同。每组标题列出原文行号。
 
 | 来源 | 落点 |
 |---|---|

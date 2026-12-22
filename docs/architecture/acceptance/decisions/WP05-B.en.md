@@ -2,7 +2,7 @@
 
 [WP05](WP05.en.md) · [中文](WP05-B.zh-CN.md) · [Run templates](WP05-B.csv) · [Condition pairs](WP05-B-pairs.csv) · [Routes](../routes.md)
 
-**All NOT_TESTED.** Eleven IDs across [foundation](../foundation.en.md), [continuation](../continuation.en.md) and [cross-stage checks](../index.en.md). 36 groups, 315 templates and 185 local comparisons. Group headings give v7 source lines at WP03 merge `45470b6`.
+**All NOT_TESTED.** Eleven IDs across [foundation](../foundation.en.md), [continuation](../continuation.en.md) and [cross-stage checks](../index.en.md). 36 groups, 315 templates and 185 local comparisons. Group headings give v7 source lines at #11 merge `45470b6`.
 
 | Source | Groups |
 |---|---|

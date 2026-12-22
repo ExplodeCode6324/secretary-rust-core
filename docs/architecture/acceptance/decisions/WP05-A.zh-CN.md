@@ -6,7 +6,7 @@
 
 按 Core 45470b6 的原文行号查 · [P](../../modules/provider.zh-CN.md) · [F](../../contracts/fields-runtime.zh-CN.md) · [D](../../system/persistence.zh-CN.md) · [R](../../system/recovery.zh-CN.md) · [C](../../modules/context.zh-CN.md) · [S](../../modules/settings.zh-CN.md) · [A](../../modules/agent-runtime.zh-CN.md) · [K](../../contracts/client-api.zh-CN.md) · [M](../../contracts/measurement.zh-CN.md)
 
-独立测试执行者按 WP03 第 17–20 行从 a01 开始，随后 a12–a13、a17–a18、a25、a31–a32。a01 单列真实服务，其余用可控对端，均经生产 Call、适配器、真实 Store 与冷开。CSV 的 c 代表 Core 测试，真实与受控证据分报。只验协议与系统行为，不做记忆量化。测试宿主准备合法前态、时钟、故障、隔离副本及接收见证。fixture 须已获准、隔离并分权。benchmark 执行器只投题和从授权日志读取状态及已发布答复。
+独立测试执行者先在受控端核 b07、b26、b31、b34 和 a12–a13，再经授权演示真实 a01，随后核 a17–a18、a25 和 a31–a32。按 WP03 第 7–8、17–20 行，lane 为 l 的 a01 走真实服务，其余 c 走受控对端。均经生产 Call、适配器、真实 Store 与冷开。只验协议与系统行为，不做记忆量化。测试宿主准备合法前态、时钟、故障、隔离副本及接收见证。fixture 须已获准、隔离并分权。benchmark 执行器只投题和从授权日志读取状态及已发布答复。
 
 - 各组三数为局部目标、配对行、运行行。variant 前缀、cut、profile 取笛卡尔积，缺省无前缀、none、normal。cut 在帧例表示位置。↔ 依次单改，+ 为边界或复验。按 WP04 规则由前九列生成测试名，两端须同组、同维度、不同变体。按 pair_id 去重，分类沿用 WP04，状态、取证与静态对照不直接计运行期条件。a06 分块和 a08 仅在生产支持时适用。
 - 独立副本固定授权、有效窗口、工具和计量，交互用检查点，维护用冻结段。默认 retry_limit=1，初始可发两次，UTC 准备时刻 t，截止 t+1000 ms，能力比截止更晚到期。单测能力时将截止移远。每个边界用可表示的一拍。受控对端记请求体、顺序和次数，另核本地发送。实服远端不可见项标 UNKNOWN，不能用许可数代收件数。私有证据保存首错、原槽、原件、修订、尝试、扣额、余额、用量与停止原因，普通日志不写正文和认证。
@@ -179,7 +179,7 @@ a14 取 `proven ∧ transient ∧ attempts_left ∧ before_deadline ∧ backoff_
 
 `master_renew` ↔ `resume`, `quota`, `replan`, `retry`, `window` · + `renew_then_revoked`, `renew_other_wait`, `renew_smaller_cap`, `renew_larger_policy` × variant (`on_reopen`, `on_send`) · 5 / 10 / 20
 
-前一步已有成功工具回执，下一步 Prepared 离线到期。重开及尝试发送都应 ExpiredUnsent。核原 Input、Turn 或作业、步骤、回执、认领与累计实耗不动。仅代次推进，新截止取新准备时刻加有效时长，次数上限不扩大。原工具零重跑，后继经正常守卫只发一次。
+WP05 从无工具的合法首步 Prepared 离线到期开始。重开及尝试发送分别核 ExpiredUnsent。仅在合法所有者依据齐备时核 Call 侧唯一前驱、决定回执、新 Prepared 和截止同笔，保留原步骤和累计实耗，仅代次推进，新截止取新准备时刻加有效时长，次数上限不扩大。后继经正常守卫只发一次。缺所有者时记录未测，不造回执。WP06 必须另用前一步已有真实成功工具回执的下一步重跑，核 Input、Turn、认领、回执和扣额，原工具零重跑。作业按所有者接入复验。
 
 ### a26 · T02-17 · `renew` · P62–65 F15–16,39 R13
 

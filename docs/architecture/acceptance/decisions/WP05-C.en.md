@@ -13,9 +13,11 @@ The independent test author freezes observable outcomes first. Archive controlle
 
 ## Whole-system paths
 
+Path 1 uses only the live [a01](WP05-A.en.md) name `t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05`. c01, c10, c12, c21 and c22 refer to checkpoints only, within normal visibility. Never file live results under those c templates or send another request. All 497 C inputs and paths 2–6 use controlled peers.
+
 | Order and cases | Action and fault | Expected evidence and recovery |
 |---|---|---|
-| 1 · c01 c10 c12 c21 c22 | Make one approved live streaming request without tools. Capture requested and available served identity, payload reference, native stop, usage and first and last frames. Stop after Saved commits. Cold open and reuse the original slot twice | One slot, intent, actual request and saved response. Both reuses link to original success. Expect 1 reception total and 0 additional on reuse. Verify independently at the receiver or mark receipt count UNKNOWN. Match bytes and digest. No tool or public answer |
+| 1 · a01 · c01 c10 c12 c21 c22 | Make one approved live streaming request without tools. Capture requested and available served identity, payload reference, native stop, usage and first and last frames. Stop after Saved commits. Cold open and reuse the original slot twice | One slot, intent, actual request and saved response. Both reuses link to original success. Expect 1 reception total and 0 additional on reuse. Verify independently at the receiver or mark receipt count UNKNOWN. Match bytes and digest. No tool or public answer |
 | 2 · c19 c21 c23 | Cut power before intent commit, after intent before transport, after reception before save and after save before receipt. Reopen by original key | Counts at interruption are 0, 0, 1, 1. In the second case even host knowledge of zero cannot replace an original attempt check. In cases two and three unresolved work becomes Uncertain without resend. In case one recheck guards only after proven absence of intent. In case four reuse only. Never reconstruct a send permit |
 | 3 · c09 c12 c22 c23 | Disconnect after receiving A once. Separately omit the last frame and leave cancellation unconfirmed. Pass the new-send deadline. Let independent B complete once. Reopen and check A | One reception each. No replacement, tool or double debit for A. Count queries separately. Save a matching complete late result once. Wait for human action without lookup. After explicit abandonment late evidence only appends. In a separate baseline permit another attempt on the same slot only after proven transient nonacceptance and all other checks |
 | 4 · c03–c08 c15–c20 | Revoke send permission before intent. Separately revoke a transitive source, read or output grant between saved-output pages. Read unrelated U concurrently | First case 0 receptions. Revalidate configuration and guards after repair. Second case 1 reception. Halt further disclosure and invalidate old proof. U remains readable. Retake the view on regrant without another model request. Verify isolation of delivered copies |
@@ -54,7 +56,7 @@ Targets / pairs / inputs · 6 / 12 / 14 · cut `none` · profile `normal` `fixtu
 
 `complete` `preflight_rejected` `aborted` `unobserved` `invalid` `judge_error` `known_fail`
 
-Check each denominator against the synthetic ledger below. Missing evidence affects only the dependent judgment. A known failure is judgeable. Unknown cannot count as failure, pass or zero.
+Check each denominator against the synthetic ledger above. Missing evidence affects only the dependent judgment. A known failure is judgeable. Unknown cannot count as failure, pass or zero.
 
 ### c03 · FX-19 · `isolation` · FX38 F14–16 P34
 
