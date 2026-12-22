@@ -2,6 +2,8 @@
 
 [Case rules](index.en.md) · [中文](operations.zh-CN.md) · [Dispatch](dispatch.en.md) · [Feedback](continuation.en.md)
 
+Check local actions, reads and reachable controls in [WP06](decisions/WP06-C.en.md) first. Integrate according to the [schedule](routes.md) and [issue inventories](index.en.md). All NOT_TESTED.
+
 ## T07 · WP06 local → WP08 → M2 → M3 · N06 N13 N18 N24
 
 Test notices locally first. Once tasks are connected use observable writes in an isolated directory with an independent control target. Validate external sends only on an authorized test channel with receipt evidence. The [dispatch suite](dispatch.en.md) covers corrections, allowances and partial fulfillment.

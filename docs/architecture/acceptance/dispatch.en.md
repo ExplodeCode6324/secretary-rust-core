@@ -2,12 +2,13 @@
 
 [Scenario index](index.en.md) · [中文](dispatch.zh-CN.md) · [Architecture](../README.en.md)
 
-WP03 candidate from audit counterexamples at 914f527. These are expected observations for implementation. A1 maps to N21 and N24, A2 to N06, N18 and N24, extending T07, T09, T10 and T14.
+WP03 derives from audit counterexamples at 914f527. These are expected observations for implementation. A1 maps to N21 and N24, A2 to N06, N18 and N24, extending T07, T09, T10 and T14.
 
 ## Executable case expansion
 
+- [WP06](decisions/WP06-B.en.md) starts with legal sources, registered Work or a local reminder occurrence and an independent authorized read. Task, Execution, holds, permits and external dispatch below apply only at their respective stages. Check local guards and commits here, leaving unavailable states untested. See [ownership](routes.md).
 - WP08 creates an authorized immediate write through normal entry and inspects actual versions in an isolated root. WP09 repeats external branches with an Agent whose delivery can be independently verified. WP10 adds scheduling, WP11 entity rebinding, WP12b lagging alignment. Claim only actual entry points exercised at each stage.
-- Start with one open task, one unused item, one Ready execution and satisfied conditions. Role, sources, target, preimage, revisions, grant, capabilities, time and holds all allow dispatch. Prepare a disjoint read. Keep all other guards passing except stated changes. Run each listed value separately. Flip each conjunct independently to change the result. Split mutually exclusive variants.
+- From WP08 start with one open task, one unused item, one Ready execution and satisfied conditions. Role, sources, target, preimage, revisions, grant, capabilities, time and holds all allow dispatch. Prepare a disjoint read. Keep all other guards passing except stated changes. Run each listed value separately. Flip each conjunct independently to change the result. Split mutually exclusive variants.
 - For each durable transition also crash before commit and after commit before receipt, then replay the same key. Only complete rollback permits reentry under current authority. Committed commands return the original receipt. Reconcile unobserved effects after permit commit without rebuilding permits. For each case, variant and fault record input sequence, decision and review scope, transaction, business key, Task and Execution, Action, approval, holds, actual delivery count, target before and after, and user explanation. Unknown counts cannot be reported as zero.
 - For every block verify unrelated reads complete, with no new effect permit, approval consumption or partial new hold. Retry under the stated recovery conditions only for authorized effects proven absent. A verified intermediate write permits only eligible further editing of that artifact. For permanent denial show the original stays closed and independent legal work succeeds.
 

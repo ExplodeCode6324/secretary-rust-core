@@ -4,6 +4,8 @@
 
 **Goal.** Deliver a usable Secretary path at WP06. Bring forward the minimum WP07 input, single Main, acceptance receipt, text interaction, window assembly and readback. Main binds through role interfaces without Runtime depending on Main policy. Start Work with durable records, evidence and open queries. Semantic maintenance follows separately. Extend the same process and production entry to M1.
 
+Use the [WP06 sequence](decisions/WP06.en.md) and [fault inventory](decisions/WP06-D.en.md). Report three results separately. All NOT_TESTED.
+
 ## Prerequisite evidence
 
 - WP04 writes through normal commands, reopens after a crash, reconciles receipts by key, pages authorized originals and diagnoses missing objects. Run storage portions of T01, T06 and T12. These alone establish no model readiness.

@@ -1,12 +1,12 @@
 # 逐族排期 / Schedule by family
 
-[验收与分工](index.zh-CN.md) · [Acceptance and roles](index.en.md) · [WP04 中文](decisions/WP04.zh-CN.md) · [WP04 English](decisions/WP04.en.md) · [WP05 中文](decisions/WP05.zh-CN.md) · [WP05 English](decisions/WP05.en.md)
+[验收与分工](index.zh-CN.md) · [Acceptance and roles](index.en.md) · [WP04 中文](decisions/WP04.zh-CN.md) · [WP04 English](decisions/WP04.en.md) · [WP05 中文](decisions/WP05.zh-CN.md) · [WP05 English](decisions/WP05.en.md) · [WP06 中文](decisions/WP06.zh-CN.md) · [WP06 English](decisions/WP06.en.md)
 
 [WP02 v7](https://github.com/ExplodeCode6324/secretary-rust-core/tree/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture) · 284 families · **NOT_TESTED**
 
-已定版 04 存储、05 调用和 04+ 在两批的观测部分。后续列均待各批定版。两种语言共用一张归属表，防止变更不同步。点编号或 EN 进入对应套表，按稳定 ID 查原行。依次验可达部分，末项收齐全行证据。04+ 每个模块接入或改动都验，upgrade 由首次真实格式升级的 Issue 补测。判断位置含内部观察点，从正常入口触达。测试词根与各批清单的结构化列关联。逐阶段报告证据。
+04–15 全队列验收设计定版。另见[后续执行规则](decisions/Series.zh-CN.md)和[升级](decisions/Upgrade.zh-CN.md)。两种语言共用一张归属表，防止变更不同步。点编号或 EN 进入对应套表，按稳定 ID 查原行。依次验可达部分，末项收齐全行证据。04+ 每个模块接入或改动都验，upgrade 由首次真实格式升级的 Issue 补测。判断位置含内部观察点，从正常入口触达。测试词根与各批清单的结构化列关联。逐阶段报告证据。
 
-Finalized portions cover 04 storage, 05 calls and 04+ observation at both stages. Later assignments are provisional. One bilingual table keeps assignments synchronized. Follow the ID or EN to the suite and look up the stable ID. Check reachable parts in order and collect evidence for the whole row at the final stage. Repeat 04+ at every module addition or change. The first real format upgrade Issue owns upgrade. Reach internal observation points through normal callers. Join stems to each stage’s structured manifest columns. Keep evidence separate by stage.
+Acceptance design finalized for 04–15. See [later execution rules](decisions/Series.en.md) and [upgrade](decisions/Upgrade.en.md). One bilingual table keeps assignments synchronized. Follow the ID or EN to the suite and look up the stable ID. Check reachable parts in order and collect evidence for the whole row at the final stage. Repeat 04+ at every module addition or change. The first real format upgrade Issue owns upgrade. Reach internal observation points through normal callers. Join stems to each stage’s structured manifest columns. Keep evidence separate by stage.
 
 ## T01 · 13
 

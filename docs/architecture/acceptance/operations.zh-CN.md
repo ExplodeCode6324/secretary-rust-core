@@ -2,6 +2,8 @@
 
 [用例总则](index.zh-CN.md) · [English](operations.en.md) · [派发](dispatch.zh-CN.md) · [转达](continuation.zh-CN.md)
 
+[WP06](decisions/WP06-C.zh-CN.md) 先验本地动作、读取和可达控制。后续按[排期](routes.md)和[各单清单](index.zh-CN.md)联验。全部 NOT_TESTED。
+
 ## T07 · WP06 本地 → WP08 → M2 → M3 · N06 N13 N18 N24
 
 本地先测通知。任务接通后用隔离目录中的可核写入，并以另一个独立目标作对照。对外发送只在有授权且有收件证明的测试渠道验证。[派发组](dispatch.zh-CN.md)覆盖更正、次数和部分履约。
