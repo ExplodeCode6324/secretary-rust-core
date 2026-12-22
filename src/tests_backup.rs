@@ -1811,3 +1811,318 @@ row! {
         assert_eq!(p.read(&r_next.source_id, 0, 64).unwrap().bytes, b"post-recovery-entry", "{n}: next write/read");
     };
 }
+
+// -------------------------------------------- edgeBackup coverage follow-up
+
+row! {
+    t01_07_concurrent_manifest_a35_backup_repo_parent_overlap_wp04 => |n| {
+        let (fx, store) = Fx::new();
+        let r = fx.p(&store).append(C, t(), Some(x())).unwrap();
+        let s0 = store.status().unwrap();
+        let good_repo = fx.ws.path().join("good_repo");
+        let b1 = store.backup(&good_repo).unwrap();
+
+        // Self directory overlap: root.starts_with(&dir.root) && dir.root.starts_with(&root).
+        assert_eq!(store.backup(&fx.dir).err(), Some(Error::Domain), "{n}: repo == live dir");
+        assert!(!fx.dir.join(".capture").exists() && !fx.dir.join("current").exists(), "{n}: live dir untouched on self");
+
+        // Nested child overlap: root.starts_with(&dir.root).
+        let nested = fx.dir.join("nested_repo");
+        assert_eq!(store.backup(&nested).err(), Some(Error::Domain), "{n}: repo inside live dir");
+        assert!(!nested.exists(), "{n}: nested repo not created");
+
+        // Parent directory overlap: dir.root.starts_with(&root).
+        let parent = fx.dir.parent().unwrap().to_path_buf();
+        assert_eq!(store.backup(&parent).err(), Some(Error::Domain), "{n}: repo is parent of live dir");
+        assert!(!parent.join(".capture").exists() && !parent.join("current").exists(), "{n}: parent untouched");
+
+        assert_eq!(store.status().unwrap(), s0, "{n}: live status unchanged");
+        assert_eq!(Backup::open(&good_repo).unwrap().manifest(), b1.manifest(), "{n}: prior good backup preserved");
+        let b2 = store.backup(&good_repo).unwrap();
+        assert_eq!(fx.p(&store).read_backup(&b2, &r.source_id, true).unwrap(), x(), "{n}: subsequent backup ok");
+    };
+
+    t01_07_concurrent_manifest_a35_backup_repo_privacy_and_nonempty_wp04 => |n| {
+        let (fx, store) = Fx::new();
+        let r = fx.p(&store).append(C, t(), Some(x())).unwrap();
+
+        // Empty caller-supplied non-private directory is tightened to 0o700 and initialized.
+        let empty_pub = fx.ws.path().join("empty_pub");
+        fs::create_dir(&empty_pub).unwrap();
+        fs::set_permissions(&empty_pub, fs::Permissions::from_mode(0o755)).unwrap();
+        let b_empty = store.backup(&empty_pub).unwrap();
+        assert_eq!(
+            fs::metadata(&empty_pub).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "{n}: empty non-private dir tightened to 0o700"
+        );
+        assert_eq!(Backup::open(&empty_pub).unwrap().manifest(), b_empty.manifest(), "{n}: empty repo verified");
+
+        // Non-empty non-private directory is rejected without tightening or deleting files.
+        let nonempty_pub = fx.ws.path().join("nonempty_pub");
+        fs::create_dir(&nonempty_pub).unwrap();
+        fs::set_permissions(&nonempty_pub, fs::Permissions::from_mode(0o755)).unwrap();
+        let keep = nonempty_pub.join("keep.txt");
+        fs::write(&keep, b"unrelated-caller-file").unwrap();
+        assert_eq!(store.backup(&nonempty_pub).err(), Some(Error::Domain), "{n}: nonempty non-private rejected");
+        assert_eq!(
+            fs::metadata(&nonempty_pub).unwrap().permissions().mode() & 0o077,
+            0o055,
+            "{n}: rejected dir mode preserved"
+        );
+        assert_eq!(fs::read(&keep).unwrap(), b"unrelated-caller-file", "{n}: unrelated file preserved");
+        assert!(!nonempty_pub.join(".capture").exists() && !nonempty_pub.join("current").exists(), "{n}: no repo artifacts");
+
+        // Existing valid backup repo with widened permissions rejects new backup and preserves prior good backup.
+        let snap1 = b_empty.manifest().snapshot_id.clone();
+        fs::set_permissions(&empty_pub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.backup(&empty_pub).err(), Some(Error::Domain), "{n}: widened existing repo rejected");
+        assert_eq!(fs::read_to_string(empty_pub.join("current")).unwrap(), snap1, "{n}: current preserved");
+        fs::set_permissions(&empty_pub, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Backup::open(&empty_pub).unwrap().manifest(), b_empty.manifest(), "{n}: prior backup intact");
+        let b_after = store.backup(&empty_pub).unwrap();
+        assert_eq!(fx.p(&store).read_backup(&b_after, &r.source_id, true).unwrap(), x(), "{n}: follow-up backup ok");
+    };
+
+    t01_07_concurrent_manifest_a35_backup_repo_existing_marker_or_db_wp04 => |n| {
+        let (fx, store) = Fx::new();
+        fx.p(&store).append(C, t(), Some(x())).unwrap();
+
+        // Private dir containing an existing `active` marker is refused untouched.
+        let with_active = fx.ws.path().join("with_active");
+        fs::create_dir(&with_active).unwrap();
+        fs::set_permissions(&with_active, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(with_active.join(ACTIVE), b"existing-active-marker").unwrap();
+        assert_eq!(store.backup(&with_active).err(), Some(Error::Domain), "{n}: existing active marker refused");
+        assert_eq!(fs::read(with_active.join(ACTIVE)).unwrap(), b"existing-active-marker", "{n}: active untouched");
+        assert!(!with_active.join(".capture").exists() && !with_active.join("current").exists(), "{n}: no artifacts");
+
+        // Private dir containing an existing `core.sqlite3` is refused untouched.
+        let with_db = fx.ws.path().join("with_db");
+        fs::create_dir(&with_db).unwrap();
+        fs::set_permissions(&with_db, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(with_db.join(DB), b"existing-db-bytes").unwrap();
+        assert_eq!(store.backup(&with_db).err(), Some(Error::Domain), "{n}: existing db refused");
+        assert_eq!(fs::read(with_db.join(DB)).unwrap(), b"existing-db-bytes", "{n}: db untouched");
+        assert!(!with_db.join(".capture").exists() && !with_db.join("current").exists(), "{n}: no artifacts");
+
+        // Hard-linked `.capture` lease (nlink != 1) is refused and preserves prior good backup.
+        let repo = fx.ws.path().join("lease_repo");
+        let b1 = store.backup(&repo).unwrap();
+        let snap1 = b1.manifest().snapshot_id.clone();
+        let alias = fx.ws.path().join("capture_alias");
+        fs::hard_link(repo.join(".capture"), &alias).unwrap();
+        assert_eq!(store.backup(&repo).err(), Some(Error::Domain), "{n}: hard-linked .capture refused");
+        assert_eq!(fs::read_to_string(repo.join("current")).unwrap(), snap1, "{n}: current preserved");
+        assert_eq!(Backup::open(&repo).unwrap().manifest(), b1.manifest(), "{n}: prior backup intact");
+        fs::remove_file(&alias).unwrap();
+        let b2 = store.backup(&repo).unwrap();
+        assert_ne!(b2.manifest().snapshot_id, snap1, "{n}: subsequent backup succeeds after unlinking alias");
+    };
+
+    t01_07_concurrent_manifest_a35_backup_repo_wrong_domain_reuse_wp04 => |n| {
+        let (fx1, store1) = Fx::new();
+        let (fx2, store2) = Fx::new();
+        let r1 = fx1.p(&store1).append(C, t(), Some(x())).unwrap();
+        let _r2 = fx2.p(&store2).append(C, u(), None).unwrap();
+        let s2 = store2.status().unwrap();
+
+        let repo = fx1.ws.path().join("domain1_repo");
+        let b1 = store1.backup(&repo).unwrap();
+        let snap1 = b1.manifest().snapshot_id.clone();
+
+        // Wrong-domain reuse is rejected without touching fx1's snapshot or fx2's state.
+        assert_eq!(store2.backup(&repo).err(), Some(Error::Domain), "{n}: wrong-domain repo reuse refused");
+        assert_eq!(fs::read_to_string(repo.join("current")).unwrap(), snap1, "{n}: fx1 current preserved");
+        assert_eq!(Backup::open(&repo).unwrap().manifest(), b1.manifest(), "{n}: fx1 manifest preserved");
+        assert_eq!(store2.status().unwrap(), s2, "{n}: fx2 live status unchanged");
+        assert_eq!(fx1.p(&store1).read_backup(&b1, &r1.source_id, true).unwrap(), x(), "{n}: fx1 read_backup ok");
+
+        // fx1 can still publish a follow-up backup to its own repo.
+        let b1_next = store1.backup(&repo).unwrap();
+        assert_ne!(b1_next.manifest().snapshot_id, snap1, "{n}: fx1 follow-up backup published");
+    };
+
+    t01_07_concurrent_manifest_a37_backup_pointer_and_manifest_fields_wp04 => |n| {
+        let (fx, _, _, repo) = setup_backup_repo();
+        let detached = fx.ws.path().join("detached_fields");
+        let (snap_dir, snap_id) = clone_repo(&repo, &detached);
+
+        // Invalid `current` pointer (not an issued_id).
+        rewrite_keep_mode(&detached.join("current"), b"not-an-issued-id");
+        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: non-issued current pointer");
+        rewrite_keep_mode(&detached.join("current"), snap_id.as_bytes());
+        assert!(Backup::open(&detached).is_ok(), "{n}: restored current");
+
+        // Bad decoder_version.
+        let mp = snap_dir.join("manifest.json");
+        let orig_m = fs::read(&mp).unwrap();
+        let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
+        m.insert("decoder_version".into(), json!(2));
+        rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
+        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: decoder_version != 1");
+        rewrite_keep_mode(&mp, &orig_m);
+
+        // Bad format string.
+        let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
+        m.insert("format".into(), json!("whole-v2"));
+        rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
+        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: format != whole-v1");
+        rewrite_keep_mode(&mp, &orig_m);
+
+        // Tampered FORMAT.txt contents.
+        let fmt_path = snap_dir.join("FORMAT.txt");
+        let orig_fmt = fs::read(&fmt_path).unwrap();
+        rewrite_keep_mode(&fmt_path, b"corrupted format notes");
+        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: FORMAT.txt mismatch");
+        rewrite_keep_mode(&fmt_path, &orig_fmt);
+
+        assert!(Backup::open(&detached).is_ok(), "{n}: restored detached copy verifies");
+        assert!(Backup::open(&repo).is_ok(), "{n}: pristine repo untouched");
+    };
+
+    t01_07_concurrent_manifest_a36_backup_header_and_file_guards_wp04 => |n| {
+        let (fx, _, _, repo) = setup_backup_repo();
+
+        // 1. Symlinked object triggers O_NOFOLLOW (e.kind() != NotFound -> Error::Storage).
+        let det_sym = fx.ws.path().join("detached_symlink");
+        let (sym_snap, _) = clone_repo(&repo, &det_sym);
+        let target_obj = sym_snap.join("objects").join(sha(x()));
+        let outside = fx.ws.path().join("outside_target");
+        fs::write(&outside, x()).unwrap();
+        fs::remove_file(&target_obj).unwrap();
+        std::os::unix::fs::symlink(&outside, &target_obj).unwrap();
+        assert_eq!(Backup::open(&det_sym).err(), Some(Error::Storage), "{n}: symlinked object -> Storage");
+
+        // 2. Hard-linked object (meta.nlink() != 1 -> Error::CorruptObject).
+        let det_link = fx.ws.path().join("detached_hardlink");
+        let (link_snap, _) = clone_repo(&repo, &det_link);
+        let link_obj = link_snap.join("objects").join(sha(x()));
+        let alias = fx.ws.path().join("obj_alias");
+        fs::hard_link(&link_obj, &alias).unwrap();
+        assert_eq!(Backup::open(&det_link).err(), Some(Error::CorruptObject), "{n}: hard-linked object -> CorruptObject");
+        fs::remove_file(&alias).unwrap();
+        assert!(Backup::open(&det_link).is_ok(), "{n}: unlinked object verifies");
+
+        // 3. Non-SQLite header bytes (with matching database_digest -> Error::Domain).
+        let det_hdr = fx.ws.path().join("detached_bad_hdr");
+        let (hdr_snap, _) = clone_repo(&repo, &det_hdr);
+        let db_path = hdr_snap.join(DB);
+        let mp = hdr_snap.join("manifest.json");
+        let orig_db = fs::read(&db_path).unwrap();
+        let orig_m = fs::read(&mp).unwrap();
+        let fake_db = b"NOT-SQLITE-HEADER-0123456789";
+        rewrite_keep_mode(&db_path, fake_db);
+        let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
+        m.insert("database_digest".into(), json!(sha(fake_db)));
+        rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
+        assert_eq!(Backup::open(&det_hdr).err(), Some(Error::Domain), "{n}: invalid SQLite magic header");
+
+        // 4. WAL journal version bytes [2, 2] at header[18..20] (with matching database_digest -> Error::Domain).
+        let mut wal_db = orig_db.clone();
+        wal_db[18] = 2;
+        wal_db[19] = 2;
+        rewrite_keep_mode(&db_path, &wal_db);
+        let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
+        m.insert("database_digest".into(), json!(sha(&wal_db)));
+        rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
+        assert_eq!(Backup::open(&det_hdr).err(), Some(Error::Domain), "{n}: non-DELETE header[18..20] refused");
+
+        rewrite_keep_mode(&db_path, &orig_db);
+        rewrite_keep_mode(&mp, &orig_m);
+        assert!(Backup::open(&det_hdr).is_ok(), "{n}: restored detached copy verifies");
+        assert!(Backup::open(&repo).is_ok(), "{n}: pristine repo untouched");
+    };
+
+    t01_07_concurrent_manifest_a39_backup_stale_live_and_swapped_manifest_wp04 => |n| {
+        // 1. Swapped snapshot on disk after Backup::open (m.database_digest != self.manifest.database_digest).
+        let (fx, store) = Fx::new();
+        let r1 = fx.p(&store).append(C, t(), Some(x())).unwrap();
+        let repo1 = fx.ws.path().join("repo1");
+        let _b1 = store.backup(&repo1).unwrap();
+        let detached = fx.ws.path().join("detached_swap");
+        let (det_snap, snap1) = clone_repo(&repo1, &detached);
+        let bk1 = Backup::open(&detached).unwrap();
+
+        let _r2 = fx.p(&store).append(C2, u(), None).unwrap();
+        let repo2 = fx.ws.path().join("repo2");
+        let b2 = store.backup(&repo2).unwrap();
+        let snap2_dir = repo2.join(&b2.manifest().snapshot_id);
+        let new_db = fs::read(snap2_dir.join(DB)).unwrap();
+        rewrite_keep_mode(&det_snap.join(DB), &new_db);
+        for entry in fs::read_dir(snap2_dir.join("objects")).unwrap() {
+            let entry = entry.unwrap();
+            let dst = det_snap.join("objects").join(entry.file_name());
+            if !dst.exists() {
+                fs::copy(entry.path(), &dst).unwrap();
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o400)).unwrap();
+            }
+        }
+        let mut m2: Map<String, Value> =
+            serde_json::from_slice(&fs::read(snap2_dir.join("manifest.json")).unwrap()).unwrap();
+        m2.insert("snapshot_id".into(), json!(snap1));
+        rewrite_keep_mode(&det_snap.join("manifest.json"), &serde_json::to_vec(&m2).unwrap());
+        assert_eq!(
+            fx.p(&store).read_backup(&bk1, &r1.source_id, false).err(),
+            Some(Error::Domain),
+            "{n}: swapped valid snapshot with different database_digest refused"
+        );
+        drop(store);
+
+        // 2. Stale live domain (live.tx_head < m.tx_head / live.event_head < m.event_head).
+        let (fx_t, store_t) = Fx::new();
+        let rt1 = fx_t.p(&store_t).append(C, t(), Some(x())).unwrap();
+        drop(store_t);
+        let stale_tx_dir = fx_t.ws.path().join("stale_tx_dir");
+        copy_tree(&fx_t.dir, &stale_tx_dir);
+        let store_t = fx_t.open();
+        let _rt2 = fx_t.p(&store_t).append(C2, u(), None).unwrap();
+        let repo_t = fx_t.ws.path().join("repo_t");
+        let bk_t = store_t.backup(&repo_t).unwrap();
+        drop(store_t);
+        let stale_tx_store = Store::open(&stale_tx_dir).unwrap();
+        assert!(stale_tx_store.status().unwrap().tx_head < bk_t.manifest().tx_head, "{n}: live tx_head older");
+        assert!(stale_tx_store.status().unwrap().event_head < bk_t.manifest().event_head, "{n}: live event_head older");
+        assert_eq!(
+            stale_tx_store
+                .authenticate(&fx_t.creds.p)
+                .unwrap()
+                .read_backup(&bk_t, &rt1.source_id, false)
+                .err(),
+            Some(Error::Domain),
+            "{n}: stale live tx/event head rejected against newer backup"
+        );
+        drop(stale_tx_store);
+
+        // 3. Stale grant_revision with identical tx_head and event_head (live.grant_revision < verified.grant_revision).
+        let (fx_g, store_g) = Fx::new();
+        let rg1 = fx_g.p(&store_g).append(C, t(), Some(x())).unwrap();
+        drop(store_g);
+        let stale_g_dir = fx_g.ws.path().join("stale_g_dir");
+        copy_tree(&fx_g.dir, &stale_g_dir);
+        let store_g = fx_g.open();
+        fx_g.g(&store_g).set_read(&rg1.source_id, false).unwrap();
+        fx_g.g(&store_g).set_read(&rg1.source_id, true).unwrap();
+        let repo_g = fx_g.ws.path().join("repo_g");
+        let bk_g = store_g.backup(&repo_g).unwrap();
+        let s_after_g = store_g.status().unwrap();
+        drop(store_g);
+        let stale_g_store = Store::open(&stale_g_dir).unwrap();
+        let s_stale_g = stale_g_store.status().unwrap();
+        assert_eq!(
+            (s_stale_g.tx_head, s_stale_g.event_head),
+            (bk_g.manifest().tx_head, bk_g.manifest().event_head),
+            "{n}: heads identical to isolate grant_revision"
+        );
+        assert!(s_stale_g.grant_revision < s_after_g.grant_revision, "{n}: stale grant_revision strictly lower");
+        assert_eq!(
+            stale_g_store
+                .authenticate(&fx_g.creds.p)
+                .unwrap()
+                .read_backup(&bk_g, &rg1.source_id, false)
+                .err(),
+            Some(Error::Domain),
+            "{n}: stale live grant_revision rejected against newer backup"
+        );
+    };
+}

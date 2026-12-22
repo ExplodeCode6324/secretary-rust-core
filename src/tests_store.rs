@@ -3583,3 +3583,643 @@ fn stderr_blocked_pipe_does_not_block_store_trace_or_queue_stop() {
     let rq = qp.receipt(C).unwrap().expect("parent queue C receipt");
     readback(n, &qp, &rq);
 }
+
+// ------------------------------------- #12 edgeStore coverage follow-up
+
+fn wal_checksum_be(mut a: u32, mut b: u32, data: &[u8]) -> (u32, u32) {
+    for word in data.chunks_exact(8) {
+        a = a
+            .wrapping_add(u32::from_be_bytes(word[..4].try_into().unwrap()))
+            .wrapping_add(b);
+        b = b
+            .wrapping_add(u32::from_be_bytes(word[4..].try_into().unwrap()))
+            .wrapping_add(a);
+    }
+    (a, b)
+}
+
+fn wal_header(
+    magic: u32,
+    version: u32,
+    size: u32,
+    salt1: u32,
+    salt2: u32,
+    xor_a: u32,
+    xor_b: u32,
+) -> [u8; 32] {
+    let mut hdr = [0u8; 32];
+    hdr[0..4].copy_from_slice(&magic.to_be_bytes());
+    hdr[4..8].copy_from_slice(&version.to_be_bytes());
+    hdr[8..12].copy_from_slice(&size.to_be_bytes());
+    hdr[12..16].copy_from_slice(&0u32.to_be_bytes());
+    hdr[16..20].copy_from_slice(&salt1.to_be_bytes());
+    hdr[20..24].copy_from_slice(&salt2.to_be_bytes());
+    let (a, b) = if magic == 0x377f0682 {
+        wal_checksum_le(0, 0, &hdr[..24])
+    } else {
+        wal_checksum_be(0, 0, &hdr[..24])
+    };
+    hdr[24..28].copy_from_slice(&(a ^ xor_a).to_be_bytes());
+    hdr[28..32].copy_from_slice(&(b ^ xor_b).to_be_bytes());
+    hdr
+}
+
+fn write_wal_file(wal: &Path, bytes: &[u8]) {
+    if wal.exists() {
+        fs::remove_file(wal).unwrap();
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(wal)
+        .and_then(|mut f| f.write_all(bytes))
+        .unwrap();
+}
+
+row! {
+    // src/application.rs:273:12, 278:30 — in-memory pending guard rejects a
+    // mismatched key or intent even when the on-disk `reconcile` hold could
+    // not be created (e.g. read-only 0o500 domain dir).
+    t01_05_commit_unknown_a20_recover_pending_mismatch_c_normal_wp04 => |n| {
+        let (fx, store) = Fx::new();
+        let s0 = store.status().unwrap();
+        let p = fx.p(&store);
+        // 0o500 passes require_owned (mode & 0o077 == 0) while preventing hold creation.
+        fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o500)).unwrap();
+        probe::drop_next_lookup();
+        let res = p.recover(C, t(), Some(x()));
+        fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(res.unwrap(), Recovery::Unknown, "{n}: lost lookup must stay Unknown");
+        assert!(
+            !fx.path("reconcile").exists(),
+            "{n}: reconcile hold unexpectedly created on 0o500 dir"
+        );
+        // Different key hits in-memory pending != expected.
+        assert_eq!(
+            p.recover(C2, u(), None).err(),
+            Some(Error::Unknown),
+            "{n}: mismatched key while pending"
+        );
+        // Same key with different intent also hits in-memory pending != expected.
+        assert_eq!(
+            p.recover(C, &t_prime(), Some(x())).err(),
+            Some(Error::Unknown),
+            "{n}: mismatched intent while pending"
+        );
+        // Original key and intent still reconcile and commit exactly once.
+        let r = match p.recover(C, t(), Some(x())).unwrap() {
+            Recovery::Reentered(r) => r,
+            other => panic!("{n}: expected reentry for original request, got {other:?}"),
+        };
+        assert_eq!(deltas(&s0, &store.status().unwrap()), ONE_WITH_X, "{n}: single commit");
+        assert_eq!(p.receipt(C2).unwrap(), None, "{n}: rejected key must remain absent");
+        readback(n, &p, &r);
+    };
+
+    // src/files.rs:39:12, 114:43, 124:20, 133:12, 134:16 — filesystem entry
+    // boundary checks during inspect/create/open.
+    t01_10_format_floor_a02_open_edge_fs_statfs_nonempty_modes_wp04 => |n| {
+        let (fx, r, s) = closed_committed();
+        // Nonexistent path triggers statfs != 0 -> Error::Domain.
+        let missing = fx.ws.path().join("nonexistent_domain");
+        assert_eq!(Store::inspect(&missing).err(), Some(Error::Domain), "{n}: inspect missing path");
+        assert_eq!(Store::open(&missing).err(), Some(Error::Domain), "{n}: open missing path");
+        // Non-empty directory containing an unrelated file refuses create.
+        let nonempty = fx.ws.path().join("nonempty_dir");
+        fs::DirBuilder::new().mode(0o700).create(&nonempty).unwrap();
+        let unrelated = nonempty.join("unrelated.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        assert_eq!(Store::create(&nonempty).err(), Some(Error::Domain), "{n}: create over nonempty");
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep", "{n}: unrelated file modified");
+        assert!(!nonempty.join(ACTIVE).exists(), "{n}: active created in nonempty dir");
+        // Hardlinked writer.lock (nlink != 1) refuses open.
+        let lock_hl = fx.ws.path().join("writer.lock.hl");
+        fs::hard_link(fx.path("writer.lock"), &lock_hl).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: hardlinked writer.lock");
+        fs::remove_file(&lock_hl).unwrap();
+        // World/group-accessible domain dir (mode & 0o077 != 0) refuses open.
+        fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: loose domain dir mode");
+        fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // World/group-accessible objects dir (mode & 0o077 != 0) refuses open.
+        fs::set_permissions(fx.path("objects"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: loose objects dir mode");
+        fs::set_permissions(fx.path("objects"), fs::Permissions::from_mode(0o700)).unwrap();
+        // Restored domain reopens cleanly with unchanged state.
+        reopen_same(n, &fx, &r, &s);
+    };
+
+    // src/files.rs:162:12, 163:16, 164:16, 182:16, 182:35 — database and
+    // sidecar file type, link-count, and minimum-size guards.
+    t01_10_format_floor_a06_open_edge_db_sidecar_checks_wp04 => |n| {
+        let (fx, r, s) = closed_committed();
+        let db = fx.path(DB);
+        let saved_db = fx.ws.path().join("saved_core.sqlite3");
+        // Hardlinked database (nlink != 1).
+        let db_hl = fx.ws.path().join("db.hl");
+        fs::hard_link(&db, &db_hl).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: hardlinked db");
+        fs::remove_file(&db_hl).unwrap();
+        // Database replaced with a directory (!is_file).
+        fs::rename(&db, &saved_db).unwrap();
+        fs::create_dir(&db).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: db is directory");
+        fs::remove_dir(&db).unwrap();
+        // Truncated database (< 100 bytes).
+        fs::write(&db, [0u8; 50]).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: db smaller than 100B");
+        fs::remove_file(&db).unwrap();
+        fs::rename(&saved_db, &db).unwrap();
+        // Sidecar `-wal` replaced with a directory (!is_file).
+        let wal = fx.path("core.sqlite3-wal");
+        fs::create_dir(&wal).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: wal is directory");
+        fs::remove_dir(&wal).unwrap();
+        // Sidecar `-shm` hardlinked (nlink != 1).
+        let shm = fx.path("core.sqlite3-shm");
+        let shm_hl = fx.ws.path().join("shm.hl");
+        fs::write(&shm, [0u8; 16]).unwrap();
+        fs::hard_link(&shm, &shm_hl).unwrap();
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: hardlinked shm");
+        fs::remove_file(&shm_hl).unwrap();
+        fs::remove_file(&shm).unwrap();
+        reopen_same(n, &fx, &r, &s);
+    };
+
+    // src/files.rs:196:24, 197:24, 198:24, 202:33, 219:20, 219:57, 231:28,
+    // 236:28, 238:32 — WAL header and frame boundary checks on cold open.
+    t01_10_format_floor_a06_open_edge_wal_header_frame_checks_wp04 => |n| {
+        let (fx, r, s) = closed_committed();
+        let wal = fx.path("core.sqlite3-wal");
+        // Wrong WAL format version.
+        write_wal_file(&wal, &wal_header(0x377f0682, 3007001, 4096, 1, 2, 0, 0));
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: wrong WAL version");
+        // Page size below 512.
+        write_wal_file(&wal, &wal_header(0x377f0682, 3007000, 256, 1, 2, 0, 0));
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: WAL page size < 512");
+        // Non-power-of-two page size.
+        write_wal_file(&wal, &wal_header(0x377f0682, 3007000, 3000, 1, 2, 0, 0));
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: WAL non-pow2 page size");
+        // Header checksum mismatch in word A only.
+        write_wal_file(&wal, &wal_header(0x377f0682, 3007000, 4096, 1, 2, 1, 0));
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: WAL header cksum A");
+        // Header checksum mismatch in word B only.
+        write_wal_file(&wal, &wal_header(0x377f0682, 3007000, 4096, 1, 2, 0, 1));
+        assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: WAL header cksum B");
+        // Big-endian WAL magic (0x377f0683) with bad current-gen frame.
+        {
+            let hdr = wal_header(0x377f0683, 3007000, 4096, 0x11223344, 0x55667788, 0, 0);
+            let mut buf = hdr.to_vec();
+            let mut frame = vec![0u8; 24 + 4096];
+            frame[0..4].copy_from_slice(&1u32.to_be_bytes());
+            frame[8..16].copy_from_slice(&hdr[16..24]);
+            frame[16..24].copy_from_slice(&[0xFF; 8]);
+            buf.extend_from_slice(&frame);
+            write_wal_file(&wal, &buf);
+            assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: BE WAL bad frame");
+        }
+        // Current-generation frame with page number 0.
+        {
+            let hdr = wal_header(0x377f0682, 3007000, 4096, 0x11112222, 0x33334444, 0, 0);
+            let mut a = u32::from_be_bytes(hdr[24..28].try_into().unwrap());
+            let mut b = u32::from_be_bytes(hdr[28..32].try_into().unwrap());
+            let mut frame = vec![0u8; 24 + 4096];
+            frame[8..16].copy_from_slice(&hdr[16..24]);
+            (a, b) = wal_checksum_le(a, b, &frame[..8]);
+            (a, b) = wal_checksum_le(a, b, &frame[24..]);
+            frame[16..20].copy_from_slice(&a.to_be_bytes());
+            frame[20..24].copy_from_slice(&b.to_be_bytes());
+            let mut buf = hdr.to_vec();
+            buf.extend_from_slice(&frame);
+            write_wal_file(&wal, &buf);
+            assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: WAL frame page 0");
+        }
+        // Current-generation frame with valid checksum A and bad checksum B.
+        {
+            let hdr = wal_header(0x377f0682, 3007000, 4096, 0x11112222, 0x33334444, 0, 0);
+            let mut a = u32::from_be_bytes(hdr[24..28].try_into().unwrap());
+            let mut b = u32::from_be_bytes(hdr[28..32].try_into().unwrap());
+            let mut frame = vec![0u8; 24 + 4096];
+            frame[0..4].copy_from_slice(&1u32.to_be_bytes());
+            frame[8..16].copy_from_slice(&hdr[16..24]);
+            (a, b) = wal_checksum_le(a, b, &frame[..8]);
+            (a, b) = wal_checksum_le(a, b, &frame[24..]);
+            frame[16..20].copy_from_slice(&a.to_be_bytes());
+            frame[20..24].copy_from_slice(&(b ^ 1).to_be_bytes());
+            let mut buf = hdr.to_vec();
+            buf.extend_from_slice(&frame);
+            write_wal_file(&wal, &buf);
+            assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: WAL frame bad cksum B");
+        }
+        // Prior-generation frame (salt mismatch) is ignored and cold open succeeds.
+        {
+            let hdr = wal_header(0x377f0682, 3007000, 4096, 0xAAAA0001, 0xBBBB0002, 0, 0);
+            let mut buf = hdr.to_vec();
+            let mut frame = vec![0u8; 24 + 4096];
+            frame[0..4].copy_from_slice(&1u32.to_be_bytes());
+            frame[8..12].copy_from_slice(&0xCCCC0003u32.to_be_bytes());
+            frame[12..16].copy_from_slice(&0xDDDD0004u32.to_be_bytes());
+            buf.extend_from_slice(&frame);
+            write_wal_file(&wal, &buf);
+            reopen_same(n, &fx, &r, &s);
+        }
+        if wal.exists() {
+            fs::remove_file(&wal).unwrap();
+        }
+        reopen_same(n, &fx, &r, &s);
+    };
+
+    // src/files.rs:251:12, 251:28, 268:12, 271:16, 272:16, 273:16, 274:16,
+    // 277:36, 278:16, 279:17, 282:36, 282:51, 282:69 — live require_owned()
+    // and pointer_tag() mutations stop the connection without masking state.
+    t01_10_format_floor_a06_open_edge_live_ownership_wp04 => |n| {
+        // 1. Parent directory renamed while live.
+        {
+            let (fx, store, r, s) = committed();
+            let moved = fx.ws.path().join("d_moved");
+            fs::rename(&fx.dir, &moved).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: renamed domain dir");
+            drop(store);
+            fs::rename(&moved, &fx.dir).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 2. writer.lock hardlinked while live.
+        {
+            let (fx, store, r, s) = committed();
+            let hl = fx.ws.path().join("lock.hl");
+            fs::hard_link(fx.path("writer.lock"), &hl).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live lock hardlink");
+            drop(store);
+            fs::remove_file(&hl).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 3. Domain dir mode loosened while live.
+        {
+            let (fx, store, r, s) = committed();
+            fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live dir mode");
+            drop(store);
+            fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o700)).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 4. Objects dir mode loosened while live.
+        {
+            let (fx, store, r, s) = committed();
+            fs::set_permissions(fx.path("objects"), fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live objects mode");
+            drop(store);
+            fs::set_permissions(fx.path("objects"), fs::Permissions::from_mode(0o700)).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 5. active pointer hardlinked while live (pointer_tag nlink != 1).
+        {
+            let (fx, store, r, s) = committed();
+            let hl = fx.ws.path().join("active.hl");
+            fs::hard_link(fx.path(ACTIVE), &hl).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live active hardlink");
+            drop(store);
+            fs::remove_file(&hl).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 6. active pointer replaced with directory while live (pointer_tag !is_file).
+        {
+            let (fx, store, r, s) = committed();
+            let saved = fx.ws.path().join("active.saved");
+            fs::rename(fx.path(ACTIVE), &saved).unwrap();
+            fs::create_dir(fx.path(ACTIVE)).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live active dir");
+            drop(store);
+            fs::remove_dir(fx.path(ACTIVE)).unwrap();
+            fs::rename(&saved, fx.path(ACTIVE)).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 7. db replaced with directory while live (db_inode !is_file).
+        {
+            let (fx, store, r, s) = committed();
+            let saved = fx.ws.path().join("db.saved");
+            fs::rename(fx.path(DB), &saved).unwrap();
+            fs::create_dir(fx.path(DB)).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live db dir");
+            drop(store);
+            fs::remove_dir(fx.path(DB)).unwrap();
+            fs::rename(&saved, fx.path(DB)).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 8. db hardlinked while live (db_inode nlink != 1).
+        {
+            let (fx, store, r, s) = committed();
+            let hl = fx.ws.path().join("db.hl");
+            fs::hard_link(fx.path(DB), &hl).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live db hardlink");
+            drop(store);
+            fs::remove_file(&hl).unwrap();
+            reopen_same(n, &fx, &r, &s);
+        }
+        // 9. db replaced with copied file (different inode) while live.
+        {
+            let (fx, store, r, s) = committed();
+            let copy = fx.ws.path().join("db.copy");
+            fs::copy(fx.path(DB), &copy).unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(&copy, fx.path(DB)).unwrap();
+            assert_eq!(store.status().err(), Some(Error::Stopped), "{n}: live db inode swap");
+            drop(store);
+            reopen_same(n, &fx, &r, &s);
+        }
+    };
+
+    // src/files.rs:302:23, 306:12, 306:28, 306:46, 306:63, 311:12 — invalid
+    // `reconcile` guard shapes refuse new writes without consuming keys.
+    t01_05_commit_unknown_a20_edge_reconcile_guard_wp04 => |n| {
+        let (fx, store, r, s) = committed();
+        let rec = fx.path("reconcile");
+        let p = fx.p(&store);
+        let valid_hex = "a".repeat(64);
+        // Mode 0o000 -> open returns PermissionDenied (not NotFound) -> Storage.
+        fs::write(&rec, &valid_hex).unwrap();
+        fs::set_permissions(&rec, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(p.append(C2, u(), None).err(), Some(Error::Storage), "{n}: unreadable reconcile");
+        fs::set_permissions(&rec, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::remove_file(&rec).unwrap();
+        // Directory (!is_file) -> Domain.
+        fs::create_dir(&rec).unwrap();
+        assert_eq!(p.append(C2, u(), None).err(), Some(Error::Domain), "{n}: dir reconcile");
+        fs::remove_dir(&rec).unwrap();
+        // Hardlink (nlink != 1) -> Domain.
+        let hl = fx.ws.path().join("reconcile.hl");
+        fs::write(&rec, &valid_hex).unwrap();
+        fs::set_permissions(&rec, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::hard_link(&rec, &hl).unwrap();
+        assert_eq!(p.append(C2, u(), None).err(), Some(Error::Domain), "{n}: hardlinked reconcile");
+        fs::remove_file(&hl).unwrap();
+        fs::remove_file(&rec).unwrap();
+        // Wrong length (!= 64) -> Domain.
+        fs::write(&rec, "a".repeat(63)).unwrap();
+        fs::set_permissions(&rec, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(p.append(C2, u(), None).err(), Some(Error::Domain), "{n}: short reconcile");
+        fs::remove_file(&rec).unwrap();
+        // Loose permissions (mode & 0o077 != 0) -> Domain.
+        fs::write(&rec, &valid_hex).unwrap();
+        fs::set_permissions(&rec, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(p.append(C2, u(), None).err(), Some(Error::Domain), "{n}: loose mode reconcile");
+        fs::remove_file(&rec).unwrap();
+        // Non-hex digest -> Domain.
+        fs::write(&rec, "g".repeat(64)).unwrap();
+        fs::set_permissions(&rec, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(p.append(C2, u(), None).err(), Some(Error::Domain), "{n}: non-hex reconcile");
+        fs::remove_file(&rec).unwrap();
+        // Removing invalid guard leaves prior state intact and allows normal write.
+        assert_eq!(store.status().unwrap(), s, "{n}: invalid reconcile left effect");
+        let r2 = p.append(C2, u(), None).unwrap();
+        assert_eq!(deltas(&s, &store.status().unwrap()), ONE_TEXT, "{n}: write after cleanup");
+        readback(n, &p, &r);
+        readback_u(n, &p, &r2.source_id);
+    };
+
+    // src/files.rs:379:16, 379:35, 420:16, 444:23 — CAS object readonly check,
+    // quarantine_corrupt refusing non-file/hardlinked entries, and publish
+    // metadata failure on non-NotFound error.
+    t01_04_tx_cut_a16_edge_object_and_quarantine_wp04 => |n| {
+        let (fx, store, r, s) = committed();
+        let repo = fx.ws.path().join("bk");
+        let backup = store.backup(&repo).unwrap();
+        let att_obj = fx.path("objects").join(sha(x()));
+        let p = fx.p(&store);
+        // Writable object (!readonly) is rejected as CorruptObject.
+        fs::set_permissions(&att_obj, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            p.attachment(&r.source_id).err(),
+            Some(Error::CorruptObject),
+            "{n}: writable object rejected"
+        );
+        fs::set_permissions(&att_obj, fs::Permissions::from_mode(0o400)).unwrap();
+        // Hardlinked object refuses quarantine_corrupt during repair.
+        let obj_hl = fx.ws.path().join("att.hl");
+        fs::hard_link(&att_obj, &obj_hl).unwrap();
+        assert_eq!(
+            p.repair(&backup, &r.source_id, true).err(),
+            Some(Error::CorruptObject),
+            "{n}: repair refuses hardlinked object"
+        );
+        fs::remove_file(&obj_hl).unwrap();
+        // Directory at object path refuses quarantine_corrupt during repair.
+        let saved_att = fx.ws.path().join("att.saved");
+        fs::rename(&att_obj, &saved_att).unwrap();
+        fs::create_dir(&att_obj).unwrap();
+        assert_eq!(
+            p.repair(&backup, &r.source_id, true).err(),
+            Some(Error::CorruptObject),
+            "{n}: repair refuses directory object"
+        );
+        fs::remove_dir(&att_obj).unwrap();
+        fs::rename(&saved_att, &att_obj).unwrap();
+        // Objects dir 0o600 passes require_owned but causes EACCES on publish stat.
+        fs::set_permissions(fx.path("objects"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            p.append(C2, u(), None).err(),
+            Some(Error::Storage),
+            "{n}: publish stat EACCES"
+        );
+        fs::set_permissions(fx.path("objects"), fs::Permissions::from_mode(0o700)).unwrap();
+        drop(store);
+        let store = fx.open();
+        assert_eq!(store.status().unwrap(), s, "{n}: failed publish left effect");
+        let p = fx.p(&store);
+        assert_eq!(p.receipt(C2).unwrap(), None, "{n}: failed publish consumed C2");
+        readback(n, &p, &r);
+    };
+
+    // src/marker.rs:59:12, 59:31, 59:52, 65:16, 71:16 — marker metadata and
+    // schema field bounds on inspect/open.
+    t01_10_format_floor_a03_open_edge_marker_bounds_wp04 => |n| {
+        let (fx, r, s) = closed_committed();
+        let active = fx.path(ACTIVE);
+        let orig = fs::read(&active).unwrap();
+        let orig_str = std::str::from_utf8(&orig).unwrap();
+        // Directory (!is_file).
+        let saved = fx.ws.path().join("active.saved");
+        fs::rename(&active, &saved).unwrap();
+        fs::create_dir(&active).unwrap();
+        assert_eq!(Store::inspect(&fx.dir).err(), Some(Error::Domain), "{n}: active is dir");
+        fs::remove_dir(&active).unwrap();
+        fs::rename(&saved, &active).unwrap();
+        // Hardlink (nlink != 1).
+        let hl = fx.ws.path().join("active.hl");
+        fs::hard_link(&active, &hl).unwrap();
+        assert_eq!(Store::inspect(&fx.dir).err(), Some(Error::Domain), "{n}: hardlinked active");
+        fs::remove_file(&hl).unwrap();
+        // Oversized marker (> 4096 bytes).
+        let mut big = orig_str.to_owned();
+        big.push_str(&" ".repeat(4097 - big.len()));
+        rewrite(&active, big.as_bytes());
+        assert_eq!(Store::inspect(&fx.dir).err(), Some(Error::Domain), "{n}: oversized active");
+        // Invalid domain_id (!issued_id).
+        rewrite(
+            &active,
+            edit(|m| {
+                m.insert("domain_id".into(), json!("not-a-uuid"));
+                m.insert("directory_id".into(), json!("not-a-uuid"));
+            })(orig_str)
+            .as_bytes(),
+        );
+        assert_eq!(Store::inspect(&fx.dir).err(), Some(Error::Domain), "{n}: invalid domain_id");
+        // checkpoint_version == 0.
+        rewrite(&active, set("checkpoint_version", json!(0))(orig_str).as_bytes());
+        assert_eq!(Store::inspect(&fx.dir).err(), Some(Error::Domain), "{n}: checkpoint_version 0");
+        // Restore original marker and reopen cleanly.
+        rewrite(&active, &orig);
+        reopen_same(n, &fx, &r, &s);
+    };
+
+    // src/sqlite.rs:162:16, 180:16 — read_declared ignores Stopped for object
+    // health, and failing to save reader.health does not mask CorruptObject.
+    t01_04_tx_cut_a19_edge_reader_health_boundaries_wp04 => |n| {
+        // 1. Stopped during CAS read does not record MissingObject/CorruptObject health alert.
+        {
+            let (fx, store, r, _s) = committed();
+            let dir_obs = fx.dir.clone();
+            let tripped = Rc::new(Cell::new(false));
+            let tripped_obs = Rc::clone(&tripped);
+            probe::observe(move |stage| {
+                if stage == "before_cas_read" && !tripped_obs.get() {
+                    fs::set_permissions(&dir_obs, fs::Permissions::from_mode(0o755)).unwrap();
+                    tripped_obs.set(true);
+                }
+            });
+            let p = fx.p(&store);
+            let res = p.read(&r.source_id, 0, T_LEN);
+            probe::observe(|_| {});
+            fs::set_permissions(&fx.dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(tripped.get(), "{n}: before_cas_read did not fire");
+            assert_eq!(res.err(), Some(Error::Stopped), "{n}: expected Stopped");
+            let g = fx.g(&store);
+            assert!(
+                g.object_health(&r.source_id, false).unwrap().is_none(),
+                "{n}: Stopped must not record CAS object failure"
+            );
+        }
+        // 2. reader.health replaced with a directory -> pending.save fails without masking error.
+        {
+            let (fx, store, r, _s) = committed();
+            let health = fx.path("reader.health");
+            if health.exists() {
+                fs::remove_file(&health).unwrap();
+            }
+            fs::create_dir(&health).unwrap();
+            let att_obj = fx.path("objects").join(sha(x()));
+            fs::set_permissions(&att_obj, fs::Permissions::from_mode(0o600)).unwrap();
+            let p = fx.p(&store);
+            assert_eq!(
+                p.attachment(&r.source_id).err(),
+                Some(Error::CorruptObject),
+                "{n}: CorruptObject preserved when reader.health save fails"
+            );
+            fs::set_permissions(&att_obj, fs::Permissions::from_mode(0o400)).unwrap();
+            fs::remove_dir(&health).unwrap();
+            drop(store);
+            let store = fx.open();
+            readback(n, &fx.p(&store), &r);
+        }
+    };
+}
+
+// ------------------------------- A/D writer handoff: retained lock aliases
+
+/// Independent open file descriptions of d and d/writer.lock (no create).
+fn lock_contenders(n: &str, fx: &Fx) -> (fs::File, fs::File) {
+    let dir = crate::files::directory(&fx.dir).unwrap_or_else(|e| panic!("{n}: open d: {e:?}"));
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(fx.path("writer.lock"))
+        .unwrap_or_else(|e| panic!("{n}: open writer.lock: {e}"));
+    (dir, lock)
+}
+
+fn would_block(r: std::result::Result<(), fs::TryLockError>) -> bool {
+    matches!(r, Err(fs::TryLockError::WouldBlock))
+}
+
+#[test]
+fn a_d_writer_handoff_lock_alias_survival_does_not_block_cold_reopen_wp04() {
+    let n = "a_d_writer_handoff_lock_alias_survival_does_not_block_cold_reopen_wp04";
+    let (fx, r, s) = closed_committed();
+    let before = snapshot(&fx);
+    let lock_sha = sha_file(&fx.path("writer.lock"));
+
+    let held = crate::files::Directory::acquire(&fx.dir, false)
+        .unwrap_or_else(|e| panic!("{n}: acquire closed valid d: {e:?}"));
+    let aliases = held
+        .retain_lock_aliases()
+        .unwrap_or_else(|e| panic!("{n}: retain aliases: {e:?}"));
+
+    // Ownership is exclusive while held; aliases do not cause premature release.
+    {
+        let (dir, lock) = lock_contenders(n, &fx);
+        assert!(would_block(dir.try_lock()), "{n}: d lock not held by owner");
+        assert!(
+            would_block(lock.try_lock()),
+            "{n}: writer.lock not held by owner"
+        );
+    }
+    assert_eq!(
+        Store::open(&fx.dir).err(),
+        Some(Error::Busy),
+        "{n}: competing opener"
+    );
+    assert_eq!(
+        crate::files::Directory::acquire(&fx.dir, false).err(),
+        Some(Error::Busy),
+        "{n}: competing acquire"
+    );
+
+    drop(held);
+    // `aliases` stays alive until the explicit drop at the end.
+    {
+        let (dir, lock) = lock_contenders(n, &fx);
+        assert!(
+            dir.try_lock().is_ok(),
+            "{n}: d lock survives owner drop via alias"
+        );
+        assert!(
+            lock.try_lock().is_ok(),
+            "{n}: writer.lock survives owner drop via alias"
+        );
+    } // contenders closed (releasing their locks) before Store reopen
+
+    assert_eq!(snapshot(&fx), before, "{n}: domain changed by acquire/drop");
+    assert_eq!(
+        sha_file(&fx.path("writer.lock")),
+        lock_sha,
+        "{n}: writer.lock bytes"
+    );
+    reopen_same(n, &fx, &r, &s);
+
+    // Legitimate subsequent work on a fresh cold reopen, aliases still alive.
+    let store = fx.open();
+    assert_eq!(
+        Store::open(&fx.dir).err(),
+        Some(Error::Busy),
+        "{n}: reopened Store owns d"
+    );
+    let p = fx.p(&store);
+    let ru = p
+        .append(C_U, u(), None)
+        .unwrap_or_else(|e| panic!("{n}: append u: {e:?}"));
+    readback_u(n, &p, &ru.source_id);
+    let s2 = store.status().unwrap();
+    assert_eq!(deltas(&s, &s2)[3], 1, "{n}: one new receipt");
+    drop(p);
+    drop(store);
+    let store = fx.open();
+    let p = fx.p(&store);
+    assert_eq!(
+        (p.receipt(C).unwrap(), p.receipt(C_U).unwrap()),
+        (Some(r), Some(ru)),
+        "{n}"
+    );
+    drop(p);
+    drop(store);
+    drop(aliases);
+}

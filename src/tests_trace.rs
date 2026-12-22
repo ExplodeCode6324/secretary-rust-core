@@ -3929,3 +3929,675 @@ fn detail_off(n: &str) {
 cases! { detail_off:
     fx_17_reader_overhead_c19_diagnose_detail_off_none_c_normal_wp04();
 }
+
+// ------------------------------------------------------------ edgeTrace (WP04 #12 follow-up)
+
+#[test]
+fn fx_02_role_separation_edge_trace_01_grant_and_capability_boundaries_wp04() {
+    let n = "fx_02_role_separation_edge_trace_01_grant_and_capability_boundaries_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-01");
+    let before = e.status();
+    let owner = e.who(&e.creds.p);
+    let ok_256 = "s".repeat(256);
+    let bad_257 = "s".repeat(257);
+
+    // view.rs:131 s.len() > 256 boundary (256 allowed vs 257 denied) for session, scope, and principal.
+    let g_ok = e
+        .t()
+        .grant(&owner, &ok_256, &ok_256, Capability::Speak)
+        .expect("length-256 grant fields accepted");
+    assert!(
+        e.t().permits(&g_ok, Capability::Speak),
+        "{n}: length-256 grant permitted"
+    );
+    assert_eq!(
+        e.t().grant(&owner, &bad_257, "main", Capability::Observe),
+        Err(Error::Denied),
+        "{n}: session length 257 refused"
+    );
+    assert_eq!(
+        e.t().grant(&owner, OBS, &bad_257, Capability::Observe),
+        Err(Error::Denied),
+        "{n}: scope length 257 refused"
+    );
+    assert_eq!(
+        e.t().grant(&bad_257, OBS, "main", Capability::Observe),
+        Err(Error::Denied),
+        "{n}: principal length 257 refused"
+    );
+
+    // view.rs:157 restrict_coverage rejects non-Observe and retracted grants.
+    let speak = e.grant(&e.creds.p, SPK, 0);
+    assert_eq!(
+        e.t().restrict_coverage(&speak),
+        Err(Error::Denied),
+        "{n}: restrict_coverage must reject Speak grant"
+    );
+    let retracted_obs = e.observer();
+    e.t().retract(&retracted_obs);
+    assert_eq!(
+        e.t().restrict_coverage(&retracted_obs),
+        Err(Error::Denied),
+        "{n}: restrict_coverage must reject retracted Observe grant"
+    );
+
+    // view.rs:168 retract is a no-op for already-retracted or tampered grants without affecting active grants.
+    let active_obs = e.observer();
+    let mut forged = active_obs.clone();
+    forged.connection = tamper(&forged.connection);
+    e.t().retract(&retracted_obs);
+    e.t().retract(&forged);
+    assert!(
+        e.t().permits(&active_obs, Capability::Observe),
+        "{n}: active grant survived invalid retracts"
+    );
+    let v = view(&e.store, &active_obs, "", 8).unwrap();
+    assert!(
+        v.ok() && !v.gap() && v.coverage() == Some(CoverageState::Complete),
+        "{n}: active observer view intact"
+    );
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: boundary checks changed business state"
+    );
+}
+
+#[test]
+fn fx_11_page_integrity_edge_trace_02_evidence_filter_and_limit_boundaries_wp04() {
+    let n = "fx_11_page_integrity_edge_trace_02_evidence_filter_and_limit_boundaries_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-02");
+    let p = e.p();
+    let s = p.append(KEY, TEXT, None).unwrap().source_id;
+    p.read(&s, 0, 16).unwrap();
+    drop(p);
+    let go = e.observer();
+    let before = e.status();
+
+    // view.rs:791 limit == 0 and view.rs:792 limit > 1024 rejected; 1024 accepted.
+    assert_eq!(
+        e.store.evidence(&go, "", None, 0).err(),
+        Some(Error::Invalid),
+        "{n}: limit 0 refused"
+    );
+    assert_eq!(
+        e.store.evidence(&go, "", None, 1025).err(),
+        Some(Error::Invalid),
+        "{n}: limit 1025 refused"
+    );
+    let at_max = e
+        .store
+        .evidence(&go, "", None, 1024)
+        .expect("limit 1024 accepted");
+    assert!(
+        at_max.done && verify_pages(&[at_max]),
+        "{n}: limit 1024 completes and certifies"
+    );
+
+    // view.rs:796 allowed ASCII filter punctuation ('_', '.', '-') and length 128 vs 129.
+    let v_underscore = view(&e.store, &go, "set_read", 8).expect("underscore filter allowed");
+    assert!(
+        v_underscore.ok() && v_underscore.coverage() == Some(CoverageState::Complete),
+        "{n}: valid underscore op filter"
+    );
+    let v_dot = view(&e.store, &go, "a.b", 8).expect("dot filter passes syntax check");
+    assert_eq!(
+        v_dot.coverage(),
+        Some(CoverageState::Unsupported),
+        "{n}: unknown dot filter is Unsupported, not Invalid"
+    );
+    let v_dash = view(&e.store, &go, "a-b", 8).expect("dash filter passes syntax check");
+    assert_eq!(
+        v_dash.coverage(),
+        Some(CoverageState::Unsupported),
+        "{n}: unknown dash filter is Unsupported, not Invalid"
+    );
+    let f_128 = "f".repeat(128);
+    let v_128 = view(&e.store, &go, &f_128, 8).expect("length-128 filter passes syntax check");
+    assert_eq!(
+        v_128.coverage(),
+        Some(CoverageState::Unsupported),
+        "{n}: length-128 unknown filter is Unsupported"
+    );
+    let f_129 = "f".repeat(129);
+    assert_eq!(
+        e.store.evidence(&go, &f_129, None, 8).err(),
+        Some(Error::Invalid),
+        "{n}: length-129 filter refused"
+    );
+    assert_eq!(
+        e.store.evidence(&go, "a/b", None, 8).err(),
+        Some(Error::Invalid),
+        "{n}: slash filter refused"
+    );
+    assert_eq!(
+        e.store.evidence(&go, "a b", None, 8).err(),
+        Some(Error::Invalid),
+        "{n}: space filter refused"
+    );
+
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: invalid queries changed business state"
+    );
+    let healthy = view(&e.store, &go, "", 8).unwrap();
+    assert!(
+        healthy.ok() && !healthy.gap(),
+        "{n}: valid view still certifies"
+    );
+}
+
+#[test]
+fn fx_11_page_integrity_edge_trace_03_verify_pages_single_field_branches_wp04() {
+    let n = "fx_11_page_integrity_edge_trace_03_verify_pages_single_field_branches_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-03");
+    let p = e.p();
+    let s = p.append(KEY, TEXT, None).unwrap().source_id;
+    for _ in 0..4 {
+        p.read(&s, 0, 16).unwrap();
+    }
+    drop(p);
+    let go = e.observer();
+    let before = e.status();
+    let v = view(&e.store, &go, "", 2).unwrap();
+    assert!(
+        v.pages.len() >= 3 && v.ok(),
+        "{n}: baseline real multi-page view certifies"
+    );
+
+    // view.rs:336 p.filter != first.filter (with p.view == first.view).
+    let mut wrong_filter = v.pages.clone();
+    wrong_filter[1].filter = "read".into();
+    assert!(
+        !verify_pages(&wrong_filter),
+        "{n}: mismatched filter with same view rejected"
+    );
+
+    // view.rs:341 !positions.insert(&p.cursor) (cursor repeats across pages while matching expected cursor).
+    let mut dup_cursor = v.pages.clone();
+    let repeated = Some("dup-tok".to_owned());
+    dup_cursor[0].next = repeated.clone();
+    dup_cursor[1].cursor = repeated.clone();
+    dup_cursor[1].next = repeated.clone();
+    dup_cursor[2].cursor = repeated;
+    assert!(
+        !verify_pages(&dup_cursor),
+        "{n}: repeated cursor position rejected"
+    );
+
+    // view.rs:342 p.done != (i + 1 == pages.len()).
+    let mut short_not_done = v.pages[..1].to_vec();
+    assert!(
+        !short_not_done[0].done,
+        "{n}: first page of multi-page view is not done"
+    );
+    assert!(
+        !verify_pages(&short_not_done),
+        "{n}: truncated non-done last page rejected"
+    );
+
+    // view.rs:343 p.done != p.next.is_none() (done=true on only page, next=Some).
+    let single = e.store.evidence(&go, "", None, 1024).unwrap();
+    assert!(
+        single.done && single.next.is_none(),
+        "{n}: single-page baseline"
+    );
+    let mut done_with_next = vec![single];
+    done_with_next[0].next = Some("extra".into());
+    assert!(
+        !verify_pages(&done_with_next),
+        "{n}: done page carrying next cursor rejected"
+    );
+
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: verify_pages checks changed business state"
+    );
+}
+
+#[test]
+fn fx_01_profile_isolation_edge_trace_04_decode_detail_inactive_and_activation_mismatch_wp04() {
+    let n =
+        "fx_01_profile_isolation_edge_trace_04_decode_detail_inactive_and_activation_mismatch_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-04");
+    let p = e.p();
+    let s = p.append(KEY, TEXT, None).unwrap().source_id;
+    p.read(&s, 0, 16).unwrap();
+    drop(p);
+    assert!(e.t().flush(), "{n}: flush setup");
+    let before = e.status();
+
+    let frame = entries(&e.root)
+        .unwrap()
+        .into_iter()
+        .find(|f| f["fixture"] == true && f["operation"] == "read" && f["source"].is_string())
+        .expect("real fixture read frame");
+    let raw = serde_json::to_vec(&frame).unwrap();
+    assert!(
+        matches!(e.t().decode_detail(&raw), Ok(Some(_))),
+        "{n}: active frame decodes"
+    );
+
+    // view.rs:501 e.activation != sec.activation (same revision=1, new activation ID).
+    e.t()
+        .configure(Some(proof(1)))
+        .expect("re-activate with same revision");
+    assert!(
+        matches!(e.t().decode_detail(&raw), Ok(None)),
+        "{n}: frame from previous activation ignored"
+    );
+
+    // view.rs:500 !sec.enabled() (normal mode).
+    e.t().configure(None).expect("disable fixture");
+    assert!(
+        matches!(e.t().decode_detail(&raw), Ok(None)),
+        "{n}: frame ignored while fixture disabled"
+    );
+
+    // Recovery: re-enable fixture and verify fresh observer view certifies.
+    e.t().configure(Some(proof(1))).expect("re-enable fixture");
+    let fresh = view(&e.store, &e.observer(), "", 16).unwrap();
+    assert!(
+        fresh.ok() && !fresh.gap(),
+        "{n}: fresh view certifies after re-enable"
+    );
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: profile transitions changed business state"
+    );
+}
+
+#[test]
+fn fx_12_reconnect_epoch_edge_trace_05_view_eviction_at_max_views_wp04() {
+    let n = "fx_12_reconnect_epoch_edge_trace_05_view_eviction_at_max_views_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-05");
+    let p = e.p();
+    let s = p.append(KEY, TEXT, None).unwrap().source_id;
+    for _ in 0..3 {
+        p.read(&s, 0, 16).unwrap();
+    }
+    drop(p);
+    let go = e.observer();
+    let before = e.status();
+
+    // view.rs:815-816 MAX_VIEWS == 16 eviction when creating the 17th view.
+    let mut opened = Vec::new();
+    let mut view_ids = HashSet::new();
+    for i in 0..17 {
+        let page = e.store.evidence(&go, "read", None, 1).unwrap();
+        let next = page.next.expect("multi-page read view has next cursor");
+        assert!(
+            view_ids.insert(page.view.clone()),
+            "{n}: view #{i} reused an existing view id"
+        );
+        opened.push((page.view, next));
+    }
+
+    let mut evicted = 0usize;
+    let mut live = 0usize;
+    for (i, (_vid, token)) in opened.iter().enumerate() {
+        match e.store.evidence(&go, "read", Some(token), 1) {
+            Ok(_) => live += 1,
+            Err(Error::ResyncRequired) => evicted += 1,
+            Err(other) => panic!("{n}: unexpected error resuming view #{i}: {other:?}"),
+        }
+    }
+    assert_eq!(
+        (evicted, live),
+        (1, 16),
+        "{n}: opening 17th view must evict exactly one prior view"
+    );
+
+    let fresh = view(&e.store, &go, "read", 4).unwrap();
+    assert!(
+        fresh.ok() && !fresh.gap() && !fresh.rows().is_empty(),
+        "{n}: fresh view works after eviction"
+    );
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: view eviction changed business state"
+    );
+}
+
+#[test]
+fn fx_14_completeness_edge_trace_06_limits_alert_interval_recover_and_backoff_wp04() {
+    let n = "fx_14_completeness_edge_trace_06_limits_alert_interval_recover_and_backoff_wp04";
+    gate(n);
+    // trace.rs:153 safe_metadata accepts "degraded" and "gap".
+    assert_eq!(
+        safe_metadata("stage", "degraded").as_deref(),
+        Some("degraded"),
+        "{n}: degraded safelisted"
+    );
+    assert_eq!(
+        safe_metadata("stage", "gap").as_deref(),
+        Some("gap"),
+        "{n}: gap safelisted"
+    );
+
+    let e = Env::fixture("edge-trace-06");
+    let before = e.status();
+    let t = e.t();
+
+    // trace.rs:106 limits.high <= limits.low rejected; high > low accepted.
+    assert!(
+        !t.limits(Limits {
+            low: 100,
+            high: 100,
+            budget: 1 << 20
+        }),
+        "{n}: equal high/low refused"
+    );
+    assert!(
+        !t.limits(Limits {
+            low: 200,
+            high: 100,
+            budget: 1 << 20
+        }),
+        "{n}: inverted high/low refused"
+    );
+    assert!(
+        t.limits(Limits {
+            low: 100,
+            high: 200,
+            budget: 1 << 20
+        }),
+        "{n}: valid limits accepted"
+    );
+
+    // trace.rs:632 zero alert_interval rejected; non-zero accepted.
+    assert!(
+        !t.alert_interval(Duration::ZERO),
+        "{n}: zero alert interval refused"
+    );
+    assert!(
+        t.alert_interval(Duration::from_millis(50)),
+        "{n}: positive alert interval accepted"
+    );
+
+    // trace.rs:615 healthy recover() returns true without emitting a "recovered" frame.
+    assert!(t.flush(), "{n}: healthy before no-op recover");
+    let base_len = entries(&e.root).unwrap().len();
+    assert!(t.recover(), "{n}: recover on healthy writer succeeds");
+    assert!(t.flush(), "{n}: flush after healthy recover");
+    let after_healthy = entries(&e.root).unwrap();
+    assert!(
+        !after_healthy[base_len..]
+            .iter()
+            .any(|f| f["stage"] == "recovered"),
+        "{n}: healthy recover must not emit recovered lifecycle frame"
+    );
+
+    // trace.rs:860/862 rotate() while impaired fails; trace.rs:864 immediate repeat recover() hits backoff without probing again.
+    impair(t);
+    e.p().receipt(UNUSED).unwrap();
+    assert!(
+        !t.flush() && t.status().impaired,
+        "{n}: writer impaired after failed append"
+    );
+    assert!(!t.rotate(), "{n}: rotate must fail while impaired");
+    let probes_before = t.status().probes;
+    assert_eq!(
+        probes_before, 0,
+        "{n}: no probe attempted before impaired recover"
+    );
+    // Fail Point::Open on the abandoned writer so the real probe increments `probes`,
+    // fails I/O, stays impaired, and schedules BACKOFF.
+    t.control(Some(Arc::new(|point: Point, _bytes: u64| Control {
+        fail_io: point == Point::Open,
+        ..Default::default()
+    })));
+    assert!(
+        !t.recover(),
+        "{n}: first probe fails while Open I/O fault active"
+    );
+    let after_first = t.status();
+    assert_eq!(
+        after_first.probes,
+        probes_before + 1,
+        "{n}: first probe attempted once"
+    );
+    assert!(
+        after_first.impaired,
+        "{n}: writer remains impaired after failed probe"
+    );
+    assert!(
+        after_first.next_probe.is_some(),
+        "{n}: backoff scheduled after failed probe"
+    );
+    assert!(
+        !t.recover(),
+        "{n}: immediate second probe refused by backoff"
+    );
+    let after_second = t.status();
+    assert_eq!(
+        after_second.probes, after_first.probes,
+        "{n}: backoff prevented duplicate probe"
+    );
+    assert!(
+        after_second.impaired,
+        "{n}: writer remains impaired during backoff"
+    );
+    t.control(None);
+    assert_eq!(
+        e.p().receipt(KEY).unwrap(),
+        None,
+        "{n}: business lookup remains usable during trace backoff"
+    );
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: trace control checks changed business state"
+    );
+
+    // trace.rs:628 limit_control returns false after Store/Shared is dropped.
+    let ctrl = t.limit_control();
+    assert!(
+        ctrl(Limits {
+            low: 100,
+            high: 200,
+            budget: 1 << 20
+        }),
+        "{n}: limit_control works while alive"
+    );
+    drop(e);
+    assert!(
+        !ctrl(Limits {
+            low: 100,
+            high: 200,
+            budget: 1 << 20
+        }),
+        "{n}: limit_control returns false after drop"
+    );
+}
+
+#[test]
+fn fx_21_dependency_closure_edge_trace_07_invalid_source_reference_wp04() {
+    let n = "fx_21_dependency_closure_edge_trace_07_invalid_source_reference_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-07");
+    let p = e.p();
+    let s = p.append(KEY, TEXT, None).unwrap().source_id;
+    let before = e.status();
+    assert!(e.t().flush(), "{n}: flush setup");
+    let base_len = entries(&e.root).unwrap().len();
+
+    // trace.rs:501 !reference(source) reached via sqlite.rs read_object -> trace::dependency.
+    let bad = SourceId("not-an-issued-id".into());
+    assert_eq!(
+        p.read(&bad, 0, 16).err(),
+        Some(Error::Denied),
+        "{n}: non-issued source id denied"
+    );
+    assert!(e.t().flush(), "{n}: flush after invalid source read");
+    let all = entries(&e.root).unwrap();
+    let bad_frames: Vec<&Value> = all[base_len..]
+        .iter()
+        .filter(|f| f["operation"] == "read")
+        .collect();
+    assert!(
+        !bad_frames.is_empty(),
+        "{n}: missing read trace frames for invalid source"
+    );
+    assert!(
+        bad_frames
+            .iter()
+            .all(|f| f["source"].is_null() && f["revision"].is_null()),
+        "{n}: unverified source id must not populate source/revision"
+    );
+    assert!(
+        bad_frames.iter().any(|f| f["proof"] == "unverified"),
+        "{n}: invalid source id must retain unverified proof"
+    );
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: invalid source read changed business state"
+    );
+    assert_eq!(
+        p.read(&s, 0, 16).unwrap().bytes,
+        &TEXT.as_bytes()[..16],
+        "{n}: valid read continues"
+    );
+}
+
+#[test]
+fn fx_17_reader_overhead_edge_trace_08_attempt_history_cap_at_1024_wp04() {
+    let n = "fx_17_reader_overhead_edge_trace_08_attempt_history_cap_at_1024_wp04";
+    gate(n);
+    let e = Env::fixture("edge-trace-08");
+    let p = e.p();
+    let before = e.status();
+
+    // trace.rs:669 history.len() >= 1024 && !history.contains_key(&correlation).
+    for i in 0..1024 {
+        assert_eq!(
+            p.receipt(&format!("edge-k-{i}")).unwrap(),
+            None,
+            "{n}: lookup #{i} absent"
+        );
+    }
+    // Existing key at cap: history.len() >= 1024 (true), !contains_key (false).
+    assert_eq!(
+        p.receipt("edge-k-0").unwrap(),
+        None,
+        "{n}: existing key lookup at cap"
+    );
+    // New key at cap: history.len() >= 1024 (true), !contains_key (true) -> clears history.
+    assert_eq!(
+        p.receipt("edge-k-1024").unwrap(),
+        None,
+        "{n}: new key lookup triggers cap clear"
+    );
+
+    assert!(
+        e.t().flush(),
+        "{n}: writer stays healthy across history cap"
+    );
+    assert_eq!(
+        e.status(),
+        before,
+        "{n}: read-only lookups changed business state"
+    );
+}
+
+#[test]
+fn fx_12_reconnect_epoch_edge_trace_09_drop_invalidates_view_without_impairment_wp04() {
+    let n = "fx_12_reconnect_epoch_edge_trace_09_drop_invalidates_view_without_impairment_wp04";
+    gate(n);
+    struct CutGuard<'a> {
+        trace: &'a Trace,
+        release: Option<mpsc::Sender<()>>,
+    }
+    impl Drop for CutGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.release.take();
+            self.trace.cut(None);
+        }
+    }
+
+    let e = Env::fixture("edge-trace-09");
+    let p = e.p();
+    let s = p.append(KEY, TEXT, None).unwrap().source_id;
+    for _ in 0..3 {
+        p.read(&s, 0, 16).unwrap();
+    }
+    assert!(e.t().flush(), "{n}: flush setup");
+    let go = e.observer();
+    let first = e.store.evidence(&go, "read", None, 1).unwrap();
+    let token = first.next.expect("multi-page read view has next cursor");
+    let (gen0, drop0) = {
+        let h = e.t().status();
+        (h.generation, h.dropped)
+    };
+    let before = e.status();
+
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let entered_tx = Mutex::new(Some(entered_tx));
+    let release_rx = Mutex::new(Some(release_rx));
+    e.t().cut(Some(Arc::new(move |stage: &'static str| {
+        if stage == "half_frame"
+            && let Some(rx) = release_rx.lock().unwrap().take()
+        {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        }
+    })));
+    let guard = CutGuard {
+        trace: e.t(),
+        release: Some(release_tx),
+    };
+
+    assert!(
+        e.t().mark(),
+        "{n}: enqueue marker to park writer at half_frame"
+    );
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("writer parked at half_frame");
+
+    // Fill MAX_QUEUE (256) so queue_full increments dropped without impairing or advancing generation.
+    for _ in 0..512 {
+        let _ = e.t().mark();
+        if e.t().status().dropped > drop0 {
+            break;
+        }
+    }
+    let during = e.t().status();
+    assert!(
+        during.dropped > drop0,
+        "{n}: expected queue_full drop while writer parked"
+    );
+    assert!(
+        !during.impaired && during.generation == gen0,
+        "{n}: queue_full must not impair or bump generation"
+    );
+
+    drop(guard);
+    assert!(e.t().flush(), "{n}: flush after releasing writer");
+
+    // view.rs:836 current.dropped != v.dropped rejects continuation with ResyncRequired.
+    assert_eq!(
+        e.store.evidence(&go, "read", Some(&token), 1).err(),
+        Some(Error::ResyncRequired),
+        "{n}: drop without generation change must invalidate open view"
+    );
+    let fresh = view(&e.store, &go, "read", 1).unwrap();
+    assert!(
+        fresh.gap() && !fresh.ok(),
+        "{n}: fresh view declares gap after drop"
+    );
+    assert_eq!(e.status(), before, "{n}: trace drop changed business state");
+}

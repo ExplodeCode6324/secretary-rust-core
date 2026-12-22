@@ -3978,3 +3978,615 @@ case!(
         );
     }
 );
+
+// ================================================== wp04 #12 edgeLog
+
+case!(
+    t06_02_empty_progress_b03_log_list_filter_bounds_extra_wp04,
+    |r| {
+        let (_dir, store, creds) = r.domain("d");
+        let f = load(&store, &creds);
+        let s0 = store.status().unwrap();
+        let max_i64 = i64::MAX as u64;
+        let over_i64 = max_i64 + 1;
+        let sess = member(&f.p, f.rc.event_seq).expect("loaded member").session;
+
+        // Guest authorization failure precedes filter shape checks.
+        fails!(
+            f.q.list(
+                &Filter {
+                    event: Some(0),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Denied
+        );
+
+        // Valid UTC endpoints: before and equal succeed (may be empty); reversed is Invalid.
+        let before = Filter {
+            from_utc: Some("2026-01-01T00:00:00.000Z".into()),
+            until_utc: Some("2026-01-01T00:00:01.000Z".into()),
+            ..Default::default()
+        };
+        let equal = Filter {
+            from_utc: Some("2026-01-01T00:00:00.000Z".into()),
+            until_utc: Some("2026-01-01T00:00:00.000Z".into()),
+            ..Default::default()
+        };
+        let reversed = Filter {
+            from_utc: Some("2026-01-01T00:00:01.000Z".into()),
+            until_utc: Some("2026-01-01T00:00:00.000Z".into()),
+            ..Default::default()
+        };
+        assert!(f.p.list(&before, 10, None).unwrap().done);
+        assert_eq!(f.p.list(&equal, 10, None).unwrap().total, 0);
+        fails!(f.p.list(&reversed, 10, None), Error::Invalid);
+
+        // after_seq and event across i64::MAX boundary.
+        assert_eq!(
+            f.p.list(
+                &Filter {
+                    after_seq: Some(max_i64),
+                    ..Default::default()
+                },
+                10,
+                None
+            )
+            .unwrap()
+            .total,
+            0
+        );
+        fails!(
+            f.p.list(
+                &Filter {
+                    after_seq: Some(over_i64),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Invalid
+        );
+        assert_eq!(
+            f.p.list(
+                &Filter {
+                    event: Some(max_i64),
+                    ..Default::default()
+                },
+                10,
+                None
+            )
+            .unwrap()
+            .total,
+            0
+        );
+        fails!(
+            f.p.list(
+                &Filter {
+                    event: Some(over_i64),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Invalid
+        );
+
+        // event zero vs existing event_seq.
+        fails!(
+            f.p.list(
+                &Filter {
+                    event: Some(0),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Invalid
+        );
+        let hit =
+            f.p.list(
+                &Filter {
+                    event: Some(f.rc.event_seq),
+                    ..Default::default()
+                },
+                10,
+                None,
+            )
+            .unwrap();
+        assert_eq!((hit.total, hit.members.len()), (1, 1));
+        assert_eq!(hit.members[0].event_seq, f.rc.event_seq);
+
+        // session with otherwise valid conditions: valid session vs blank/empty.
+        let valid_sess =
+            f.p.list(
+                &Filter {
+                    session: Some(sess),
+                    ..Default::default()
+                },
+                10,
+                None,
+            )
+            .unwrap();
+        assert_eq!(valid_sess.total, 2);
+        fails!(
+            f.p.list(
+                &Filter {
+                    session: Some("   \t\n".into()),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Invalid
+        );
+        fails!(
+            f.p.list(
+                &Filter {
+                    session: Some("".into()),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Invalid
+        );
+
+        unchanged(&store, &s0, "list filter bounds");
+        same!("s still readable", whole(&f.p, &f.s).unwrap(), t());
+        r.note("filter_bounds", json!({ "checked": ["utc_order", "after_seq_i64", "event_i64", "event_zero", "session_blank"] }));
+    }
+);
+
+case!(
+    t06_02_empty_progress_b03_log_list_utc_shape_extra_wp04,
+    |r| {
+        let (_dir, store, creds) = r.domain("d");
+        let f = load(&store, &creds);
+        let s0 = store.status().unwrap();
+
+        // Check single-endpoint from_utc to isolate shape and calendar validity.
+        let valid = [
+            "2026-01-01T23:00:00.000Z", // hour last valid
+            "2026-01-01T00:59:00.000Z", // minute last valid
+            "2026-01-01T00:00:59.000Z", // second last valid
+            "2025-02-28T00:00:00.000Z", // ordinary year Feb 28
+            "2024-02-29T00:00:00.000Z", // 4-year leap Feb 29
+            "1900-02-28T00:00:00.000Z", // century non-leap Feb 28
+            "2000-02-29T00:00:00.000Z", // 400-year leap Feb 29
+        ];
+        for ts in valid {
+            let res = f.p.list(
+                &Filter {
+                    from_utc: Some(ts.into()),
+                    ..Default::default()
+                },
+                10,
+                None,
+            );
+            assert!(res.is_ok(), "expected valid UTC {ts}: {res:?}");
+        }
+
+        let invalid = [
+            "202a-01-01T00:00:00.000Z", // wrong digit, length 24
+            "2026/01-01T00:00:00.000Z", // wrong date separator, length 24
+            "2026-01-01 00:00:00.000Z", // wrong T separator, length 24
+            "2026-01-01T00:00:00.000X", // wrong Z suffix, length 24
+            "2026-01-01T00:00:00Z",     // wrong length
+            "2026-01-01T24:00:00.000Z", // hour out of range
+            "2026-01-01T00:60:00.000Z", // minute out of range
+            "2026-01-01T00:00:60.000Z", // second out of range
+            "2025-02-29T00:00:00.000Z", // ordinary year Feb 29
+            "2024-02-30T00:00:00.000Z", // 4-year leap Feb 30
+            "1900-02-29T00:00:00.000Z", // century non-leap Feb 29
+            "2000-02-30T00:00:00.000Z", // 400-year leap Feb 30
+        ];
+        for ts in invalid {
+            fails!(
+                f.p.list(
+                    &Filter {
+                        from_utc: Some(ts.into()),
+                        ..Default::default()
+                    },
+                    10,
+                    None
+                ),
+                Error::Invalid
+            );
+        }
+
+        // Single-endpoint until_utc control.
+        assert!(
+            f.p.list(
+                &Filter {
+                    until_utc: Some("2024-02-29T23:59:59.000Z".into()),
+                    ..Default::default()
+                },
+                10,
+                None
+            )
+            .is_ok()
+        );
+        fails!(
+            f.p.list(
+                &Filter {
+                    until_utc: Some("1900-02-29T00:00:00.000Z".into()),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Invalid
+        );
+
+        unchanged(&store, &s0, "utc shape checks");
+        same!("su still readable", whole(&f.p, &f.su).unwrap(), u());
+        r.note(
+            "utc_shape",
+            json!({ "valid": valid.len(), "invalid": invalid.len() }),
+        );
+    }
+);
+
+case!(
+    t06_03_cursor_binding_b06_log_task_stream_shape_extra_wp04,
+    |r| {
+        let (_dir, store, creds) = r.domain("d");
+        let f = load(&store, &creds);
+        let s0 = store.status().unwrap();
+
+        // Invalid task name is rejected before authorization on every real entry.
+        for bad_task in [
+            Stream::Task {
+                task: "".into(),
+                execution: None,
+            },
+            Stream::Task {
+                task: "   ".into(),
+                execution: Some("exec-1".into()),
+            },
+        ] {
+            fails!(
+                f.p.list(
+                    &Filter {
+                        stream: Some(bad_task.clone()),
+                        ..Default::default()
+                    },
+                    10,
+                    None
+                ),
+                Error::Invalid
+            );
+            fails!(store.task_reader(&creds.p, &bad_task, &[]), Error::Invalid);
+            fails!(f.g.set_stream(&bad_task, true), Error::Invalid);
+        }
+
+        // Fixed valid task "t1": blank/empty execution is Invalid, distinct from missing grant (Denied).
+        let no_exec = Stream::Task {
+            task: "t1".into(),
+            execution: None,
+        };
+        let valid_exec = Stream::Task {
+            task: "t1".into(),
+            execution: Some("exec-1".into()),
+        };
+        for blank_exec in [
+            Stream::Task {
+                task: "t1".into(),
+                execution: Some("".into()),
+            },
+            Stream::Task {
+                task: "t1".into(),
+                execution: Some("   \t".into()),
+            },
+        ] {
+            fails!(
+                f.p.list(
+                    &Filter {
+                        stream: Some(blank_exec.clone()),
+                        ..Default::default()
+                    },
+                    10,
+                    None
+                ),
+                Error::Invalid
+            );
+            fails!(
+                store.task_reader(&creds.p, &blank_exec, &[]),
+                Error::Invalid
+            );
+            fails!(f.g.set_stream(&blank_exec, true), Error::Invalid);
+        }
+
+        // Valid task with absent or valid execution still requires stream grant.
+        fails!(
+            f.p.list(
+                &Filter {
+                    stream: Some(no_exec.clone()),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Denied
+        );
+        fails!(
+            f.p.list(
+                &Filter {
+                    stream: Some(valid_exec.clone()),
+                    ..Default::default()
+                },
+                10,
+                None
+            ),
+            Error::Denied
+        );
+        fails!(store.task_reader(&creds.p, &valid_exec, &[]), Error::Denied);
+        unchanged(&store, &s0, "task stream rejections");
+
+        // After grant, both absent and valid execution list/append/read cleanly.
+        f.g.set_stream(&no_exec, true).unwrap();
+        f.g.set_stream(&valid_exec, true).unwrap();
+        assert_eq!(
+            f.p.list(
+                &Filter {
+                    stream: Some(no_exec),
+                    ..Default::default()
+                },
+                10,
+                None
+            )
+            .unwrap()
+            .total,
+            0
+        );
+        let ts = store
+            .append_events(
+                &creds.p,
+                "task-exec-1",
+                &[Entry {
+                    stream: valid_exec.clone(),
+                    ..Entry::main("exec observation")
+                }],
+            )
+            .unwrap()
+            .source_id;
+        let tr = store.task_reader(&creds.p, &valid_exec, &[]).unwrap();
+        same!(
+            "task exec readback",
+            tr.read(&ts, 0, 64).unwrap().bytes,
+            "exec observation"
+        );
+        assert_eq!(
+            f.p.list(
+                &Filter {
+                    stream: Some(valid_exec),
+                    ..Default::default()
+                },
+                10,
+                None
+            )
+            .unwrap()
+            .total,
+            1
+        );
+    }
+);
+
+case!(
+    t06_02_empty_progress_b03_check_progress_end_lt_start_extra_wp04,
+    |r| {
+        // end < start must fail even when next advances or explicit_reread is true.
+        progress(&r, (9, 5, false, Some(10), false), false);
+        progress(&r, (9, 5, true, None, false), false);
+        progress(&r, (9, 5, false, Some(9), true), false);
+        // Distinct from cursor next going backwards with end >= start.
+        progress(&r, (5, 9, false, Some(4), false), false);
+        // Normal forward, stuck no-progress, and explicit reread remain unchanged.
+        progress(&r, (5, 9, false, Some(9), false), true);
+        progress(&r, (5, 5, false, Some(5), false), false);
+        progress(&r, (5, 5, false, Some(5), true), true);
+
+        // Real pagination continues to satisfy check_progress end-to-end.
+        let (_dir, store, creds) = r.domain("d");
+        let p = store.authenticate(&creds.p).unwrap();
+        let ids = group(&store, &creds, false);
+        let pages = list_all(&p, &by("g"), 1).unwrap();
+        for pg in &pages {
+            check_progress(
+                pg.start,
+                pg.end,
+                pg.done,
+                pg.next.as_ref().map(|_| pg.end),
+                false,
+            )
+            .unwrap();
+        }
+        assert_eq!(srcs(&pages), ids);
+    }
+);
+
+case!(
+    t06_02_empty_progress_b03_verify_pages_layout_extra_wp04,
+    |r| {
+        let (_dir, store, creds) = r.domain("d");
+        let p = store.authenticate(&creds.p).unwrap();
+        let ids = group(&store, &creds, false);
+        let pages = list_all(&p, &by("g"), 1).unwrap();
+        assert_eq!(pages.len(), 3);
+        verify_pages(&pages).unwrap();
+
+        // Endpoint vs member-count mismatch without touching digests or signatures.
+        let mut bad_end = pages.clone();
+        bad_end[0].end += 1;
+        fails!(verify_pages(&bad_end), Error::ResyncRequired);
+
+        // Missing tail page.
+        fails!(verify_pages(&pages[..2]), Error::ResyncRequired);
+
+        // Non-terminal page with empty string next cursor.
+        let mut empty_next = pages.clone();
+        empty_next[0].next = Some(String::new());
+        fails!(verify_pages(&empty_next), Error::ResyncRequired);
+
+        // Original pages still verify and original valid continuation still progresses.
+        verify_pages(&pages).unwrap();
+        let next_pg = p.list(&by("g"), 1, pages[0].next.as_deref()).unwrap();
+        assert_eq!(srcs(std::slice::from_ref(&next_pg)), ids[1..2]);
+    }
+);
+
+// ================================================== wp04 #12 stateLog
+
+case!(
+    t06_04_crop_reopen_b08_log_read_grant_gyy_gnn_extra_wp04,
+    |r| {
+        let (_dir, store, creds) = r.domain("d");
+        let f = load(&store, &creds);
+        let old_p = store.authenticate(&creds.p).unwrap();
+
+        // Baseline: source s is readable, original receipt and unrelated source su match.
+        same!("baseline s", whole(&f.p, &f.s).unwrap(), t());
+        same!("baseline s (old handle)", whole(&old_p, &f.s).unwrap(), t());
+        same!("baseline X", f.p.attachment(&f.s).unwrap(), x());
+        assert_eq!(f.p.receipt(C).unwrap(), Some(f.rc.clone()));
+        same!("baseline su", whole(&f.p, &f.su).unwrap(), u());
+        let s0 = store.status().unwrap();
+
+        // GYY: already allowed -> set_read(true) again. Still readable, grant_revision
+        // increments once, and no business event is added (same-value grant is a grant write).
+        let r_gyy = f.g.set_read(&f.s, true).unwrap();
+        let s1 = store.status().unwrap();
+        assert_eq!(
+            r_gyy,
+            s0.grant_revision + 1,
+            "GYY increments grant_revision once"
+        );
+        assert_eq!(s1.grant_revision, r_gyy);
+        assert_eq!(delta(&s0, &s1), [0; 4], "GYY adds no business event");
+        assert_eq!(
+            s1.visibility_epoch, s0.visibility_epoch,
+            "GYY keeps visibility_epoch"
+        );
+        let new_p_gyy = store.authenticate(&creds.p).unwrap();
+        for h in [&old_p, &f.p, &new_p_gyy] {
+            same!("after GYY s", whole(h, &f.s).unwrap(), t());
+            same!("after GYY X", h.attachment(&f.s).unwrap(), x());
+            assert_eq!(h.receipt(C).unwrap(), Some(f.rc.clone()));
+        }
+        r.note(
+        "gyy",
+        json!({ "rev_before": s0.grant_revision, "rev_after": r_gyy, "delta": delta(&s0, &s1) }),
+    );
+
+        // Revoke: allowed -> set_read(false). Both old and new handles are denied
+        // without leaking content or receipt; unrelated source su remains readable.
+        let r_rev = f.g.set_read(&f.s, false).unwrap();
+        let s2 = store.status().unwrap();
+        assert_eq!(r_rev, r_gyy + 1, "revoke increments grant_revision once");
+        assert_eq!(s2.grant_revision, r_rev);
+        assert_eq!(delta(&s1, &s2), [0; 4], "revoke adds no business event");
+        assert_eq!(
+            s2.visibility_epoch, s1.visibility_epoch,
+            "revoke keeps visibility_epoch"
+        );
+        let new_p_rev = store.authenticate(&creds.p).unwrap();
+        for h in [&old_p, &f.p, &new_p_rev] {
+            fails!(h.read(&f.s, 0, 256), Error::Denied);
+            fails!(h.read_cursor(&f.s, 0, 256, None), Error::Denied);
+            fails!(h.attachment(&f.s), Error::Denied);
+            fails!(h.receipt(C), Error::Denied);
+        }
+        same!(
+            "su readable after revoke",
+            whole(&new_p_rev, &f.su).unwrap(),
+            u()
+        );
+        r.note(
+            "revoke",
+            json!({ "rev_before": r_gyy, "rev_after": r_rev, "delta": delta(&s1, &s2) }),
+        );
+
+        // GNN: already denied -> set_read(false) again. Old and new handles stay denied
+        // before and after, grant_revision increments once, business state stays unchanged,
+        // and unrelated source su is actually read.
+        let r_gnn = f.g.set_read(&f.s, false).unwrap();
+        let s3 = store.status().unwrap();
+        assert_eq!(r_gnn, r_rev + 1, "GNN increments grant_revision once");
+        assert_eq!(s3.grant_revision, r_gnn);
+        assert_eq!(
+            delta(&s2, &s3),
+            [0; 4],
+            "GNN does not advance business state"
+        );
+        assert_eq!(
+            s3.visibility_epoch, s2.visibility_epoch,
+            "GNN keeps visibility_epoch"
+        );
+        let new_p_gnn = store.authenticate(&creds.p).unwrap();
+        for h in [&old_p, &f.p, &new_p_rev, &new_p_gnn] {
+            fails!(h.read(&f.s, 0, 256), Error::Denied);
+            fails!(h.read_cursor(&f.s, 0, 256, None), Error::Denied);
+            fails!(h.attachment(&f.s), Error::Denied);
+            fails!(h.receipt(C), Error::Denied);
+        }
+        same!(
+            "su readable after GNN (old)",
+            whole(&old_p, &f.su).unwrap(),
+            u()
+        );
+        same!(
+            "su readable after GNN (new)",
+            whole(&new_p_gnn, &f.su).unwrap(),
+            u()
+        );
+        r.note(
+            "gnn",
+            json!({ "rev_before": r_rev, "rev_after": r_gnn, "delta": delta(&s2, &s3) }),
+        );
+
+        // Restore: denied -> set_read(true). Original-key receipt and content match,
+        // and subsequent business work proceeds cleanly.
+        let r_restore = f.g.set_read(&f.s, true).unwrap();
+        let s4 = store.status().unwrap();
+        assert_eq!(
+            r_restore,
+            r_gnn + 1,
+            "restore increments grant_revision once"
+        );
+        assert_eq!(s4.grant_revision, r_restore);
+        assert_eq!(delta(&s3, &s4), [0; 4], "restore adds no business event");
+        assert_eq!(
+            s4.visibility_epoch, s3.visibility_epoch,
+            "restore keeps visibility_epoch"
+        );
+        for h in [&old_p, &f.p, &new_p_gnn] {
+            assert_eq!(h.receipt(C).unwrap(), Some(f.rc.clone()));
+            same!("restored s", whole(h, &f.s).unwrap(), t());
+            same!("restored X", h.attachment(&f.s).unwrap(), x());
+        }
+        let next = f.p.append(K2, "after gyy gnn restore", None).unwrap();
+        assert_eq!(
+            delta(&s4, &store.status().unwrap()),
+            [1, 1, 1, 1],
+            "subsequent append commits"
+        );
+        same!(
+            "subsequent readback",
+            whole(&f.p, &next.source_id).unwrap(),
+            "after gyy gnn restore"
+        );
+        assert_eq!(f.p.receipt(C).unwrap(), Some(f.rc.clone()));
+        r.note(
+            "restored",
+            json!({
+                "rev_before": r_gnn,
+                "rev_after": r_restore,
+                "delta": delta(&s3, &s4),
+                "next_event": next.event_seq
+            }),
+        );
+    }
+);

@@ -4271,3 +4271,924 @@ cases!(c31 {
     fx_31_gap_overflow_c31_footer_repeated_loss_none_c_fixture_wp04: Fixture "repeated_loss",
     fx_31_gap_overflow_c31_footer_overflow_none_c_fixture_wp04: Fixture "overflow",
 });
+
+// ================================================== edgeRot coverage follow-up
+
+fn rewrite_frame_checksum(frame: &mut [u8]) {
+    let split = frame.len() - 32;
+    let sum = Sha256::digest(&frame[..split]);
+    frame[split..].copy_from_slice(&sum);
+}
+
+fn rewrite_footer_checksum(tail: &mut [u8]) {
+    let sum = Sha256::digest(&tail[..128]);
+    tail[128..160].copy_from_slice(&sum);
+}
+
+fn copy_obs_domain(c: &Case, d: &Dom, label: &str) -> PathBuf {
+    let root = d.tmp().join(format!("edgerot-copy-{label}"));
+    let obs = root.join("observations");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&obs)
+        .must(c, "copy obs dir");
+    for src in files(&d.obs()) {
+        let name = src.file_name().must(c, "segment filename");
+        let bytes = fs::read(&src).must(c, "read source segment");
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(obs.join(name))
+            .and_then(|mut f| f.write_all(&bytes))
+            .must(c, "write copied segment");
+    }
+    root
+}
+
+fn find_first_frame_offset(c: &Case, seg_bytes: &[u8], trusted: u64) -> (usize, usize) {
+    ensure!(c, trusted > HEADER as u64, "segment has no trusted frames");
+    let start = HEADER;
+    let len = u32::from_le_bytes(seg_bytes[start..start + 4].try_into().unwrap()) as usize;
+    ensure!(
+        c,
+        (OVERHEAD..=FRAME_LIMIT).contains(&len) && start + len <= trusted as usize,
+        "invalid first frame"
+    );
+    (start, len)
+}
+
+fn build_valid_frame_of_len(item: [u8; 16], index: u64, payload: &[u8], end: bool) -> Vec<u8> {
+    let total_len = OVERHEAD + payload.len();
+    let mut frame = Vec::with_capacity(total_len);
+    frame.extend((total_len as u32).to_le_bytes());
+    frame.push(u8::from(end));
+    frame.extend(item);
+    frame.extend(index.to_le_bytes());
+    frame.extend((payload.len() as u64).to_le_bytes());
+    frame.extend(Sha256::digest(payload));
+    frame.extend(payload);
+    frame.extend([0u8; 32]);
+    rewrite_frame_checksum(&mut frame);
+    frame
+}
+
+#[test]
+fn fx_26_frame_edges_c25_verifier_direct_codec_edges_c_normal_wp04() {
+    let c = Case::new(
+        "fx_26_frame_edges_c25_verifier_direct_codec_edges_c_normal_wp04",
+        Profile::Normal,
+        "c25",
+    );
+    let input_a = cycle(10_000);
+    let input_b = cycle(10_000);
+    let good_a = pieces(&c, &input_a, 4096);
+    let good_b = pieces(&c, &input_b, 4096);
+    ensure!(
+        &c,
+        good_a.len() >= 3 && good_b.len() >= 3,
+        "need multi-piece items"
+    );
+
+    // 1. After a failed push, subsequent push and finish both stay failed (codec.rs:125, 155).
+    let mut v_fail = Verifier::default();
+    ensure!(
+        &c,
+        v_fail.push(&good_a[1]).is_err(),
+        "out-of-order first piece must fail"
+    );
+    ensure!(
+        &c,
+        v_fail.push(&good_a[0]).is_err(),
+        "push after failure must stay rejected"
+    );
+    ensure!(
+        &c,
+        v_fail.finish().is_err(),
+        "finish after failure must stay rejected"
+    );
+
+    // 2. Push after closing piece is rejected (codec.rs:129).
+    let single = pieces(&c, b"wp04-single", 4096);
+    let mut v_end = Verifier::default();
+    ensure!(
+        &c,
+        v_end.push(&single[0]).is_ok(),
+        "valid closing piece accepted"
+    );
+    ensure!(
+        &c,
+        v_end.push(&single[0]).is_err(),
+        "push after end must fail"
+    );
+    ensure!(
+        &c,
+        v_end.finish().is_err(),
+        "finish after post-end failure must fail"
+    );
+
+    // 3. Different item id on subsequent piece is rejected (codec.rs:131).
+    let mut v_item = Verifier::default();
+    ensure!(
+        &c,
+        v_item.push(&good_a[0]).is_ok(),
+        "item A piece 0 accepted"
+    );
+    ensure!(
+        &c,
+        v_item.push(&good_b[1]).is_err(),
+        "item B piece 1 must be rejected"
+    );
+    ensure!(
+        &c,
+        v_item.finish().is_err(),
+        "mismatched item verifier must fail"
+    );
+
+    // 4. Oversized piece exceeding FRAME_LIMIT is rejected (codec.rs:132).
+    let mut big = single[0].clone();
+    big.bytes = vec![b'x'; FRAME_LIMIT - OVERHEAD + 1];
+    ensure!(
+        &c,
+        big.encoded_len() > FRAME_LIMIT,
+        "piece must exceed FRAME_LIMIT"
+    );
+    let mut v_big = Verifier::default();
+    ensure!(&c, v_big.push(&big).is_err(), "oversized piece must fail");
+    ensure!(&c, v_big.finish().is_err(), "oversized verifier must fail");
+
+    // Control: fresh verifier succeeds on intact item A.
+    let mut v_ok = Verifier::default();
+    for p in &good_a {
+        v_ok.push(p).must(&c, "valid piece");
+    }
+    ensure!(
+        &c,
+        v_ok.finish().must(&c, "valid finish") == input_a.len() as u64,
+        "size mismatch"
+    );
+}
+
+#[test]
+fn fx_26_frame_edges_c25_disposable_frame_copy_edges_c_normal_wp04() {
+    let c = Case::new(
+        "fx_26_frame_edges_c25_disposable_frame_copy_edges_c_normal_wp04",
+        Profile::Normal,
+        "c25",
+    );
+    let mut d = Dom::new(&c);
+    let s = start(&d);
+    let sid = seg_id(&s);
+    ensure!(
+        &c,
+        d.t().mark() && d.t().flush() && d.t().rotate() && d.t().flush(),
+        "seal baseline"
+    );
+    let seg = d.seg(&sid);
+    let orig_bytes = fs::read(&seg.path).must(&c, "read baseline segment");
+    let seg_name = seg.path.file_name().must(&c, "segment name").to_owned();
+    let (f_off, f_len) = find_first_frame_offset(&c, &orig_bytes, seg.trusted);
+    d.shutdown();
+    let orig_segs = catalog(&d.root).must(&c, "baseline catalog");
+    let orig_count = entries(&d.root).must(&c, "baseline entries").len();
+
+    let copy_case = |label: &str, mutate: &dyn Fn(&mut [u8])| -> (Vec<Segment>, Vec<Value>) {
+        let copy_root = copy_obs_domain(&c, &d, label);
+        let target = copy_root.join("observations").join(&seg_name);
+        let mut bytes = orig_bytes.clone();
+        mutate(&mut bytes[f_off..f_off + f_len]);
+        fs::write(&target, &bytes).must(&c, &format!("write {label}"));
+        let segs = catalog(&copy_root).must(&c, &format!("catalog {label}"));
+        let ents = entries(&copy_root).must(&c, &format!("entries {label}"));
+        (segs, ents)
+    };
+
+    // Baseline disposable copy matches original frozen post-shutdown state.
+    let (base_segs, base_ents) = copy_case("base", &|_| {});
+    ensure!(
+        &c,
+        base_ents.len() == orig_count
+            && base_segs.len() == orig_segs.len()
+            && base_segs.iter().all(|x| !x.gap),
+        "base copy mismatch"
+    );
+
+    // 1. buf[4] > 1 rejected by Piece::parse (codec.rs:49:16).
+    let (segs_flag, ents_flag) = copy_case("end_gt1", &|f| {
+        f[4] = 2;
+        rewrite_frame_checksum(f);
+    });
+    let s_flag = segs_flag
+        .iter()
+        .find(|x| seg_id(x) == sid)
+        .must(&c, "end_gt1 seg");
+    ensure!(
+        &c,
+        !s_flag.sealed && s_flag.gap && s_flag.trusted == HEADER as u64,
+        "end>1 must fail parse"
+    );
+    ensure!(
+        &c,
+        ents_flag.len() < orig_count,
+        "end>1 frame must not decode"
+    );
+
+    // 2. buf[4] == 0 accepted by Piece::parse, omitted by entries() (codec.rs:63, volume.rs:587).
+    let (segs_nonend, ents_nonend) = copy_case("end_zero", &|f| {
+        f[4] = 0;
+        rewrite_frame_checksum(f);
+    });
+    let s_ne = segs_nonend
+        .iter()
+        .find(|x| seg_id(x) == sid)
+        .must(&c, "end_zero seg");
+    ensure!(
+        &c,
+        s_ne.gap && !s_ne.sealed && s_ne.trusted > HEADER as u64,
+        "end=0 should parse frame"
+    );
+    ensure!(
+        &c,
+        ents_nonend.len() == orig_count - 1,
+        "end=0 frame must be omitted by entries()"
+    );
+
+    // 3. p.index != 0 omitted by entries() (volume.rs:588).
+    let (_, ents_idx) = copy_case("idx_nonzero", &|f| {
+        f[21..29].copy_from_slice(&1u64.to_le_bytes());
+        rewrite_frame_checksum(f);
+    });
+    ensure!(
+        &c,
+        ents_idx.len() == orig_count - 1,
+        "index!=0 frame must be omitted by entries()"
+    );
+
+    // 4. p.total != p.bytes.len() omitted by entries() (volume.rs:589).
+    let (_, ents_tot) = copy_case("bad_total", &|f| {
+        let wrong = (f.len() - OVERHEAD + 1) as u64;
+        f[29..37].copy_from_slice(&wrong.to_le_bytes());
+        rewrite_frame_checksum(f);
+    });
+    ensure!(
+        &c,
+        ents_tot.len() == orig_count - 1,
+        "bad total frame must be omitted by entries()"
+    );
+
+    // 5. Payload digest mismatch omitted by entries() (volume.rs:590).
+    let (_, ents_dig) = copy_case("bad_digest", &|f| {
+        f[37] ^= 0x01;
+        rewrite_frame_checksum(f);
+    });
+    ensure!(
+        &c,
+        ents_dig.len() == orig_count - 1,
+        "bad digest frame must be omitted by entries()"
+    );
+
+    // 6. Non-JSON payload with valid digest & checksum omitted by entries() (volume.rs:591).
+    let (_, ents_json) = copy_case("bad_json", &|f| {
+        let split = f.len() - 32;
+        for b in &mut f[69..split] {
+            *b = b'!';
+        }
+        let d_sum = Sha256::digest(&f[69..split]);
+        f[37..69].copy_from_slice(&d_sum);
+        rewrite_frame_checksum(f);
+    });
+    ensure!(
+        &c,
+        ents_json.len() == orig_count - 1,
+        "non-json frame must be omitted by entries()"
+    );
+}
+
+#[test]
+fn fx_30_manifest_damage_c30_preflight_and_catalog_edges_c_normal_wp04() {
+    let c = Case::new(
+        "fx_30_manifest_damage_c30_preflight_and_catalog_edges_c_normal_wp04",
+        Profile::Normal,
+        "c30",
+    );
+    // 1. preflight with zero block size (volume.rs:55:49 false).
+    let chk = preflight(Some((1024, 0)), 100, Limits::default());
+    ensure!(
+        &c,
+        !chk.allowed && chk.rounded.is_none() && chk.budget_ok.is_none() && chk.space_ok.is_none(),
+        "zero block size must be rejected: {chk:?}"
+    );
+
+    let mut d = Dom::new(&c);
+    let s = start(&d);
+    // 2. Writer::seal with self.open.is_none() is a clean no-op (volume.rs:886).
+    ensure!(
+        &c,
+        d.t().rotate() && d.t().rotate() && d.t().flush(),
+        "consecutive rotates"
+    );
+    d.shutdown();
+    let segs0 = d.segs();
+    ensure!(
+        &c,
+        !segs0.is_empty() && segs0.iter().all(|x| x.sealed && !x.gap),
+        "baseline post-shutdown catalog unexpected"
+    );
+    let sealed_name = segs0
+        .iter()
+        .find(|x| x.boot == s.boot && x.seq == s.seq)
+        .must(&c, "sealed seg")
+        .path
+        .file_name()
+        .must(&c, "sealed seg name")
+        .to_owned();
+
+    // 3. Invalid catalog_page limit (volume.rs:487).
+    ensure!(
+        &c,
+        catalog_page(&d.root, None, 0, &[]).is_err(),
+        "limit 0 accepted"
+    );
+    ensure!(
+        &c,
+        catalog_page(&d.root, None, 1025, &[]).is_err(),
+        "limit 1025 accepted"
+    );
+
+    // 4. Non-.trace file ignored by catalog_page (volume.rs:508) and Writer::init (volume.rs:804).
+    let c_ign = copy_obs_domain(&c, &d, "ignore_file");
+    let p_ign_before =
+        catalog_page(&c_ign, None, 64, &[]).must(&c, "catalog_page before notes.txt");
+    ensure!(
+        &c,
+        p_ign_before.rows.len() == segs0.len(),
+        "copied catalog mismatch before notes.txt"
+    );
+    fs::write(c_ign.join("observations").join("notes.txt"), b"ignore me")
+        .must(&c, "write notes.txt");
+    let p_ign = catalog_page(&c_ign, None, 64, &[]).must(&c, "catalog_page with notes.txt");
+    ensure!(
+        &c,
+        rows(&p_ign.rows) == rows(&p_ign_before.rows),
+        "notes.txt affected catalog"
+    );
+    ensure!(
+        &c,
+        p_ign
+            .rows
+            .iter()
+            .map(|x| (&x.boot, x.seq, x.digest.as_str(), x.sealed, x.gap))
+            .collect::<Vec<_>>()
+            == segs0
+                .iter()
+                .map(|x| (&x.boot, x.seq, x.digest.as_str(), x.sealed, x.gap))
+                .collect::<Vec<_>>(),
+        "notes.txt catalog records differ from frozen baseline"
+    );
+    fs::write(d.obs().join("notes.txt"), b"ignore me").must(&c, "write notes.txt in dom");
+    d.reopen();
+    ensure!(
+        &c,
+        d.t().mark() && d.t().flush(),
+        "Writer::init skipped non-.trace"
+    );
+    let _ = fs::remove_file(d.obs().join("notes.txt"));
+    d.shutdown();
+
+    // 5. seq == 0 filename rejected by catalog_page (volume.rs:512).
+    let c_zero = copy_obs_domain(&c, &d, "seq_zero");
+    fs::write(
+        c_zero
+            .join("observations")
+            .join("00000000000000000000.zero.sealed.trace"),
+        b"x",
+    )
+    .must(&c, "write seq 0");
+    ensure!(
+        &c,
+        catalog_page(&c_zero, None, 64, &[]).is_err(),
+        "seq 0 accepted"
+    );
+
+    // 6. Duplicate seq filename rejected by catalog_page (volume.rs:518).
+    let c_dup = copy_obs_domain(&c, &d, "dup_seq");
+    let dup_open = sealed_name.to_string_lossy().replace(".sealed.", ".open.");
+    let bytes = fs::read(c_dup.join("observations").join(&sealed_name)).must(&c, "read sealed");
+    fs::write(c_dup.join("observations").join(dup_open), &bytes).must(&c, "write dup open");
+    ensure!(
+        &c,
+        catalog_page(&c_dup, None, 64, &[]).is_err(),
+        "duplicate seq accepted"
+    );
+
+    // 7. Directory masquerading as .trace rejected by at() (volume.rs:115:8).
+    let c_dir = copy_obs_domain(&c, &d, "dir_as_trace");
+    let p_dir = c_dir.join("observations").join(&sealed_name);
+    fs::remove_file(&p_dir).must(&c, "rm file for dir");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&p_dir)
+        .must(&c, "mkdir as trace");
+    ensure!(
+        &c,
+        catalog_page(&c_dir, None, 64, &[]).is_err(),
+        "directory accepted as trace"
+    );
+
+    // 8. Hard-linked .trace (nlink != 1) rejected by at() (volume.rs:115:27).
+    let c_hl = copy_obs_domain(&c, &d, "hardlink_trace");
+    let p_hl = c_hl.join("observations").join(&sealed_name);
+    fs::hard_link(&p_hl, c_hl.join("observations").join("hardlink.bak")).must(&c, "hard link");
+    ensure!(
+        &c,
+        catalog_page(&c_hl, None, 64, &[]).is_err(),
+        "hard-linked trace accepted"
+    );
+
+    // 9. Multi-page visit() / catalog() across > 128 tiny segments (volume.rs:571:12 false).
+    let c_many = d.tmp().join("edgerot-copy-many-129");
+    let c_many_obs = c_many.join("observations");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&c_many_obs)
+        .must(&c, "many obs");
+    for seq in 1..=129u64 {
+        let name = format!("{seq:020}.many.sealed.trace");
+        fs::write(c_many_obs.join(name), b"tiny").must(&c, "write tiny seg");
+    }
+    let many = catalog(&c_many).must(&c, "catalog >128");
+    ensure!(
+        &c,
+        many.len() == 129,
+        "expected 129 rows from multi-page visit, got {}",
+        many.len()
+    );
+}
+
+#[test]
+fn fx_30_manifest_damage_c30_scan_header_footer_copy_edges_c_normal_wp04() {
+    let c = Case::new(
+        "fx_30_manifest_damage_c30_scan_header_footer_copy_edges_c_normal_wp04",
+        Profile::Normal,
+        "c30",
+    );
+    let mut d = Dom::new(&c);
+    let s = start(&d);
+    let sid = seg_id(&s);
+    ensure!(&c, d.t().rotate() && d.t().flush(), "seal baseline");
+    let seg = d.seg(&sid);
+    let orig_bytes = fs::read(&seg.path).must(&c, "read baseline segment");
+    let seg_name = seg.path.file_name().must(&c, "segment name").to_owned();
+    let header_bytes: [u8; HEADER] = orig_bytes[..HEADER].try_into().unwrap();
+    d.shutdown();
+    let predecessors: Vec<(Segment, Vec<u8>)> = catalog(&d.root)
+        .must(&c, "baseline catalog")
+        .into_iter()
+        .filter(|x| x.seq < seg.seq)
+        .map(|x| {
+            let b = fs::read(&x.path).must(&c, "read predecessor segment");
+            (x, b)
+        })
+        .collect();
+    ensure!(
+        &c,
+        predecessors.len() as u64 == seg.seq - 1
+            && predecessors
+                .iter()
+                .enumerate()
+                .all(|(i, (x, _))| x.seq == (i as u64) + 1 && x.sealed && !x.gap),
+        "contiguous predecessor baseline missing for seq {}",
+        seg.seq
+    );
+
+    let scan_copy = |label: &str, name: &str, bytes: &[u8]| -> Segment {
+        let copy_root = d.tmp().join(format!("edgerot-scan-{label}"));
+        let obs = copy_root.join("observations");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&obs)
+            .must(&c, "scan obs");
+        for (pred, pred_bytes) in &predecessors {
+            let pred_name = pred.path.file_name().must(&c, "pred filename");
+            fs::write(obs.join(pred_name), pred_bytes).must(&c, "write pred copy");
+        }
+        fs::write(obs.join(name), bytes).must(&c, "write scan copy");
+        let rows = catalog(&copy_root).must(&c, &format!("catalog {label}"));
+        ensure!(
+            &c,
+            rows.len() == predecessors.len() + 1,
+            "{label}: expected {} rows, got {}",
+            predecessors.len() + 1,
+            rows.len()
+        );
+        for (got, (want, _)) in rows.iter().zip(&predecessors) {
+            ensure!(
+                &c,
+                got.seq == want.seq && got.sealed && !got.gap && got.digest == want.digest,
+                "{label}: predecessor {} altered: {got:?}",
+                want.seq
+            );
+        }
+        rows.into_iter()
+            .find(|x| x.path.file_name().and_then(|n| n.to_str()) == Some(name))
+            .must(&c, &format!("{label}: target row {name} missing"))
+    };
+
+    let nm = seg_name.to_string_lossy();
+
+    // 1. Bad header MAGIC (volume.rs:259).
+    let mut b_magic = orig_bytes.clone();
+    b_magic[0] ^= 0x01;
+    let r_magic = scan_copy("bad_magic", &nm, &b_magic);
+    ensure!(
+        &c,
+        r_magic.trusted == 0 && r_magic.gap && !r_magic.sealed,
+        "bad magic accepted"
+    );
+
+    // 2. Bad header checksum with valid MAGIC (volume.rs:260).
+    let mut b_hchk = orig_bytes.clone();
+    b_hchk[HEADER - 1] ^= 0x01;
+    let r_hchk = scan_copy("bad_hchk", &nm, &b_hchk);
+    ensure!(
+        &c,
+        r_hchk.trusted == 0 && r_hchk.gap && !r_hchk.sealed,
+        "bad header checksum accepted"
+    );
+
+    // 3. Header seq mismatch vs filename ordinal (volume.rs:271).
+    let renamed = format!("{:020}.{}.sealed.trace", seg.seq + 7, seg.boot);
+    let r_seq = scan_copy("seq_mismatch", &renamed, &orig_bytes);
+    ensure!(
+        &c,
+        r_seq.trusted == 0 && r_seq.gap && !r_seq.sealed,
+        "header seq mismatch accepted"
+    );
+
+    // 4. Footer chain sha mismatch with valid footer checksum (volume.rs:292 false).
+    let mut b_fsha = orig_bytes.clone();
+    let fstart = b_fsha.len() - FOOTER;
+    b_fsha[fstart + 80] ^= 0x01;
+    rewrite_footer_checksum(&mut b_fsha[fstart..]);
+    let r_fsha = scan_copy("bad_fsha", &nm, &b_fsha);
+    ensure!(
+        &c,
+        !r_fsha.sealed && r_fsha.gap && r_fsha.trusted == seg.trusted,
+        "bad footer sha accepted"
+    );
+
+    // 5. Footer frame count mismatch with valid footer checksum (volume.rs:293 false).
+    let mut b_fcnt = orig_bytes.clone();
+    let fstart = b_fcnt.len() - FOOTER;
+    let wrong_cnt = seg.frames + 1;
+    b_fcnt[fstart + 24..fstart + 32].copy_from_slice(&wrong_cnt.to_le_bytes());
+    rewrite_footer_checksum(&mut b_fcnt[fstart..]);
+    let r_fcnt = scan_copy("bad_fcnt", &nm, &b_fcnt);
+    ensure!(
+        &c,
+        !r_fcnt.sealed && r_fcnt.gap && r_fcnt.trusted == seg.trusted,
+        "bad footer count accepted"
+    );
+
+    // 6. Valid sealed segment with 0 frames (volume.rs:298 false).
+    let mut b_empty = Vec::with_capacity(HEADER + FOOTER);
+    b_empty.extend(header_bytes);
+    let mut empty_tail = [0u8; FOOTER];
+    empty_tail[..8].copy_from_slice(b"SEND0001");
+    empty_tail[40] = 1;
+    empty_tail[48..80].copy_from_slice(&Sha256::digest(b""));
+    empty_tail[80..112].copy_from_slice(&Sha256::digest(header_bytes));
+    rewrite_footer_checksum(&mut empty_tail);
+    b_empty.extend(empty_tail);
+    let r_empty = scan_copy("empty_sealed", &nm, &b_empty);
+    ensure!(
+        &c,
+        r_empty.sealed
+            && r_empty.frames == 0
+            && r_empty.first.is_none()
+            && r_empty.last.is_none()
+            && !r_empty.gap
+            && r_empty.missing_before.is_none(),
+        "empty sealed mismatch: {r_empty:?}"
+    );
+
+    // 7. Footer with lost == 0 and complete == 0 (volume.rs:304:48 true).
+    let mut b_inc = orig_bytes.clone();
+    let fstart = b_inc.len() - FOOTER;
+    b_inc[fstart + 32..fstart + 40].copy_from_slice(&0u64.to_le_bytes());
+    b_inc[fstart + 40] = 0;
+    rewrite_footer_checksum(&mut b_inc[fstart..]);
+    let r_inc = scan_copy("incomplete_zero_lost", &nm, &b_inc);
+    ensure!(
+        &c,
+        r_inc.sealed && r_inc.lost == 0 && !r_inc.complete && r_inc.gap,
+        "incomplete with lost=0 must be gap: {r_inc:?}"
+    );
+
+    // 8. Truncated 2-byte trailing frame header (volume.rs:314).
+    let mut b_trunc = orig_bytes[..seg.trusted as usize].to_vec();
+    b_trunc.extend([0xaa, 0xbb]);
+    let r_trunc = scan_copy("trunc2", &nm, &b_trunc);
+    ensure!(
+        &c,
+        !r_trunc.sealed && r_trunc.gap && r_trunc.trusted == seg.trusted,
+        "trunc2 mismatch"
+    );
+
+    // 9. 160-byte non-TAIL trailing bytes with len != FOOTER (volume.rs:288 false, 310 true).
+    let mut b_garb160 = orig_bytes[..seg.trusted as usize].to_vec();
+    let mut garb = [0x11u8; FOOTER];
+    garb[..4].copy_from_slice(&200u32.to_le_bytes());
+    b_garb160.extend(garb);
+    let r_garb160 = scan_copy("garb160", &nm, &b_garb160);
+    ensure!(
+        &c,
+        !r_garb160.sealed && r_garb160.gap && r_garb160.trusted == seg.trusted,
+        "garb160 mismatch"
+    );
+
+    // 10. Valid 160-byte frame trailing with no TAIL footer (volume.rs:288 false, 310 false).
+    let mut b_frame160 = orig_bytes[..seg.trusted as usize].to_vec();
+    let payload160 = vec![b' '; FOOTER - OVERHEAD];
+    let frame160 = build_valid_frame_of_len([7u8; 16], 0, &payload160, true);
+    ensure!(&c, frame160.len() == FOOTER, "frame160 len");
+    b_frame160.extend(frame160);
+    let r_frame160 = scan_copy("frame160", &nm, &b_frame160);
+    ensure!(
+        &c,
+        !r_frame160.sealed
+            && r_frame160.trusted == b_frame160.len() as u64
+            && r_frame160.frames == seg.frames + 1,
+        "frame160 mismatch: {r_frame160:?}"
+    );
+}
+
+#[test]
+fn fx_30_manifest_damage_c30_explanation_mismatch_controls_c_normal_wp04() {
+    let c = Case::new(
+        "fx_30_manifest_damage_c30_explanation_mismatch_controls_c_normal_wp04",
+        Profile::Normal,
+        "c30",
+    );
+    let mut d = Dom::new(&c);
+    start(&d);
+    for k in 0..2 {
+        d.append(&format!("exp-{k}"));
+        ensure!(
+            &c,
+            d.t().flush() && d.t().rotate() && d.t().flush(),
+            "seal {k}"
+        );
+    }
+    let mine = d.mine();
+    let mid = mine[mine.len() - 2].clone();
+    d.shutdown();
+    fs::remove_file(&mid.path).must(&c, "remove middle");
+
+    // Separate domain provides a genuine Segment with a different private Identity.
+    let mut other_d = Dom::new(&c);
+    start(&other_d);
+    ensure!(
+        &c,
+        other_d.t().rotate() && other_d.t().flush(),
+        "seal other"
+    );
+    let other_seg = other_d.mine().into_iter().next().must(&c, "other seg");
+    other_d.shutdown();
+
+    let check_missing = |label: &str, verified: &[Segment], want: Missing| {
+        let page = catalog_page(&d.root, None, 64, verified).must(&c, label);
+        let succ = page
+            .rows
+            .iter()
+            .find(|x| x.boot == mid.boot && x.seq > mid.seq)
+            .must(&c, "successor");
+        ensure!(
+            &c,
+            succ.gap && succ.missing_before == Some(want),
+            "{label}: got {:?}",
+            succ.missing_before
+        );
+    };
+
+    // Baseline matching row -> Administrative.
+    check_missing("match", std::slice::from_ref(&mid), Missing::Administrative);
+
+    // Single-variable mismatches (volume.rs:466-471 false) -> Unknown.
+    let mut bad_seq = mid.clone();
+    bad_seq.seq += 10;
+    check_missing("bad_seq", &[bad_seq], Missing::Unknown);
+
+    let mut bad_sealed = mid.clone();
+    bad_sealed.sealed = false;
+    check_missing("bad_sealed", &[bad_sealed], Missing::Unknown);
+
+    let mut bad_prev = mid.clone();
+    bad_prev.previous = "0".repeat(64);
+    check_missing("bad_prev", &[bad_prev], Missing::Unknown);
+
+    let mut bad_dig = mid.clone();
+    bad_dig.digest = "1".repeat(64);
+    check_missing("bad_digest", &[bad_dig], Missing::Unknown);
+
+    let mut empty_dig = mid.clone();
+    empty_dig.digest.clear();
+    check_missing("empty_digest", &[empty_dig], Missing::Unknown);
+
+    check_missing("wrong_identity", &[other_seg], Missing::Unknown);
+}
+
+#[test]
+fn fx_25_utc_restart_c23_dir_and_current_checks_c_normal_wp04() {
+    let c = Case::new(
+        "fx_25_utc_restart_c23_dir_and_current_checks_c_normal_wp04",
+        Profile::Normal,
+        "c23",
+    );
+    // 1. Widened observations directory mode (volume.rs:165:12).
+    {
+        let mut d = Dom::new(&c);
+        d.shutdown();
+        fs::set_permissions(d.obs(), fs::Permissions::from_mode(0o755)).must(&c, "chmod 0755");
+        d.open_only();
+        ensure!(
+            &c,
+            !(d.t().mark() && d.t().flush()),
+            "writer accepted mode 0755"
+        );
+        ensure!(&c, d.t().status().impaired, "widened mode must impair");
+        fs::set_permissions(d.obs(), fs::Permissions::from_mode(0o700)).must(&c, "restore 0700");
+        ensure!(
+            &c,
+            d.t().recover() && d.t().mark() && d.t().flush(),
+            "recover after chmod restore"
+        );
+    }
+
+    // 2. ensure_same mismatch: observations replaced by file (!is_dir) and by new dir (ino) (volume.rs:123:8, 123:29).
+    for kind in ["file", "new_dir"] {
+        let d = Dom::new(&c);
+        start(&d);
+        let moved = d.tmp().join(format!("moved-obs-{kind}"));
+        let hold = Hold::install(d.t(), "half_frame");
+        ensure!(&c, d.t().pad(MIN_PAD), "pad");
+        hold.wait(&c);
+        fs::rename(d.obs(), &moved).must(&c, "move obs");
+        if kind == "file" {
+            fs::write(d.obs(), b"not a dir").must(&c, "plant file");
+        } else {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(d.obs())
+                .must(&c, "plant new dir");
+        }
+        hold.release();
+        d.t().cut(None);
+        ensure!(
+            &c,
+            !(d.t().rotate() && d.t().flush()),
+            "{kind}: ensure_same must refuse"
+        );
+        ensure!(&c, d.t().status().impaired, "{kind}: must impair");
+        if kind == "file" {
+            fs::remove_file(d.obs()).must(&c, "rm planted file");
+        } else {
+            fs::remove_dir(d.obs()).must(&c, "rm planted dir");
+        }
+        fs::rename(&moved, d.obs()).must(&c, "restore obs");
+        ensure!(
+            &c,
+            d.t().recover() && d.t().mark() && d.t().flush(),
+            "{kind}: recover"
+        );
+    }
+
+    // 3. Current::check failures: !is_file, nlink != 1, ino mismatch (+ LIVE ino), len mismatch (volume.rs:341, 751-755).
+    for kind in ["dir", "hardlink", "replaced_ino", "extra_byte"] {
+        let d = Dom::new(&c);
+        let s = start(&d);
+        let seg_path = s.path.clone();
+        let bak = d.tmp().join(format!("seg-bak-{kind}"));
+        match kind {
+            "dir" => {
+                fs::rename(&seg_path, &bak).must(&c, "move open seg");
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&seg_path)
+                    .must(&c, "mkdir at open seg");
+            }
+            "hardlink" => {
+                fs::hard_link(&seg_path, &bak).must(&c, "hardlink open seg");
+            }
+            "replaced_ino" => {
+                let bytes = fs::read(&seg_path).must(&c, "read open seg");
+                fs::write(&bak, &bytes).must(&c, "write copy");
+                fs::rename(&bak, &seg_path).must(&c, "replace open seg inode");
+                // Also verify LIVE check rejects mismatched inode (volume.rs:341 false).
+                let cur = d.cur();
+                ensure!(&c, !cur.active, "replaced inode must not stay active");
+            }
+            "extra_byte" => {
+                OpenOptions::new()
+                    .append(true)
+                    .open(&seg_path)
+                    .and_then(|mut f| f.write_all(&[0x55]))
+                    .must(&c, "append extra byte");
+            }
+            _ => unreachable!(),
+        }
+        ensure!(
+            &c,
+            !(d.t().rotate() && d.t().flush()),
+            "{kind}: Current::check must refuse"
+        );
+        ensure!(&c, d.t().status().impaired, "{kind}: must impair");
+        match kind {
+            "dir" => {
+                fs::remove_dir(&seg_path).must(&c, "rm planted dir");
+                fs::rename(&bak, &seg_path).must(&c, "restore open seg");
+            }
+            "hardlink" => {
+                fs::remove_file(&bak).must(&c, "rm hardlink");
+            }
+            _ => {}
+        }
+        d.t().control(None);
+        ensure!(
+            &c,
+            d.t().recover() && d.t().mark() && d.t().flush(),
+            "{kind}: recover"
+        );
+    }
+
+    // 4. Writer::create probe check when init(true) recreates missing observations dir (volume.rs:837 false).
+    {
+        let d = Dom::new(&c);
+        start(&d);
+        let hits = fail_at(d.t(), Point::Append, 1);
+        ensure!(
+            &c,
+            d.t().mark() && !d.t().flush(),
+            "impair before missing dir"
+        );
+        ensure!(
+            &c,
+            hits.load(SeqCst) >= 1 && d.t().status().impaired,
+            "impaired"
+        );
+        d.t().control(None);
+        let moved = d.tmp().join("moved-obs-recreate");
+        fs::rename(d.obs(), &moved).must(&c, "move obs before recover");
+        let probes0 = d.t().status().probes;
+        ensure!(
+            &c,
+            d.t().recover() && d.t().mark() && d.t().flush(),
+            "recover recreates obs"
+        );
+        ensure!(
+            &c,
+            d.obs().is_dir() && d.t().status().probes > probes0,
+            "probe counted during init"
+        );
+    }
+}
+
+#[test]
+fn fx_30_manifest_damage_c30_proof_read_edges_c_fixture_wp04() {
+    let c = Case::new(
+        "fx_30_manifest_damage_c30_proof_read_edges_c_fixture_wp04",
+        Profile::Fixture,
+        "c30",
+    );
+    let d = Dom::new(&c);
+    start(&d);
+    for k in 0..2 {
+        d.append(&format!("pr-{k}"));
+        ensure!(
+            &c,
+            d.t().flush() && d.t().rotate() && d.t().flush(),
+            "seal {k}"
+        );
+    }
+    // Non-.trace file in observations is skipped by Proof::read (volume.rs:378).
+    fs::write(d.obs().join("notes.txt"), b"ignore in proof").must(&c, "write notes.txt");
+    let who = d
+        .store()
+        .authenticate(&d.creds.p)
+        .must(&c, "auth p")
+        .binding()
+        .must(&c, "binding")
+        .principal;
+    let g = d
+        .t()
+        .grant(&who, "s-proof", "main", Capability::Observe)
+        .must(&c, "observe grant");
+    let p = d
+        .store()
+        .evidence(&g, "", None, 4)
+        .must(&c, "evidence read");
+    ensure!(&c, !p.gap, "non-.trace file caused gap in Proof::read");
+}

@@ -17,10 +17,43 @@ impl From<io::Error> for Error {
     }
 }
 
+struct WriterLock {
+    file: File,
+    owner: u32,
+}
+
+impl WriterLock {
+    fn acquire(file: File) -> Result<Self> {
+        file.try_lock().map_err(|err| match err {
+            fs::TryLockError::WouldBlock => Error::Busy,
+            fs::TryLockError::Error(_) => Error::Storage,
+        })?;
+        Ok(Self {
+            file,
+            owner: std::process::id(),
+        })
+    }
+
+    fn owned_here(&self) -> bool {
+        self.owner == std::process::id()
+    }
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // A duplicate descriptor can outlive this File. Unlock the shared
+        // description explicitly, but never release a parent's lock after fork.
+        if self.owned_here() {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 pub(crate) struct Directory {
     pub(crate) root: PathBuf,
-    parent: File,
-    lock: File,
+    // Drop the named lock before admitting a new directory owner.
+    lock: WriterLock,
+    parent: WriterLock,
     objects: File,
     db_inode: OnceCell<(u64, u64)>,
     pointer: OnceCell<(u64, u64, i64, i64)>,
@@ -70,6 +103,12 @@ fn same(file: &File, path: &Path) -> Result<bool> {
 }
 
 impl Directory {
+    /// Retain duplicate descriptors without giving tests control of the locks.
+    #[cfg(test)]
+    pub(crate) fn retain_lock_aliases(&self) -> Result<impl Sized + use<>> {
+        Ok((self.parent.file.try_clone()?, self.lock.file.try_clone()?))
+    }
+
     pub fn acquire(path: &Path, create: bool) -> Result<Self> {
         if create && !path.try_exists()? {
             let parent = path
@@ -88,10 +127,7 @@ impl Directory {
         }
         // A renamed lock file cannot allow a second writer while the
         // first one's SQLite connection is still closing.
-        dir.try_lock().map_err(|err| match err {
-            fs::TryLockError::WouldBlock => Error::Busy,
-            fs::TryLockError::Error(_) => Error::Storage,
-        })?;
+        let dir = WriterLock::acquire(dir)?;
         // Do not create lock files in unrelated existing directories.
         if create {
             for item in root.read_dir()? {
@@ -114,10 +150,7 @@ impl Directory {
         if !lock.metadata()?.is_file() || lock.metadata()?.nlink() != 1 {
             return Err(Error::Domain);
         }
-        lock.try_lock().map_err(|err| match err {
-            fs::TryLockError::WouldBlock => Error::Busy,
-            fs::TryLockError::Error(_) => Error::Storage,
-        })?;
+        let lock = WriterLock::acquire(lock)?;
         let objects = root.join("objects");
         if create {
             for item in root.read_dir()? {
@@ -125,21 +158,22 @@ impl Directory {
                     return Err(Error::Domain);
                 }
             }
-            dir.set_permissions(fs::Permissions::from_mode(0o700))?;
+            dir.file
+                .set_permissions(fs::Permissions::from_mode(0o700))?;
             fs::DirBuilder::new().mode(0o700).create(&objects)?;
-            dir.sync_all()?;
+            dir.file.sync_all()?;
         }
         let objects = directory(&objects)?;
-        if dir.metadata()?.mode() & 0o077 != 0
+        if dir.file.metadata()?.mode() & 0o077 != 0
             || objects.metadata()?.mode() & 0o077 != 0
-            || dir.metadata()?.dev() != objects.metadata()?.dev()
+            || dir.file.metadata()?.dev() != objects.metadata()?.dev()
         {
             return Err(Error::Domain);
         }
         Ok(Self {
             root,
-            parent: dir,
             lock,
+            parent: dir,
             objects,
             db_inode: OnceCell::new(),
             pointer: OnceCell::new(),
@@ -265,11 +299,13 @@ impl Directory {
     }
 
     pub fn require_owned(&self) -> Result<()> {
-        if !same(&self.parent, &self.root).unwrap_or(false)
-            || !same(&self.lock, &self.root.join("writer.lock")).unwrap_or(false)
+        if !self.parent.owned_here()
+            || !self.lock.owned_here()
+            || !same(&self.parent.file, &self.root).unwrap_or(false)
+            || !same(&self.lock.file, &self.root.join("writer.lock")).unwrap_or(false)
             || !same(&self.objects, &self.root.join("objects")).unwrap_or(false)
-            || self.lock.metadata()?.nlink() != 1
-            || self.parent.metadata()?.mode() & 0o077 != 0
+            || self.lock.file.metadata()?.nlink() != 1
+            || self.parent.file.metadata()?.mode() & 0o077 != 0
             || self.objects.metadata()?.mode() & 0o077 != 0
             || self
                 .pointer
@@ -339,7 +375,7 @@ impl Directory {
         file.sync_all()?;
         self.require_owned()?;
         publish_new(&tmp, &self.root.join("reconcile"))?;
-        self.parent.sync_all()?;
+        self.parent.file.sync_all()?;
         Ok(())
     }
 
@@ -349,7 +385,7 @@ impl Directory {
                 return Err(Error::Unknown);
             }
             fs::remove_file(self.root.join("reconcile"))?;
-            self.parent.sync_all()?;
+            self.parent.file.sync_all()?;
         }
         Ok(())
     }
@@ -502,7 +538,7 @@ impl Directory {
         crate::stage!("after_directory_sync");
         crate::stage!("before_parent_sync");
         self.require_owned()?;
-        self.parent.sync_all()?;
+        self.parent.file.sync_all()?;
         crate::stage!("after_parent_sync");
         Ok(())
     }

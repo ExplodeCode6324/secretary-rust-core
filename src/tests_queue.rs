@@ -1127,6 +1127,246 @@ fn t01_04_tx_cut_d01_enqueue_drained_none_c_normal_wp04() {
     q.stop(WAIT).unwrap();
 }
 
+fn assert_invalid_open_preserves_domain(variant: &str, cfg: Config) {
+    reset_hooks();
+    let (dom, s0) = Domain::new();
+    let err = Queue::open(&dom.dir, cfg).expect_err("invalid config must be rejected");
+    assert_eq!(
+        err,
+        Error::Invalid,
+        "{variant}: Queue::open must return Invalid"
+    );
+    let store =
+        Store::open(&dom.dir).expect("rejected Queue::open must not hold lock or corrupt domain");
+    assert_eq!(
+        store.status().unwrap(),
+        s0,
+        "{variant}: rejected open leaves domain counters unchanged"
+    );
+    drop(store);
+    let q = Queue::open(&dom.dir, small_cfg()).expect("valid reopen after invalid open");
+    assert_eq!(
+        q.control().phase,
+        Phase::Ready,
+        "{variant}: valid reopen enters Ready"
+    );
+    let r = q
+        .submit(Lane::Normal, &dom.creds.p, C, t(), Some(x()))
+        .unwrap()
+        .wait(WAIT)
+        .expect("new work after invalid open");
+    assert_eq!(r.command_id, C);
+    assert_eq!(
+        q.committed(&dom.creds.p, C, WAIT),
+        Ok(true),
+        "{variant}: new work committed"
+    );
+    q.stop(WAIT).expect("clean stop after valid reopen");
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_first_sub_underflow_none_c_normal_wp04() {
+    const V: &str = "t01_04_tx_cut_d01_config_limits_first_sub_underflow_none_c_normal_wp04";
+    // capacity (4) < foreground (5): fails at the first checked_sub before the second runs.
+    assert_invalid_open_preserves_domain(
+        V,
+        Config {
+            foreground: 5,
+            ..small_cfg()
+        },
+    );
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_second_sub_underflow_none_c_normal_wp04() {
+    const V: &str = "t01_04_tx_cut_d01_config_limits_second_sub_underflow_none_c_normal_wp04";
+    // capacity (4) - foreground (1) = 3, then 3 < receipts (4): fails at the second checked_sub.
+    assert_invalid_open_preserves_domain(
+        V,
+        Config {
+            receipts: 4,
+            ..small_cfg()
+        },
+    );
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_shared_zero_none_c_normal_wp04() {
+    const V: &str = "t01_04_tx_cut_d01_config_limits_shared_zero_none_c_normal_wp04";
+    // capacity (2) == foreground (1) + receipts (1): both checked_sub succeed, shared == 0.
+    assert_invalid_open_preserves_domain(
+        V,
+        Config {
+            capacity: 2,
+            ..small_cfg()
+        },
+    );
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_shared_one_none_c_normal_wp04() {
+    reset_hooks();
+    const V: &str = "t01_04_tx_cut_d01_config_limits_shared_one_none_c_normal_wp04";
+    let (dom, s0) = Domain::new();
+    // Positive boundary: capacity (3) - foreground (1) - receipts (1) == 1 shared slot.
+    let cfg = Config {
+        capacity: 3,
+        ..small_cfg()
+    };
+    let q = Queue::open(&dom.dir, cfg).expect("shared=1 config must start");
+    let ctl0 = q.control();
+    assert_eq!(
+        (ctl0.phase, ctl0.capacity),
+        (Phase::Ready, 3),
+        "{V}: Ready with capacity 3"
+    );
+    q.pause(true);
+    let tn = q
+        .submit(Lane::Normal, &dom.creds.p, "s1_n", u(), None)
+        .unwrap();
+    assert_eq!(
+        q.control().occupied,
+        [1, 0, 0],
+        "{V}: single shared slot occupied"
+    );
+    assert_eq!(
+        q.submit(Lane::Normal, &dom.creds.p, "s1_n_rej", u(), None)
+            .err(),
+        Some(Error::Busy),
+        "{V}: second normal cannot consume reserves when shared=1 is full"
+    );
+    let tfg = q
+        .submit(Lane::Foreground, &dom.creds.p, "s1_fg", u(), None)
+        .unwrap();
+    let trec = q
+        .submit(Lane::Receipt, &dom.creds.p, "s1_rc", u(), None)
+        .unwrap();
+    assert_eq!(
+        q.control().occupied,
+        [1, 1, 1],
+        "{V}: all three 1-slot partitions full"
+    );
+    assert_eq!(
+        q.submit(Lane::Foreground, &dom.creds.p, "s1_fg_rej", u(), None)
+            .err(),
+        Some(Error::Busy),
+        "{V}: extra foreground rejected when all partitions full"
+    );
+    assert_eq!(
+        q.control().rejections,
+        2,
+        "{V}: two Busy rejections recorded"
+    );
+    q.pause(false);
+    for (k, tk) in [("s1_n", tn), ("s1_fg", tfg), ("s1_rc", trec)] {
+        let r = tk
+            .wait(WAIT)
+            .unwrap_or_else(|e| panic!("{V}: accepted {k} failed: {e:?}"));
+        assert_eq!(r.command_id, k);
+    }
+    assert_eq!(
+        q.committed(&dom.creds.p, "s1_n_rej", WAIT),
+        Ok(false),
+        "{V}: rejected normal absent"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, "s1_fg_rej", WAIT),
+        Ok(false),
+        "{V}: rejected FG absent"
+    );
+    assert_eq!(
+        q.probe(WAIT).unwrap().tx_head,
+        s0.tx_head + 3,
+        "{V}: exactly 3 commits"
+    );
+    q.stop(WAIT).unwrap();
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_foreground_zero_none_c_normal_wp04() {
+    const V: &str = "t01_04_tx_cut_d01_config_limits_foreground_zero_none_c_normal_wp04";
+    assert_invalid_open_preserves_domain(
+        V,
+        Config {
+            foreground: 0,
+            ..small_cfg()
+        },
+    );
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_receipts_zero_none_c_normal_wp04() {
+    const V: &str = "t01_04_tx_cut_d01_config_limits_receipts_zero_none_c_normal_wp04";
+    assert_invalid_open_preserves_domain(
+        V,
+        Config {
+            receipts: 0,
+            ..small_cfg()
+        },
+    );
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_ttl_rounds_to_zero_ms_none_c_normal_wp04() {
+    const V: &str = "t01_04_tx_cut_d01_config_limits_ttl_rounds_to_zero_ms_none_c_normal_wp04";
+    // Effective TTL rounds down via Duration::as_millis() to 0ms.
+    assert_invalid_open_preserves_domain(
+        &format!("{V}:sub_ms"),
+        Config {
+            ttl: Duration::from_nanos(999_999),
+            ..small_cfg()
+        },
+    );
+    assert_invalid_open_preserves_domain(
+        &format!("{V}:zero"),
+        Config {
+            ttl: Duration::ZERO,
+            ..small_cfg()
+        },
+    );
+}
+
+#[test]
+fn t01_04_tx_cut_d01_config_limits_ttl_one_ms_none_c_normal_wp04() {
+    reset_hooks();
+    const V: &str = "t01_04_tx_cut_d01_config_limits_ttl_one_ms_none_c_normal_wp04";
+    let (dom, _s0) = Domain::new();
+    // Positive boundary: exact 1ms TTL starts normally, with lease bounded to 1ms.
+    let cfg = Config {
+        ttl: Duration::from_millis(1),
+        ..small_cfg()
+    };
+    let q = Queue::open(&dom.dir, cfg).expect("ttl=1ms config must start");
+    assert_eq!(q.control().phase, Phase::Ready, "{V}: Ready with ttl=1ms");
+    let _st = q.probe(BOUND).expect("probe succeeds with ttl=1ms");
+    let sup = q.supervisor();
+    assert_eq!(
+        sup.valid_until,
+        sup.observed_at.saturating_add(1),
+        "{V}: probe lease window is strictly 1ms"
+    );
+    // Avoid depending on millisecond scheduling luck: short TTL may already be expired.
+    assert!(
+        matches!(
+            (sup.state, sup.reason),
+            (State::Healthy, "probe_ok") | (State::Unknown, "expired")
+        ),
+        "{V}: short 1ms TTL does not guarantee remaining Healthy ({sup:?})"
+    );
+    let r = q
+        .submit(Lane::Normal, &dom.creds.p, C, t(), Some(x()))
+        .unwrap()
+        .wait(WAIT)
+        .expect("write commits with ttl=1ms");
+    assert_eq!(r.command_id, C);
+    assert_eq!(
+        q.committed(&dom.creds.p, C, WAIT),
+        Ok(true),
+        "{V}: committed with ttl=1ms"
+    );
+    q.stop(WAIT).unwrap();
+}
+
 // ------------------------------------------------------------------ d02
 
 #[test]
@@ -1455,6 +1695,85 @@ fn t01_04_tx_cut_d02_control_recovered_none_c_normal_wp04() {
     );
     assert!(sup.epoch > before_epoch, "{V}: health epoch advanced");
     assert_eq!(r.command_id, C);
+    q.stop(WAIT).unwrap();
+}
+
+#[test]
+fn t01_04_tx_cut_d02_committed_empty_key_none_c_normal_wp04() {
+    reset_hooks();
+    const V: &str = "t01_04_tx_cut_d02_committed_empty_key_none_c_normal_wp04";
+    let (dom, _s0) = Domain::new();
+    let q = Queue::open(&dom.dir, Config::default()).expect("Queue::open");
+    let r1 = q
+        .submit(Lane::Normal, &dom.creds.p, C, t(), Some(x()))
+        .unwrap()
+        .wait(WAIT)
+        .expect("commit baseline c");
+    let s_before = q.probe(WAIT).expect("probe before committed queries");
+    assert_eq!(
+        q.committed(&dom.creds.p, C, WAIT),
+        Ok(true),
+        "{V}: baseline authorized committed key returns true"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, "", WAIT),
+        Err(Error::Invalid),
+        "{V}: empty key must return Invalid"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, "missing_key", WAIT),
+        Ok(false),
+        "{V}: valid absent key must be distinguished as Ok(false)"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.q, C, WAIT),
+        Err(Error::Denied),
+        "{V}: insufficient auth must be distinguished as Denied"
+    );
+    let s_after = q.probe(WAIT).expect("probe after committed queries");
+    assert_eq!(
+        (
+            s_after.tx_head,
+            s_after.event_head,
+            s_after.events,
+            s_after.sources,
+            s_after.receipts,
+        ),
+        (
+            s_before.tx_head,
+            s_before.event_head,
+            s_before.events,
+            s_before.sources,
+            s_before.receipts,
+        ),
+        "{V}: committed checks must not add business actions"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, C, WAIT),
+        Ok(true),
+        "{V}: original key remains committed"
+    );
+    let pg = q.read(&dom.creds.p, &r1.source_id, 0, T_LEN, WAIT).unwrap();
+    assert!(
+        pg.done && pg.bytes == t().as_bytes(),
+        "{V}: original key payload intact"
+    );
+    let r2 = q
+        .submit(Lane::Normal, &dom.creds.p, C2, u(), None)
+        .unwrap()
+        .wait(WAIT)
+        .expect("independent follow-up write commits");
+    assert_ne!(r2.source_id, r1.source_id);
+    assert_eq!(
+        q.committed(&dom.creds.p, C2, WAIT),
+        Ok(true),
+        "{V}: follow-up key committed"
+    );
+    assert_eq!(
+        q.probe(WAIT).unwrap().tx_head,
+        s_before.tx_head + 1,
+        "{V}: exactly one follow-up commit recorded"
+    );
     q.stop(WAIT).unwrap();
 }
 
@@ -2621,4 +2940,334 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
         "{V}: new-gen stall re-enters Limited"
     );
     assert_eq!(mon.admit(), Err(Error::Busy));
+}
+
+// ------------------------------------------------------------------ QSS (WP04 #12)
+// Combines a08/a09 normal Stopping trajectory with b34 single-shot db_write_failed
+// on the writer's own thread, keeping the phase at Stopping until writer_stopped
+// releases into finish() -> Phase::Failed (never Closed or Ok).
+// Boundary note: `store` is dropped in `queue.rs` immediately before `writer_stopped`,
+// so lock retention (`Store::open -> Busy`) is asserted at `before_dispatch` while
+// `store` is still held, and not at `writer_stopped`.
+
+#[test]
+fn t01_04_tx_cut_a09_stop_authority_failed_stopping_sub01_wp04() {
+    reset_hooks();
+    const V: &str = "t01_04_tx_cut_a09_stop_authority_failed_stopping_sub01_wp04";
+    let (dom, _s0) = Domain::new();
+    let ru = dom.preload_u();
+
+    let (bd_hit_tx, bd_hit_rx) = mpsc::channel::<()>();
+    let (bd_rel_tx, bd_rel_rx) = mpsc::channel::<()>();
+    let (ws_hit_tx, ws_hit_rx) = mpsc::channel::<()>();
+    let (ws_rel_tx, ws_rel_rx) = mpsc::channel::<()>();
+    let bd_rel_rx = Arc::new(Mutex::new(bd_rel_rx));
+    let ws_rel_rx = Arc::new(Mutex::new(ws_rel_rx));
+    let bd_armed = Arc::new(AtomicBool::new(true));
+    let ws_armed = Arc::new(AtomicBool::new(true));
+    let bd_parked = Arc::new(AtomicBool::new(false));
+    let ws_parked = Arc::new(AtomicBool::new(false));
+    let saw_db_write_failed = Arc::new(AtomicBool::new(false));
+
+    let bd_parked_h = Arc::clone(&bd_parked);
+    let ws_parked_h = Arc::clone(&ws_parked);
+    let saw_fault_h = Arc::clone(&saw_db_write_failed);
+
+    let cfg = Config {
+        hook: Some(Arc::new(move |pt| match pt {
+            "writer_started" => {
+                let saw = Arc::clone(&saw_fault_h);
+                probe::observe(move |stage| {
+                    if stage == "db_write_failed" {
+                        saw.store(true, SeqCst);
+                    }
+                });
+            }
+            "before_dispatch" if bd_armed.swap(false, SeqCst) => {
+                bd_parked_h.store(true, SeqCst);
+                bd_hit_tx.send(()).expect("qss notify before_dispatch");
+                bd_rel_rx
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv_timeout(WAIT)
+                    .expect("qss writer must stay parked at before_dispatch until release");
+                bd_parked_h.store(false, SeqCst);
+                // Arm single-shot fault on the writer thread itself, strictly after Stopping.
+                probe::fail_next("db_write_failed");
+            }
+            "writer_stopped" if ws_armed.swap(false, SeqCst) => {
+                ws_parked_h.store(true, SeqCst);
+                ws_hit_tx.send(()).expect("qss notify writer_stopped");
+                ws_rel_rx
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv_timeout(WAIT)
+                    .expect("qss writer must stay parked at writer_stopped until release");
+                ws_parked_h.store(false, SeqCst);
+                probe::observe(|_| {});
+            }
+            _ => {}
+        })),
+        ..Config::default()
+    };
+
+    let q = Arc::new(Queue::open(&dom.dir, cfg).expect("Queue::open"));
+    let t1 = q
+        .submit(Lane::Normal, &dom.creds.p, C, t(), Some(x()))
+        .expect("submit c");
+    bd_hit_rx
+        .recv_timeout(WAIT)
+        .expect("writer paused at before_dispatch");
+
+    // Initiate normal stop while C is paused before dispatch.
+    let (stop_done_tx, stop_done_rx) = mpsc::channel();
+    let q_stop = Arc::clone(&q);
+    let stopper = std::thread::spawn(move || {
+        let res = q_stop.stop(WAIT);
+        let _ = stop_done_tx.send(res);
+        res
+    });
+    let deadline = Instant::now() + WAIT;
+    while q.control().phase != Phase::Stopping && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+
+    // Check 1: Stopping entered, no fatal first error yet, subsequent admission closed, lock held.
+    let ctl_pre = q.control();
+    assert_eq!(
+        ctl_pre.phase,
+        Phase::Stopping,
+        "{V}: phase must enter Stopping"
+    );
+    assert!(!ctl_pre.ready, "{V}: not ready while Stopping");
+    assert_eq!(
+        ctl_pre.first, None,
+        "{V}: no fatal first error before fault dispatch"
+    );
+    assert_eq!(
+        ctl_pre.failed, 0,
+        "{V}: zero failures before fault dispatch"
+    );
+    assert!(ctl_pre.active, "{V}: writer active on c");
+    assert_eq!(
+        q.submit(Lane::Normal, &dom.creds.p, C2, u(), None).err(),
+        Some(Error::Stopped),
+        "{V}: new submission refused while Stopping"
+    );
+    assert_eq!(
+        Store::open(&dom.dir).err(),
+        Some(Error::Busy),
+        "{V}: domain lock retained while writer holds store"
+    );
+    let diag_pre = q
+        .diagnose(&dom.creds.g, None, 32)
+        .expect("diagnose bounded before fault");
+    assert!(
+        diag_pre
+            .fields
+            .iter()
+            .any(|f| f.name == "phase" && f.value.as_deref() == Some("Stopping")),
+        "{V}: diagnose reports Stopping before fault"
+    );
+    assert!(
+        diag_pre
+            .fields
+            .iter()
+            .any(|f| f.name == "authority_fault" && f.value.is_none()),
+        "{V}: diagnose authority_fault absent before fault"
+    );
+    assert!(
+        bd_parked.load(SeqCst),
+        "{V}: writer still parked at before_dispatch"
+    );
+    assert_eq!(
+        stop_done_rx.try_recv().err(),
+        Some(mpsc::TryRecvError::Empty),
+        "{V}: stop must remain in progress while parked"
+    );
+
+    // Release before_dispatch so C hits db_write_failed on writer thread, then pause at writer_stopped.
+    bd_rel_tx.send(()).expect("release before_dispatch");
+    ws_hit_rx
+        .recv_timeout(WAIT)
+        .expect("writer reached writer_stopped before finish");
+    assert!(!bd_parked.load(SeqCst), "{V}: before_dispatch resumed");
+    assert!(
+        saw_db_write_failed.load(SeqCst),
+        "{V}: writer actually hit db_write_failed"
+    );
+
+    // Ticket reply is published before writer_stopped, so wait is non-blocking and bounded.
+    assert_eq!(
+        t1.wait(WAIT).err(),
+        Some(Error::Storage),
+        "{V}: in-flight c must fail with Storage"
+    );
+
+    // Check 2: After fatal write failure during Stopping and before finish(),
+    // control stays Stopping with first error recorded and admission still closed.
+    let ctl_mid = q.control();
+    assert_eq!(
+        ctl_mid.phase,
+        Phase::Stopping,
+        "{V}: phase must remain Stopping before finish"
+    );
+    assert_ne!(
+        ctl_mid.phase,
+        Phase::Closed,
+        "{V}: must never report Closed on fatal error"
+    );
+    assert!(!ctl_mid.ready, "{V}: not ready after fatal error");
+    assert_eq!(
+        ctl_mid.first,
+        Some(Error::Storage),
+        "{V}: first error recorded as Storage"
+    );
+    assert_eq!(ctl_mid.failed, 1, "{V}: failed counter incremented once");
+    assert_eq!(ctl_mid.completed, 0, "{V}: completed counter stays zero");
+    assert!(!ctl_mid.active, "{V}: active cleared after failure");
+    assert_eq!(
+        ctl_mid.health.state,
+        State::Degraded,
+        "{V}: supervisor degraded"
+    );
+    assert_eq!(
+        ctl_mid.health.reason, "hard_failure",
+        "{V}: supervisor reason hard_failure"
+    );
+    assert_eq!(
+        q.submit(Lane::Normal, &dom.creds.p, C2, u(), None).err(),
+        Some(Error::Stopped),
+        "{V}: admission stays closed after fatal error"
+    );
+    let diag_mid = q
+        .diagnose(&dom.creds.g, None, 32)
+        .expect("diagnose bounded at writer_stopped");
+    let storage_str = Error::Storage.to_string();
+    assert!(
+        diag_mid
+            .fields
+            .iter()
+            .any(|f| f.name == "phase" && f.value.as_deref() == Some("Stopping")),
+        "{V}: diagnose still reports Stopping before finish"
+    );
+    assert!(
+        diag_mid.fields.iter().any(
+            |f| f.name == "authority_fault" && f.value.as_deref() == Some(storage_str.as_str())
+        ),
+        "{V}: diagnose records Storage authority_fault before finish"
+    );
+    assert!(
+        ws_parked.load(SeqCst),
+        "{V}: writer still parked at writer_stopped"
+    );
+    assert_eq!(
+        stop_done_rx.try_recv().err(),
+        Some(mpsc::TryRecvError::Empty),
+        "{V}: stop must not complete before finish"
+    );
+
+    // Release writer_stopped -> finish() transitions strictly to Failed (never Closed or Ok).
+    ws_rel_tx.send(()).expect("release writer_stopped");
+    let stop_res = stop_done_rx
+        .recv_timeout(WAIT)
+        .expect("stop completes after finish");
+    assert_eq!(
+        stopper.join().expect("stopper thread join"),
+        stop_res,
+        "{V}: stopper join result matches channel"
+    );
+    assert_eq!(
+        stop_res,
+        Err(Error::Storage),
+        "{V}: stop must return Storage error"
+    );
+    assert!(!ws_parked.load(SeqCst), "{V}: writer_stopped resumed");
+
+    let ctl_end = q.control();
+    assert_eq!(
+        ctl_end.phase,
+        Phase::Failed,
+        "{V}: terminal phase must be Failed"
+    );
+    assert_ne!(
+        ctl_end.phase,
+        Phase::Closed,
+        "{V}: terminal phase must never be Closed"
+    );
+    assert_eq!(
+        ctl_end.first,
+        Some(Error::Storage),
+        "{V}: first error preserved at Failed"
+    );
+    assert_eq!(ctl_end.failed, 1, "{V}: failed count preserved at Failed");
+    assert_eq!(
+        q.submit(Lane::Normal, &dom.creds.p, C2, u(), None).err(),
+        Some(Error::Stopped),
+        "{V}: Failed handle refuses new writes"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, C, WAIT),
+        Ok(false),
+        "{V}: failed c absent"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, C2, WAIT),
+        Ok(false),
+        "{V}: rejected c2 absent"
+    );
+    assert_eq!(
+        q.committed(&dom.creds.p, C_U, WAIT),
+        Ok(true),
+        "{V}: prior u intact"
+    );
+    drop(q);
+
+    // Cold reopen: query original key first, confirm absence, recover, and verify follow-up write/read.
+    let store = Store::open(&dom.dir).expect("cold reopen after QSS failure");
+    let p = store.authenticate(&dom.creds.p).unwrap();
+    assert_eq!(p.receipt(C).unwrap(), None, "{V}: c absent on cold reopen");
+    assert_eq!(
+        p.receipt(C2).unwrap(),
+        None,
+        "{V}: c2 absent on cold reopen"
+    );
+    assert_eq!(
+        p.receipt(C_U).unwrap(),
+        Some(ru),
+        "{V}: prior u receipt intact on cold reopen"
+    );
+
+    let r_c = match p.recover(C, t(), Some(x())).unwrap() {
+        Recovery::Reentered(r) => r,
+        other => panic!("{V}: expected Reentered for c, got {other:?}"),
+    };
+    assert_eq!(
+        p.append(C, t(), Some(x())).unwrap(),
+        r_c,
+        "{V}: recovered original key c replays idempotently"
+    );
+    assert_eq!(
+        p.read(&r_c.source_id, 0, T_LEN).unwrap().bytes,
+        t().as_bytes(),
+        "{V}: recovered c text readback"
+    );
+    assert_eq!(
+        p.attachment(&r_c.source_id).unwrap(),
+        x(),
+        "{V}: recovered c attachment readback"
+    );
+
+    let r2 = p
+        .append(C2, u(), None)
+        .expect("follow-up write c2 after QSS recovery");
+    assert_ne!(
+        r2.source_id, r_c.source_id,
+        "{V}: c2 gets distinct source_id"
+    );
+    assert_eq!(
+        p.read(&r2.source_id, 0, 64).unwrap().bytes,
+        u().as_bytes(),
+        "{V}: follow-up c2 readback"
+    );
 }

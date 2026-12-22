@@ -4440,3 +4440,624 @@ fn sys_pages(row: &str, variant: &str) {
         other => panic!("{row}: unmapped variant {other}"),
     }
 }
+
+// ----------------------------------------- edgePages WP04 coverage follow-up
+
+rows!(edge_pages_envelope_and_view;
+    edge_pages_b07_short_long_tag_none_c_normal_wp04 = "tag_len",
+    edge_pages_b07_check_grant_change_none_c_normal_wp04 = "grant_race",
+    edge_pages_b07_check_visibility_change_none_c_normal_wp04 = "visibility_race",
+    edge_pages_b18_read_manifest_outside_none_c_normal_wp04 = "read_manifest_outside",
+    edge_pages_b18_freeze_ordered_binding_none_c_normal_wp04 = "bad_binding",
+    edge_pages_b18_freeze_ordered_empty_session_none_c_normal_wp04 = "empty_session",
+    edge_pages_b18_freeze_ordered_dup_event_none_c_normal_wp04 = "dup_event",
+    edge_pages_b18_freeze_ordered_wrong_stream_none_c_normal_wp04 = "wrong_stream",
+    edge_pages_b18_verify_manifest_mixed_cursor_none_c_normal_wp04 = "mixed_cursor",
+    edge_pages_b18_verify_manifest_proof_mismatch_none_c_normal_wp04 = "proof_mismatch",
+);
+
+fn edge_pages_envelope_and_view(row: &str, variant: &str) {
+    let d = Dom::new();
+    let all = Filter::default();
+    match variant {
+        "tag_len" => {
+            let _ = d.texts("m", 21);
+            let p = d.p();
+            let first = p.list(&all, PAGE, None).unwrap();
+            let cursor = first.next.unwrap();
+            let mut short_c = cursor.clone();
+            short_c.pop();
+            let long_c = format!("{cursor}0");
+            assert_eq!(
+                d.quiet(row, || p.list(&all, PAGE, Some(&short_c))).err(),
+                Some(Error::ResyncRequired),
+                "{row}: truncated HMAC tag rejected"
+            );
+            assert_eq!(
+                d.quiet(row, || p.list(&all, PAGE, Some(&long_c))).err(),
+                Some(Error::ResyncRequired),
+                "{row}: extended HMAC tag rejected"
+            );
+            let w0 = p.snapshot(&all).unwrap().watermark;
+            let mut short_w = w0.clone();
+            short_w.pop();
+            assert_eq!(
+                d.quiet(row, || p.sync(&all, &short_w, BIG)).err(),
+                Some(Error::ResyncRequired),
+                "{row}: truncated sync watermark tag rejected"
+            );
+            assert!(
+                d.quiet(row, || p.list(&all, PAGE, Some(&cursor))).is_ok(),
+                "{row}: intact cursor control succeeds"
+            );
+        }
+        "grant_race" | "visibility_race" => {
+            let rs = d.texts("m", 2);
+            let victim = rs[0].source_id.clone();
+            let Dom {
+                tmp: _tmp,
+                store,
+                creds,
+            } = d;
+            let store = Rc::new(store);
+            let p = store.authenticate(&creds.p).unwrap();
+            let fired = Rc::new(Cell::new(false));
+            let fired_cb = Rc::clone(&fired);
+            let store_cb = Rc::clone(&store);
+            let g_tok = creds.g.clone();
+            let is_grant = variant == "grant_race";
+            let _clear = ClearObserve;
+            crate::probe::observe(move |stage| {
+                if stage == "before_list_release" && !fired_cb.replace(true) {
+                    let g = store_cb.authenticate(&g_tok).unwrap();
+                    if is_grant {
+                        g.set_stream(&task("unrelated", None), true).unwrap();
+                    } else {
+                        let wtok = g.issue_withdrawer().unwrap();
+                        g.set_withdraw(&wtok, &victim, true).unwrap();
+                        let w = store_cb.authenticate(&wtok).unwrap();
+                        w.withdraw("w-edge-race", &victim, 1, "edge race").unwrap();
+                    }
+                }
+            });
+            let r = p.list(&all, PAGE, None);
+            drop(_clear);
+            assert!(fired.get(), "{row}: before_list_release observer fired");
+            assert_eq!(
+                r.err(),
+                Some(Error::Denied),
+                "{row}: concurrent {variant} denies release"
+            );
+            // Subsequent clean list succeeds under the new state.
+            let after = p.list(&all, PAGE, None).unwrap();
+            let expect_len = if is_grant { 2 } else { 1 };
+            assert_eq!(
+                after.members.len(),
+                expect_len,
+                "{row}: subsequent list reflects committed state"
+            );
+        }
+        "read_manifest_outside" => {
+            let rs = d.texts("m", 2);
+            let p = d.p();
+            let only_a = Filter {
+                source: Some(rs[0].source_id.clone()),
+                ..Filter::default()
+            };
+            let m = p.freeze(&only_a, 10, AMPLE).unwrap();
+            assert_eq!(
+                d.quiet(row, || p.read_manifest(&m, &rs[1].source_id, 0, 64, None))
+                    .err(),
+                Some(Error::Denied),
+                "{row}: authorized source outside manifest denied"
+            );
+            let (page, _) = d
+                .quiet(row, || p.read_manifest(&m, &rs[0].source_id, 0, 64, None))
+                .unwrap();
+            assert!(
+                page.done && page.bytes == body("m", 0).as_bytes(),
+                "{row}: member source inside manifest readable"
+            );
+        }
+        "bad_binding" | "empty_session" | "dup_event" | "wrong_stream" => {
+            let rs = d.texts("m", 2);
+            let p = d.p();
+            let session = p.list(&all, 1, None).unwrap().members[0].session.clone();
+            let cur = scope_of(&p, Stream::Main, session, 1);
+            let ok_items = vec![item_of(&rs[0], 1, None)];
+            let err = match variant {
+                "bad_binding" => {
+                    let e = Dom::new();
+                    let foreign_binding = e.p().binding().unwrap();
+                    let bad_scope = ManifestScope {
+                        binding: foreign_binding,
+                        ..cur.clone()
+                    };
+                    d.quiet(row, || {
+                        d.store.freeze_ordered(
+                            &d.creds.p, &bad_scope, &bad_scope, &ok_items, 10, AMPLE,
+                        )
+                    })
+                }
+                "empty_session" => {
+                    let bad_scope = ManifestScope {
+                        session: String::new(),
+                        ..cur.clone()
+                    };
+                    d.quiet(row, || {
+                        d.store.freeze_ordered(
+                            &d.creds.p, &bad_scope, &bad_scope, &ok_items, 10, AMPLE,
+                        )
+                    })
+                }
+                "dup_event" => {
+                    let dup_items = vec![item_of(&rs[0], 1, None), item_of(&rs[0], 1, None)];
+                    d.quiet(row, || {
+                        d.store
+                            .freeze_ordered(&d.creds.p, &cur, &cur, &dup_items, 10, AMPLE)
+                    })
+                }
+                _ => {
+                    d.grant(&task("t-edge", None), true);
+                    let task_scope = scope_of(&p, task("t-edge", None), cur.session.clone(), 1);
+                    d.quiet(row, || {
+                        d.store.freeze_ordered(
+                            &d.creds.p,
+                            &task_scope,
+                            &task_scope,
+                            &ok_items,
+                            10,
+                            AMPLE,
+                        )
+                    })
+                }
+            };
+            assert_eq!(err.err(), Some(Error::ResyncRequired), "{row}: rejected");
+            let ok_m = d
+                .store
+                .freeze_ordered(&d.creds.p, &cur, &cur, &ok_items, 10, AMPLE)
+                .unwrap();
+            let pages = Src::Manifest(ok_m.clone()).all(row, &p, PAGE).unwrap();
+            assert_eq!(
+                p.verify_manifest_pages(&ok_m, &pages),
+                Ok(()),
+                "{row}: valid control succeeds"
+            );
+        }
+        "mixed_cursor" => {
+            let _ = d.texts("m", 3);
+            let p = d.p();
+            let m = p.freeze(&all, 10, AMPLE).unwrap();
+            let mp0 = p.manifest_list(&m, 1, None).unwrap();
+            let ep0 = p.evidence_list(&m, 1, None).unwrap();
+            let ep1 = p.evidence_list(&m, 1, ep0.next.as_deref()).unwrap();
+            let ep2 = p.evidence_list(&m, 1, ep1.next.as_deref()).unwrap();
+            assert_eq!(
+                d.quiet(row, || p.verify_manifest_pages(&m, &[mp0, ep1, ep2]))
+                    .err(),
+                Some(Error::ResyncRequired),
+                "{row}: mixed manifest_page and evidence_page cursors rejected"
+            );
+            let good = Src::Manifest(m.clone()).all(row, &p, 1).unwrap();
+            assert_eq!(
+                d.quiet(row, || p.verify_manifest_pages(&m, &good)),
+                Ok(()),
+                "{row}: uniform cursor kind control succeeds"
+            );
+        }
+        "proof_mismatch" => {
+            let rs = d.texts("m", 2);
+            let p = d.p();
+            let m1 = p
+                .freeze(
+                    &Filter {
+                        source: Some(rs[0].source_id.clone()),
+                        ..Filter::default()
+                    },
+                    10,
+                    AMPLE,
+                )
+                .unwrap();
+            let m2 = p.freeze(&all, 10, AMPLE).unwrap();
+            let pages1 = Src::Manifest(m1.clone()).all(row, &p, PAGE).unwrap();
+            assert_eq!(
+                d.quiet(row, || p.verify_manifest_pages(&m2, &pages1)).err(),
+                Some(Error::ResyncRequired),
+                "{row}: set_digest/total mismatch against manifest proof rejected"
+            );
+            let mut bad_upper = pages1.clone();
+            bad_upper[0].upper += 1;
+            assert_eq!(
+                d.quiet(row, || p.verify_manifest_pages(&m1, &bad_upper))
+                    .err(),
+                Some(Error::ResyncRequired),
+                "{row}: upper mismatch against manifest proof rejected"
+            );
+            assert_eq!(
+                d.quiet(row, || p.verify_manifest_pages(&m1, &pages1)),
+                Ok(()),
+                "{row}: matching manifest proof control succeeds"
+            );
+        }
+        other => panic!("{row}: unmapped variant {other}"),
+    }
+}
+
+rows!(edge_pages_layout;
+    edge_pages_b21_check_progress_reversed_none_c_normal_wp04 = "progress_reversed",
+    edge_pages_b21_layout_end_mismatch_none_c_normal_wp04 = "end_mismatch",
+    edge_pages_b21_layout_done_vs_len_none_c_normal_wp04 = "done_vs_len",
+    edge_pages_b21_layout_empty_next_none_c_normal_wp04 = "empty_next",
+    edge_pages_b21_layout_empty_nonzero_total_none_c_normal_wp04 = "empty_nonzero_total",
+    edge_pages_b21_layout_upper_overflow_none_c_normal_wp04 = "upper_overflow",
+    edge_pages_b21_layout_session_mismatch_none_c_normal_wp04 = "session_mismatch",
+    edge_pages_b21_layout_event_seq_order_none_c_normal_wp04 = "event_seq_order",
+    edge_pages_b21_layout_tx_seq_order_none_c_normal_wp04 = "tx_seq_order",
+    edge_pages_b21_layout_dup_source_none_c_normal_wp04 = "dup_source",
+    edge_pages_b21_layout_dup_event_manifest_none_c_normal_wp04 = "dup_event_manifest",
+    edge_pages_b21_layout_first_set_digest_none_c_normal_wp04 = "first_set_digest",
+);
+
+fn edge_pages_layout(row: &str, variant: &str) {
+    if variant == "progress_reversed" {
+        assert_eq!(
+            check_progress(5, 4, false, Some(5), false),
+            Err(Error::NoProgress),
+            "{row}"
+        );
+        assert_eq!(
+            check_progress(5, 5, true, None, false),
+            Ok(()),
+            "{row}: done control"
+        );
+        return;
+    }
+    let d = Dom::new();
+    let rs = d.texts("m", 2);
+    let p = d.p();
+    let all = Filter::default();
+    let one_page = Src::List(all.clone()).all(row, &p, PAGE).unwrap();
+    let two_pages = Src::List(all.clone()).all(row, &p, 1).unwrap();
+    assert_eq!(
+        verify_pages(&one_page),
+        Ok(()),
+        "{row}: baseline 1-page valid"
+    );
+    assert_eq!(
+        verify_pages(&two_pages),
+        Ok(()),
+        "{row}: baseline 2-page valid"
+    );
+    let before = d.sigma();
+
+    let resign_single = |pages: &mut [ListPage]| {
+        pages[0].page_digest = digest_of(&pages[0].members);
+        pages[0].set_digest = digest_of(&pages[0].members);
+    };
+
+    match variant {
+        "end_mismatch" => {
+            let mut bad = one_page.clone();
+            bad[0].end += 1;
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "done_vs_len" => {
+            let mut bad = two_pages.clone();
+            bad[0].total = 1;
+            bad[0].done = true;
+            bad[0].next = None;
+            bad[1].total = 1;
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "empty_next" => {
+            let mut bad = two_pages.clone();
+            bad[0].next = Some(String::new());
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "empty_nonzero_total" => {
+            let mut bad = two_pages.clone();
+            bad[0].members.clear();
+            bad[0].end = 0;
+            bad[0].page_digest = digest_of(&[]);
+            bad[0].next = Some("x".into());
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "upper_overflow" => {
+            let mut bad = one_page.clone();
+            bad[0].upper = (i64::MAX as u64) + 1;
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "session_mismatch" => {
+            let e = Dom::new();
+            e.texts("e", 1);
+            let other_session = e.p().list(&all, 1, None).unwrap().members[0]
+                .session
+                .clone();
+            let mut bad = one_page.clone();
+            bad[0].members[1].session = other_session;
+            resign_single(&mut bad);
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "event_seq_order" => {
+            let mut bad = one_page.clone();
+            bad[0].members[1].event_seq = bad[0].members[0].event_seq;
+            bad[0].members[1].tx_seq = bad[0].members[0].tx_seq;
+            resign_single(&mut bad);
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "tx_seq_order" => {
+            let mut bad = one_page.clone();
+            let max_tx = bad[0].members[1].tx_seq;
+            let min_tx = bad[0].members[0].tx_seq;
+            bad[0].members[0].event_seq = max_tx;
+            bad[0].members[0].tx_seq = max_tx;
+            bad[0].members[1].event_seq = max_tx + 1;
+            bad[0].members[1].tx_seq = min_tx;
+            bad[0].upper = max_tx + 1;
+            resign_single(&mut bad);
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "dup_source" => {
+            let mut bad = one_page.clone();
+            bad[0].members[1].source = bad[0].members[0].source.clone();
+            resign_single(&mut bad);
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        "dup_event_manifest" => {
+            let cur = scope_of(&p, Stream::Main, one_page[0].members[0].session.clone(), 1);
+            let m = d
+                .store
+                .freeze_ordered(
+                    &d.creds.p,
+                    &cur,
+                    &cur,
+                    &[item_of(&rs[0], 1, None), item_of(&rs[1], 1, None)],
+                    10,
+                    AMPLE,
+                )
+                .unwrap();
+            let mut bad = Src::Manifest(m.clone()).all(row, &p, PAGE).unwrap();
+            bad[0].members[1].event_seq = bad[0].members[0].event_seq;
+            bad[0].members[1].tx_seq = bad[0].members[0].tx_seq;
+            resign_single(&mut bad);
+            assert_eq!(
+                p.verify_manifest_pages(&m, &bad),
+                Err(Error::ResyncRequired),
+                "{row}"
+            );
+        }
+        "first_set_digest" => {
+            let mut bad = one_page.clone();
+            flip(&mut bad[0].set_digest);
+            assert_eq!(verify_pages(&bad), Err(Error::ResyncRequired), "{row}");
+        }
+        other => panic!("{row}: unmapped variant {other}"),
+    }
+    assert_eq!(d.sigma(), before, "{row}: layout verification changed Σ");
+}
+
+rows!(edge_pages_sync_and_wal;
+    edge_pages_b27_sync_visibility_changed_none_c_normal_wp04 = "sync_visibility",
+    edge_pages_b27_apply_sync_scope_mismatch_none_c_normal_wp04 = "apply_scope",
+    edge_pages_b27_apply_sync_grant_mismatch_none_c_normal_wp04 = "apply_grant",
+    edge_pages_b27_apply_sync_visibility_mismatch_none_c_normal_wp04 = "apply_visibility",
+    edge_pages_b27_apply_sync_prior_tampered_none_c_normal_wp04 = "apply_prior",
+    edge_pages_b27_restricted_empty_watermark_none_c_normal_wp04 = "restricted_empty",
+    edge_pages_b27_restricted_multi_event_tx_none_c_normal_wp04 = "restricted_multi_tx",
+    edge_pages_b27_restricted_oversized_frame_none_c_normal_wp04 = "restricted_oversized",
+    edge_pages_b28_wal_monitor_regressions_none_c_normal_wp04 = "wal_regressions",
+);
+
+fn edge_pages_sync_and_wal(row: &str, variant: &str) {
+    if variant == "wal_regressions" {
+        let mut m = WalMonitor::default();
+        let base = WalSample {
+            busy: false,
+            pages: 10,
+            checkpointed: 4,
+            generation: 1,
+            tx_head: 5,
+        };
+        assert_eq!(m.update(base, 0, W), WalState::Normal, "{row}: baseline");
+        // Same tx_head, still uncheckpointed -> stays Normal (no write load).
+        assert_eq!(
+            m.update(base, 50, W),
+            WalState::Normal,
+            "{row}: unchanged tx_head stays Normal"
+        );
+        // Stalled write -> Limited.
+        let stalled = WalSample { tx_head: 6, ..base };
+        assert_eq!(
+            m.update(stalled, 100, W),
+            WalState::Limited,
+            "{row}: write without progress"
+        );
+        // Regressed checkpointed -> rebaseline to Normal.
+        let reg_ckpt = WalSample {
+            checkpointed: 3,
+            ..stalled
+        };
+        assert_eq!(
+            m.update(reg_ckpt, 200, W),
+            WalState::Normal,
+            "{row}: checkpointed regression rebaselines"
+        );
+        // Regressed pages -> rebaseline to Normal.
+        assert_eq!(
+            m.update(
+                WalSample {
+                    tx_head: 7,
+                    ..reg_ckpt
+                },
+                250,
+                W
+            ),
+            WalState::Limited,
+            "{row}: re-enter Limited"
+        );
+        let reg_pages = WalSample {
+            pages: 8,
+            tx_head: 7,
+            ..reg_ckpt
+        };
+        assert_eq!(
+            m.update(reg_pages, 300, W),
+            WalState::Normal,
+            "{row}: pages regression rebaselines"
+        );
+        // Regressed tx_head -> rebaseline to Normal.
+        assert_eq!(
+            m.update(
+                WalSample {
+                    tx_head: 8,
+                    ..reg_pages
+                },
+                350,
+                W
+            ),
+            WalState::Limited,
+            "{row}: re-enter Limited"
+        );
+        let reg_tx = WalSample {
+            tx_head: 6,
+            ..reg_pages
+        };
+        assert_eq!(
+            m.update(reg_tx, 400, W),
+            WalState::Normal,
+            "{row}: tx_head regression rebaselines"
+        );
+        return;
+    }
+    let d = Dom::new();
+    let all = Filter::default();
+    if variant == "restricted_empty" {
+        let p = d.p();
+        let rs0 = d.quiet(row, || p.restricted_snapshot(&all)).unwrap();
+        assert!(
+            rs0.members.is_empty() && is_hex64(&rs0.watermark),
+            "{row}: empty restricted snapshot"
+        );
+        let rb0 = d
+            .quiet(row, || p.restricted_sync(&all, &rs0.watermark, BIG))
+            .unwrap();
+        assert!(
+            !rb0.invalidated && rb0.transactions.is_empty() && rb0.watermark == rs0.watermark,
+            "{row}: initial empty watermark matches"
+        );
+        let _ = d.texts("n", 1);
+        let rb1 = d
+            .quiet(row, || p.restricted_sync(&all, &rs0.watermark, BIG))
+            .unwrap();
+        assert!(
+            !rb1.invalidated && rb1.transactions.len() == 1,
+            "{row}: advances from empty watermark"
+        );
+        return;
+    }
+    let base = d.texts("m", 2);
+    let s0 = d.p().snapshot(&all).unwrap();
+    let w0 = s0.watermark.clone();
+    match variant {
+        "sync_visibility" => {
+            d.withdraw(&base[0].source_id, "w-edge-sync-vis");
+            assert_eq!(
+                d.quiet(row, || d.p().sync(&all, &w0, BIG)).err(),
+                Some(Error::ResyncRequired),
+                "{row}: visibility epoch change invalidates sync watermark"
+            );
+            let fresh = d.p().snapshot(&all).unwrap();
+            assert_eq!(
+                keys(&fresh.members),
+                ids(&base[1..]),
+                "{row}: fresh snapshot omits withdrawn source"
+            );
+        }
+        "apply_scope" => {
+            let main = Filter {
+                stream: Some(Stream::Main),
+                ..Filter::default()
+            };
+            let sm = d.p().snapshot(&main).unwrap();
+            let _ = d.texts("n", 1);
+            let bm = d.p().sync(&main, &sm.watermark, BIG).unwrap();
+            let mut cache = Some(s0.clone());
+            assert_eq!(
+                d.quiet(row, || d.p().apply_sync(&all, &mut cache, &bm)),
+                Err(Error::ResyncRequired),
+                "{row}: scope mismatch rejected"
+            );
+            assert!(cache.is_none(), "{row}: cache cleared");
+        }
+        "apply_grant" => {
+            let _ = d.texts("n", 1);
+            let b = d.p().sync(&all, &w0, BIG).unwrap();
+            d.retire_grant_revision();
+            let mut cache = Some(s0.clone());
+            assert_eq!(
+                d.quiet(row, || d.p().apply_sync(&all, &mut cache, &b)),
+                Err(Error::ResyncRequired),
+                "{row}: grant revision mismatch rejected"
+            );
+            assert!(cache.is_none(), "{row}: cache cleared");
+        }
+        "apply_visibility" => {
+            let _ = d.texts("n", 1);
+            let b = d.p().sync(&all, &w0, BIG).unwrap();
+            d.withdraw(&base[0].source_id, "w-edge-apply-vis");
+            let mut cache = Some(s0.clone());
+            assert_eq!(
+                d.quiet(row, || d.p().apply_sync(&all, &mut cache, &b)),
+                Err(Error::ResyncRequired),
+                "{row}: visibility mismatch rejected"
+            );
+            assert!(cache.is_none(), "{row}: cache cleared");
+        }
+        "apply_prior" => {
+            let _ = d.texts("n", 1);
+            let b = d.p().sync(&all, &w0, BIG).unwrap();
+            let mut tampered = s0.clone();
+            tampered.members[0].digest = "0".repeat(64);
+            let mut cache = Some(tampered);
+            assert_eq!(
+                d.quiet(row, || d.p().apply_sync(&all, &mut cache, &b)),
+                Err(Error::ResyncRequired),
+                "{row}: tampered cached member rejected despite valid watermark"
+            );
+            assert!(cache.is_none(), "{row}: cache cleared");
+        }
+        "restricted_multi_tx" => {
+            let p = d.p();
+            let rs0 = p.restricted_snapshot(&all).unwrap();
+            let _ = d.events("pair", &[Entry::main("multi a"), Entry::main("multi b")]);
+            let rb = d
+                .quiet(row, || p.restricted_sync(&all, &rs0.watermark, BIG))
+                .unwrap();
+            assert!(
+                !rb.invalidated && rb.transactions.len() == 1 && rb.transactions[0].len() == 2,
+                "{row}: grouped two-event tx"
+            );
+            assert_eq!(
+                rb.transactions[0][0].transaction, rb.transactions[0][1].transaction,
+                "{row}: shared opaque tx marker"
+            );
+            assert_ne!(
+                rb.transactions[0][0].event, rb.transactions[0][1].event,
+                "{row}: distinct opaque event markers"
+            );
+        }
+        "restricted_oversized" => {
+            let p = d.p();
+            let rs0 = p.restricted_snapshot(&all).unwrap();
+            let _ = d.texts("n", 1);
+            let rb = d
+                .quiet(row, || p.restricted_sync(&all, &rs0.watermark, 1))
+                .unwrap();
+            assert!(
+                rb.invalidated && rb.transactions.is_empty() && rb.watermark == rs0.watermark,
+                "{row}: oversized restricted frame invalidated"
+            );
+        }
+        other => panic!("{row}: unmapped variant {other}"),
+    }
+}

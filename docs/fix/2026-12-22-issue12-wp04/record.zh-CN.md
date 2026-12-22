@@ -4,6 +4,22 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+## 2026-12-23 · 第四个候选与补测
+
+`cand04` (`2f46c8c08174146bed92e40f0d4e784ef6aab412`) 在本机 macOS 和 [Ubuntu、macOS CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51191478200) 各通过 1,581/1,581，四组依次为 34、1,386、156、5。本机按用例和进程去重得 86 次 `SIGKILL`，未验物理断电。a06 只缺 `stream_grants`，冷开与覆盖创建均被拒，原地修复未证。b27 断帧后同轨迹可见重同步前的无关读取、恢复后的双事件顺序及新键写读。同盘按 fixture、normal 排列，业务先行的连续 `detail_seq` 为 6–29、6–10，日志先行为 1–77、1–21。各区间只取新启动的已封卷，含 e5，不跨缺口或未确认尾部。失锁见证 5/5。对照两端均执行成功 557/567，`b16_1_isolated` 仍为 `UNKNOWN`，f019、f054 保留 `PRODUCT_DIFF`。
+
+`cand03` 的全依赖 LLVM 插桩即使启用优化级别 2，原 16 项仍报 `flush during fill`，同参数语法探针通过 16/16。`cand04` 用 `--crate-opt2` 保留调试断言、溢出检查和原时限，仅对工作区 crate 的库测试启用 LLVM 插桩。原例定向 16/16，另起全量 `candidate-2f46c8c-01`，LLVM 与语法探针各通过 1,581/1,581。已核 204 份输入及 LLVM 导出的全部 20 个生产文件。LLVM 函数 734/757、行 7,718/8,058、区域 12,609/13,926。强杀子进程可能漏刷，诊断未确定唯一原因。
+
+语法子集命中语句入口 3,104/3,307、分支边 2,774/3,984、原子真值 1,684/2,250，短路和未知不补算为假。1,125 个原子中 577 个两值均见，局部独立影响证实 16 个，约束有据 1 个，1,108 个缺证。1,493 个探针用例缺独立索引。七个局部状态投影共 39 条合法边，17 条有同轨迹前后见证，13 条另依赖前置条件或代码约束，9 条待证。全产品迁移分母未知。
+
+Gemini 随后独立补写分支对照与状态迁移用例。专项 `edgeProof04` 的诊断、日志与队列模块通过 319/319。`edgeProof04b-pre1` 通过 30/30、271/272，新例 `trace_06` 误注入 `Append`，未触及探测。Gemini 改用 `Open` 并校验首探递增与退避期计数不变。`edgeProof04b-pre2` 通过 34/34、275/276，旧 A19 在 `src/tests_store.rs:192` 一次报 `cold open: Busy`。同一二进制在三个新域单线程定向复跑 3/3，原因和修复均未证。
+
+六模块专项 `edgeProof04b` 重开 34/34、常规 794/797。修订后的 `trace_06`、A19 与 4 个诊断状态用例通过。失败均为轮换新例。首条 `fx_26` 报 `base copy mismatch`，另两条 `fx_30` 涉及目录对照和空封卷缺口。前两例跨停机前后比较副本，第三例只复制第 2 卷，缺少前卷。Gemini 已修订这三例。另用 `edgeProof04b` 原二进制按默认并发复跑 `tests_store` 三轮，各 87/87，未再见 A19 首错。
+
+日志与队列专项 `edgeProof04c` 重开 30/31，常规 206 项未跑。旧 A22 的 `fresh_equivalent_after_receipt` 在 `src/tests/support.rs:422` 报 `cut_hit: child exited before cut-hit`。`child-2.stderr` 显示 `src/tests.rs:170:39` 的 `Store::open` 返回 `Busy`，子进程以 101 退出，未到达断点。原二进制另在新域单跑常规组 206/206（日志 164、队列 42），未重跑该轮 A22。轮换修订另在 `edgeProof04d` 定向通过 7/7，有运行日志，独立证据清单为空。
+
+Claude Code 恢复可用后独立在 `src/tests_store.rs` 增补描述符别名回归。负控 `aliasBefore04` 仅给旧实现增加测试入口，用 `try_clone` 保留副本。持有者析构后目录仍锁定，首错阻止了后续 `writer.lock` 断言。本次产品修订仅改 `src/files.rs`，保留非阻塞取锁。Trace 线程退出并回收、SQLite 关闭后，仅由取锁进程依次显式释放 `writer.lock` 与目录锁，文件关闭兜底，`require_owned` 增查进程归属。`aliasAfter04` 定向 1/1，持锁时互斥，析构后副本仍在时两把锁均可重取，冷开、新写读回和两笔回执均核对。随后按原并发三轮各通过重开 34/34、常规 84/84。逐轮核验 A22 收到回执后强杀子进程、冷开回执一致、重放无增且新键推进，A19 日志追加失败后回滚、查缺及重入。另单线程失锁 5/5，均停写，原键四次重入、一次复用。两次历史 `Busy` 的具体竞争者和锁均未定位。未直接验证 `fork`、PID 不符或解锁调用失败。专项不并入候选计数，`cand05` 的实际结果与独立复核留在 PR。
+
 ## 2026-12-23 · 第三个候选的 macOS CI 首错
 
 `cand03` (`9172ce9bca433d2775a7a77db1dad575419c092d`) 在本机 macOS 与 [Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51186368519) 各通过 1,581/1,581。macOS CI 重开 34/34，常规 1,385/1,386，未跑压力与失锁。a06 的 `read_strict_tables` 只读打开 SQLite 失败，尚未核对缺表差集。`macA03` 用同一候选二进制访问相同 inode 的临时目录。经系统别名前缀打开时复现首错，改用物理路径后 1/1 通过。测试修订仅解析已核实的工作目录前缀，复核设备和 inode，继续拒绝域目录与数据库文件的符号链接，保留只读和 `SQLITE_OPEN_NOFOLLOW` 限制。

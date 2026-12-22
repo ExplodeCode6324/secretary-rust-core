@@ -923,6 +923,94 @@ fn t13_05_wal_progress_b32_supervisor_volatile_none_c_normal_wp04() {
     );
 }
 
+// b32.4 paired control: identical elapsed_ms=101, limit_ms=100, toggling only `advanced`.
+// Original progressing_lag (500) and over_deadline (101) tests above are retained intact.
+// Note: `Signal` is an enum dispatch, so the deadline guard is unevaluated when `advanced == true`;
+// hard failure and retry exhaustion cannot be combined into a single `Signal` call (kept constrained).
+#[test]
+fn t13_05_wal_progress_b32_supervisor_pair_lag_elapsed_101_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b32_supervisor_pair_lag_elapsed_101_sub01_wp04";
+    let mut sup_stalled = Supervisor::new(false, true, 100, false);
+    let mut sup_prog = Supervisor::new(false, true, 100, false);
+
+    let b0_s = sup_stalled.snapshot(0);
+    let b0_p = sup_prog.snapshot(0);
+    assert_eq!(
+        (b0_s.state, b0_s.reason, b0_s.epoch, b0_s.recoveries),
+        (State::Unknown, "startup", 1, 0),
+        "{V}: stalled baseline"
+    );
+    assert_eq!(
+        (b0_p.state, b0_p.reason, b0_p.epoch, b0_p.recoveries),
+        (State::Unknown, "startup", 1, 0),
+        "{V}: progressing baseline"
+    );
+
+    let p_s = sup_stalled.update(10, Signal::Probe(true));
+    let p_p = sup_prog.update(10, Signal::Probe(true));
+    assert_eq!(
+        (
+            p_s.state,
+            p_s.reason,
+            p_s.epoch,
+            p_s.observed_at,
+            p_s.valid_until
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110),
+        "{V}: stalled probe"
+    );
+    assert_eq!(
+        (
+            p_p.state,
+            p_p.reason,
+            p_p.epoch,
+            p_p.observed_at,
+            p_p.valid_until
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110),
+        "{V}: progressing probe"
+    );
+
+    let out_s = sup_stalled.update(
+        20,
+        Signal::Lag {
+            elapsed_ms: 101,
+            limit_ms: 100,
+            advanced: false,
+        },
+    );
+    let out_p = sup_prog.update(
+        20,
+        Signal::Lag {
+            elapsed_ms: 101,
+            limit_ms: 100,
+            advanced: true,
+        },
+    );
+    assert_eq!(
+        (
+            out_s.state,
+            out_s.reason,
+            out_s.epoch,
+            out_s.observed_at,
+            out_s.valid_until
+        ),
+        (State::Degraded, "over_deadline", 3, 20, 120),
+        "{V}: stalled lag at 101 degrades"
+    );
+    assert_eq!(
+        (
+            out_p.state,
+            out_p.reason,
+            out_p.epoch,
+            out_p.observed_at,
+            out_p.valid_until
+        ),
+        (State::Healthy, "progressing", 2, 20, 110),
+        "{V}: progressing lag at 101 stays Healthy without renewing lease"
+    );
+}
+
 // ===================================================================== b33
 
 fn degraded_sup() -> Supervisor {
@@ -1251,6 +1339,860 @@ fn t13_05_wal_progress_b33_supervisor_relapse_none_c_normal_wp04() {
     assert_eq!(s.recoveries, 0, "{V}: no recovery counted on relapse");
 }
 
+// b33.2 paired controls: isolate `Signal::Actual.success` from identical Recovering baselines.
+// Scope notes:
+// - b33.1 (`probe_pass` vs `probe_fail`) and b33.5 (`backlog_one_advanced` vs `relapse`) remain intact above.
+// - b33.3 keeps local `Supervisor::update` advance distinct from end-to-end `Queue::read`/`repair`.
+// - b33.4 short-circuits `advanced` when `backlog == false` (`!backlog || advanced`).
+// - No fabricated processing batches, read receipts, watermarks, or health events.
+fn recovering_sup_at_30(variant: &str) -> Supervisor {
+    let mut sup = Supervisor::new(false, true, 100, false);
+    assert_eq!(
+        sup.update(10, Signal::Probe(true)).state,
+        State::Healthy,
+        "{variant}: probe ok at 10"
+    );
+    assert_eq!(
+        sup.update(20, Signal::Hard).state,
+        State::Degraded,
+        "{variant}: hard fault at 20"
+    );
+    let s = sup.update(30, Signal::Probe(true));
+    assert_eq!(
+        (
+            s.state,
+            s.reason,
+            s.epoch,
+            s.observed_at,
+            s.valid_until,
+            s.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 30, 130, 0),
+        "{variant}: probe pass at 30 enters Recovering only"
+    );
+    sup
+}
+
+#[test]
+fn t13_05_wal_progress_b33_supervisor_pair_actual_success_backlog_adv_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b33_supervisor_pair_actual_success_backlog_adv_sub01_wp04";
+    let mut sup_ok = recovering_sup_at_30(V);
+    let mut sup_fail = recovering_sup_at_30(V);
+    let ok = sup_ok.update(
+        40,
+        Signal::Actual {
+            success: true,
+            backlog: true,
+            advanced: true,
+        },
+    );
+    let fail = sup_fail.update(
+        40,
+        Signal::Actual {
+            success: false,
+            backlog: true,
+            advanced: true,
+        },
+    );
+    assert_eq!(
+        (
+            ok.state,
+            ok.reason,
+            ok.epoch,
+            ok.observed_at,
+            ok.valid_until,
+            ok.recoveries
+        ),
+        (State::Healthy, "recovered", 5, 40, 130, 1),
+        "{V}: actual success with backlog+advanced recovers"
+    );
+    assert_eq!(
+        (
+            fail.state,
+            fail.reason,
+            fail.epoch,
+            fail.observed_at,
+            fail.valid_until,
+            fail.recoveries
+        ),
+        (State::Degraded, "actual_failed", 5, 40, 140, 0),
+        "{V}: actual failure with backlog+advanced degrades"
+    );
+}
+
+// Closest legal pair without assuming `advanced: true` on a failed actual read.
+#[test]
+fn t13_05_wal_progress_b33_supervisor_pair_actual_success_idle_sub02_wp04() {
+    const V: &str = "t13_05_wal_progress_b33_supervisor_pair_actual_success_idle_sub02_wp04";
+    let mut sup_ok = recovering_sup_at_30(V);
+    let mut sup_fail = recovering_sup_at_30(V);
+    let ok = sup_ok.update(
+        40,
+        Signal::Actual {
+            success: true,
+            backlog: false,
+            advanced: false,
+        },
+    );
+    let fail = sup_fail.update(
+        40,
+        Signal::Actual {
+            success: false,
+            backlog: false,
+            advanced: false,
+        },
+    );
+    assert_eq!(
+        (
+            ok.state,
+            ok.reason,
+            ok.epoch,
+            ok.observed_at,
+            ok.valid_until,
+            ok.recoveries
+        ),
+        (State::Healthy, "recovered", 5, 40, 130, 1),
+        "{V}: actual success with backlog=false, advanced=false recovers"
+    );
+    assert_eq!(
+        (
+            fail.state,
+            fail.reason,
+            fail.epoch,
+            fail.observed_at,
+            fail.valid_until,
+            fail.recoveries
+        ),
+        (State::Degraded, "actual_failed", 5, 40, 140, 0),
+        "{V}: actual failure with backlog=false, advanced=false degrades"
+    );
+}
+
+// ===================================================================== Supervisor edge transitions (WP04 #12)
+// Uses normal `Supervisor::new`, `update`, and `snapshot` entry points with replayable clocks (ttl=100).
+// Unreachable/unobservable notes:
+// - `Supervisor.fault` is private; prior-fault retention across Disabled/Unknown/expiry is proved via
+//   observable `update(t, Signal::Probe(true))` entering `Recovering` instead of `Healthy`.
+// - End-to-end `Queue` component wiring is not exercised in these pure `Supervisor` transition controls.
+
+#[test]
+fn t13_05_wal_progress_b31_supervisor_edge_disable_reenable_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b31_supervisor_edge_disable_reenable_sub01_wp04";
+
+    // Optional enabled from Healthy -> Disabled -> probe ignored -> re-enable Unknown -> Healthy (no fault).
+    let mut sup_h = Supervisor::new(true, true, 100, false);
+    let b = sup_h.snapshot(0);
+    assert_eq!(
+        (
+            b.state,
+            b.reason,
+            b.epoch,
+            b.observed_at,
+            b.valid_until,
+            b.recoveries
+        ),
+        (State::Unknown, "startup", 1, 0, 0, 0),
+        "{V}: healthy path baseline"
+    );
+    let h1 = sup_h.update(10, Signal::Probe(true));
+    assert_eq!(
+        (
+            h1.state,
+            h1.reason,
+            h1.epoch,
+            h1.observed_at,
+            h1.valid_until,
+            h1.recoveries
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110, 0),
+        "{V}: healthy pre"
+    );
+    let h2 = sup_h.update(20, Signal::Enabled(false));
+    assert_eq!(
+        (
+            h2.state,
+            h2.reason,
+            h2.epoch,
+            h2.observed_at,
+            h2.valid_until,
+            h2.recoveries
+        ),
+        (State::Disabled, "disabled", 3, 20, 110, 0),
+        "{V}: healthy -> disabled"
+    );
+    let h3 = sup_h.update(30, Signal::Probe(true));
+    assert_eq!(
+        (
+            h3.state,
+            h3.reason,
+            h3.epoch,
+            h3.observed_at,
+            h3.valid_until,
+            h3.recoveries
+        ),
+        (State::Disabled, "disabled", 3, 30, 110, 0),
+        "{V}: disabled ignores probe (from healthy)"
+    );
+    let h4 = sup_h.update(40, Signal::Enabled(true));
+    assert_eq!(
+        (
+            h4.state,
+            h4.reason,
+            h4.epoch,
+            h4.observed_at,
+            h4.valid_until,
+            h4.recoveries
+        ),
+        (State::Unknown, "enabled", 4, 40, 110, 0),
+        "{V}: re-enable enters Unknown (from healthy)"
+    );
+    let h5 = sup_h.update(50, Signal::Probe(true));
+    assert_eq!(
+        (
+            h5.state,
+            h5.reason,
+            h5.epoch,
+            h5.observed_at,
+            h5.valid_until,
+            h5.recoveries
+        ),
+        (State::Healthy, "probe_ok", 5, 50, 150, 0),
+        "{V}: no fault probe reaches Healthy"
+    );
+
+    // Optional enabled from Degraded -> Disabled -> probe ignored -> re-enable Unknown -> Recovering (fault retained).
+    let mut sup_d = Supervisor::new(true, true, 100, false);
+    assert_eq!(
+        sup_d.update(10, Signal::Probe(true)).state,
+        State::Healthy,
+        "{V}: degraded path healthy"
+    );
+    let d1 = sup_d.update(20, Signal::Hard);
+    assert_eq!(
+        (
+            d1.state,
+            d1.reason,
+            d1.epoch,
+            d1.observed_at,
+            d1.valid_until,
+            d1.recoveries
+        ),
+        (State::Degraded, "hard_failure", 3, 20, 120, 0),
+        "{V}: degraded pre"
+    );
+    let d2 = sup_d.update(30, Signal::Enabled(false));
+    assert_eq!(
+        (
+            d2.state,
+            d2.reason,
+            d2.epoch,
+            d2.observed_at,
+            d2.valid_until,
+            d2.recoveries
+        ),
+        (State::Disabled, "disabled", 4, 30, 120, 0),
+        "{V}: degraded -> disabled"
+    );
+    let d3 = sup_d.update(40, Signal::Probe(true));
+    assert_eq!(
+        (
+            d3.state,
+            d3.reason,
+            d3.epoch,
+            d3.observed_at,
+            d3.valid_until,
+            d3.recoveries
+        ),
+        (State::Disabled, "disabled", 4, 40, 120, 0),
+        "{V}: disabled ignores probe (from degraded)"
+    );
+    let d4 = sup_d.update(50, Signal::Enabled(true));
+    assert_eq!(
+        (
+            d4.state,
+            d4.reason,
+            d4.epoch,
+            d4.observed_at,
+            d4.valid_until,
+            d4.recoveries
+        ),
+        (State::Unknown, "enabled", 5, 50, 120, 0),
+        "{V}: re-enable enters Unknown (from degraded)"
+    );
+    let d5 = sup_d.update(60, Signal::Probe(true));
+    assert_eq!(
+        (
+            d5.state,
+            d5.reason,
+            d5.epoch,
+            d5.observed_at,
+            d5.valid_until,
+            d5.recoveries
+        ),
+        (State::Recovering, "verify_actual", 6, 60, 160, 0),
+        "{V}: unresolved fault probe must enter Recovering, never Healthy"
+    );
+
+    // Optional enabled from Recovering -> Disabled -> probe ignored -> re-enable Unknown -> Recovering (fault retained).
+    let mut sup_r = Supervisor::new(true, true, 100, false);
+    assert_eq!(
+        sup_r.update(10, Signal::Probe(true)).state,
+        State::Healthy,
+        "{V}: recovering path healthy"
+    );
+    assert_eq!(
+        sup_r.update(20, Signal::Hard).state,
+        State::Degraded,
+        "{V}: recovering path degraded"
+    );
+    let r1 = sup_r.update(30, Signal::Probe(true));
+    assert_eq!(
+        (
+            r1.state,
+            r1.reason,
+            r1.epoch,
+            r1.observed_at,
+            r1.valid_until,
+            r1.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 30, 130, 0),
+        "{V}: recovering pre"
+    );
+    let r2 = sup_r.update(40, Signal::Enabled(false));
+    assert_eq!(
+        (
+            r2.state,
+            r2.reason,
+            r2.epoch,
+            r2.observed_at,
+            r2.valid_until,
+            r2.recoveries
+        ),
+        (State::Disabled, "disabled", 5, 40, 130, 0),
+        "{V}: recovering -> disabled"
+    );
+    let r3 = sup_r.update(50, Signal::Probe(true));
+    assert_eq!(
+        (
+            r3.state,
+            r3.reason,
+            r3.epoch,
+            r3.observed_at,
+            r3.valid_until,
+            r3.recoveries
+        ),
+        (State::Disabled, "disabled", 5, 50, 130, 0),
+        "{V}: disabled ignores probe (from recovering)"
+    );
+    let r4 = sup_r.update(60, Signal::Enabled(true));
+    assert_eq!(
+        (
+            r4.state,
+            r4.reason,
+            r4.epoch,
+            r4.observed_at,
+            r4.valid_until,
+            r4.recoveries
+        ),
+        (State::Unknown, "enabled", 6, 60, 130, 0),
+        "{V}: re-enable enters Unknown (from recovering)"
+    );
+    let r5 = sup_r.update(70, Signal::Probe(true));
+    assert_eq!(
+        (
+            r5.state,
+            r5.reason,
+            r5.epoch,
+            r5.observed_at,
+            r5.valid_until,
+            r5.recoveries
+        ),
+        (State::Recovering, "verify_actual", 7, 70, 170, 0),
+        "{V}: unresolved fault probe must enter Recovering, never Healthy"
+    );
+
+    // Required component cannot be disabled from Healthy, Degraded, or Recovering.
+    let mut req = Supervisor::new(false, true, 100, false);
+    assert_eq!(
+        req.update(10, Signal::Probe(true)).state,
+        State::Healthy,
+        "{V}: required healthy pre"
+    );
+    let q1 = req.update(15, Signal::Enabled(false));
+    assert_eq!(
+        (
+            q1.state,
+            q1.reason,
+            q1.epoch,
+            q1.observed_at,
+            q1.valid_until,
+            q1.recoveries
+        ),
+        (State::Healthy, "probe_ok", 2, 15, 110, 0),
+        "{V}: required ignores disable from Healthy"
+    );
+    assert_eq!(
+        req.update(20, Signal::Hard).state,
+        State::Degraded,
+        "{V}: required degraded pre"
+    );
+    let q2 = req.update(25, Signal::Enabled(false));
+    assert_eq!(
+        (
+            q2.state,
+            q2.reason,
+            q2.epoch,
+            q2.observed_at,
+            q2.valid_until,
+            q2.recoveries
+        ),
+        (State::Degraded, "hard_failure", 3, 25, 120, 0),
+        "{V}: required ignores disable from Degraded"
+    );
+    assert_eq!(
+        req.update(30, Signal::Probe(true)).state,
+        State::Recovering,
+        "{V}: required recovering pre"
+    );
+    let q3 = req.update(35, Signal::Enabled(false));
+    assert_eq!(
+        (
+            q3.state,
+            q3.reason,
+            q3.epoch,
+            q3.observed_at,
+            q3.valid_until,
+            q3.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 35, 130, 0),
+        "{V}: required ignores disable from Recovering"
+    );
+}
+
+#[test]
+fn t13_05_wal_progress_b32_supervisor_edge_healthy_probe_fail_vs_hard_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b32_supervisor_edge_healthy_probe_fail_vs_hard_sub01_wp04";
+
+    // No prior fault, within TTL: Healthy + Probe(false) -> Unknown("probe_pending"), then Probe(true) -> Healthy.
+    let mut sup_p = Supervisor::new(false, true, 100, false);
+    let b0 = sup_p.snapshot(0);
+    assert_eq!(
+        (
+            b0.state,
+            b0.reason,
+            b0.epoch,
+            b0.observed_at,
+            b0.valid_until,
+            b0.recoveries
+        ),
+        (State::Unknown, "startup", 1, 0, 0, 0),
+        "{V}: probe path baseline"
+    );
+    let p1 = sup_p.update(10, Signal::Probe(true));
+    assert_eq!(
+        (
+            p1.state,
+            p1.reason,
+            p1.epoch,
+            p1.observed_at,
+            p1.valid_until,
+            p1.recoveries
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110, 0),
+        "{V}: first probe pass reaches Healthy"
+    );
+    let p2 = sup_p.update(20, Signal::Probe(false));
+    assert_eq!(
+        (
+            p2.state,
+            p2.reason,
+            p2.epoch,
+            p2.observed_at,
+            p2.valid_until,
+            p2.recoveries
+        ),
+        (State::Unknown, "probe_pending", 3, 20, 110, 0),
+        "{V}: Healthy without fault + Probe(false) within TTL -> Unknown"
+    );
+    let p3 = sup_p.update(30, Signal::Probe(true));
+    assert_eq!(
+        (
+            p3.state,
+            p3.reason,
+            p3.epoch,
+            p3.observed_at,
+            p3.valid_until,
+            p3.recoveries
+        ),
+        (State::Healthy, "probe_ok", 4, 30, 130, 0),
+        "{V}: subsequent Probe(true) returns Healthy without counting recovery"
+    );
+
+    // Control: fresh enabled Unknown without prior fault receiving Hard enters Degraded, recoveries stays 0.
+    let mut sup_h = Supervisor::new(false, true, 100, false);
+    let h0 = sup_h.snapshot(0);
+    assert_eq!(
+        (
+            h0.state,
+            h0.reason,
+            h0.epoch,
+            h0.observed_at,
+            h0.valid_until,
+            h0.recoveries
+        ),
+        (State::Unknown, "startup", 1, 0, 0, 0),
+        "{V}: hard path baseline"
+    );
+    let h1 = sup_h.update(10, Signal::Hard);
+    assert_eq!(
+        (
+            h1.state,
+            h1.reason,
+            h1.epoch,
+            h1.observed_at,
+            h1.valid_until,
+            h1.recoveries
+        ),
+        (State::Degraded, "hard_failure", 2, 10, 110, 0),
+        "{V}: Unknown + Hard -> Degraded with recoveries=0"
+    );
+}
+
+#[test]
+fn t13_05_wal_progress_b33_supervisor_edge_recovering_probes_backlog_sub03_wp04() {
+    const V: &str = "t13_05_wal_progress_b33_supervisor_edge_recovering_probes_backlog_sub03_wp04";
+
+    // Path A: multiple probes + stalled backlog keep Recovering; advancing actual clears fault once.
+    let mut sup_rec = recovering_sup_at_30(V);
+    let a1 = sup_rec.update(40, Signal::Probe(true));
+    assert_eq!(
+        (
+            a1.state,
+            a1.reason,
+            a1.epoch,
+            a1.observed_at,
+            a1.valid_until,
+            a1.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 40, 140, 0),
+        "{V}: repeat probe keeps Recovering and renews lease"
+    );
+    let a2 = sup_rec.update(
+        50,
+        Signal::Actual {
+            success: true,
+            backlog: true,
+            advanced: false,
+        },
+    );
+    assert_eq!(
+        (
+            a2.state,
+            a2.reason,
+            a2.epoch,
+            a2.observed_at,
+            a2.valid_until,
+            a2.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 50, 140, 0),
+        "{V}: stalled backlog keeps Recovering"
+    );
+    let a3 = sup_rec.update(60, Signal::Probe(true));
+    assert_eq!(
+        (
+            a3.state,
+            a3.reason,
+            a3.epoch,
+            a3.observed_at,
+            a3.valid_until,
+            a3.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 60, 160, 0),
+        "{V}: third probe still keeps Recovering"
+    );
+    let a4 = sup_rec.update(
+        70,
+        Signal::Actual {
+            success: true,
+            backlog: true,
+            advanced: true,
+        },
+    );
+    assert_eq!(
+        (
+            a4.state,
+            a4.reason,
+            a4.epoch,
+            a4.observed_at,
+            a4.valid_until,
+            a4.recoveries
+        ),
+        (State::Healthy, "recovered", 5, 70, 160, 1),
+        "{V}: advancing actual transitions Healthy and increments recoveries once"
+    );
+
+    // Path B: stalled backlog then actual failure returns to Degraded, recoveries stays 0.
+    let mut sup_err = recovering_sup_at_30(V);
+    let b1 = sup_err.update(
+        40,
+        Signal::Actual {
+            success: true,
+            backlog: true,
+            advanced: false,
+        },
+    );
+    assert_eq!(
+        (
+            b1.state,
+            b1.reason,
+            b1.epoch,
+            b1.observed_at,
+            b1.valid_until,
+            b1.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 40, 130, 0),
+        "{V}: stalled backlog pre-error"
+    );
+    let b2 = sup_err.update(
+        50,
+        Signal::Actual {
+            success: false,
+            backlog: true,
+            advanced: false,
+        },
+    );
+    assert_eq!(
+        (
+            b2.state,
+            b2.reason,
+            b2.epoch,
+            b2.observed_at,
+            b2.valid_until,
+            b2.recoveries
+        ),
+        (State::Degraded, "actual_failed", 5, 50, 150, 0),
+        "{V}: actual failure relapses to Degraded with recoveries=0"
+    );
+
+    // Path C: failed probe while Recovering with unresolved fault relapses to Degraded.
+    let mut sup_pf = recovering_sup_at_30(V);
+    let c1 = sup_pf.update(40, Signal::Probe(false));
+    assert_eq!(
+        (
+            c1.state,
+            c1.reason,
+            c1.epoch,
+            c1.observed_at,
+            c1.valid_until,
+            c1.recoveries
+        ),
+        (State::Degraded, "probe_failed", 5, 40, 140, 0),
+        "{V}: failed probe from Recovering relapses to Degraded with recoveries=0"
+    );
+}
+
+#[test]
+fn t13_05_wal_progress_b31_supervisor_edge_expiry_projection_vs_update_sub02_wp04() {
+    const V: &str =
+        "t13_05_wal_progress_b31_supervisor_edge_expiry_projection_vs_update_sub02_wp04";
+
+    // From Healthy (no fault): last valid tick -> Healthy; expiry tick -> projected Unknown; read-only check; update Probe(true) -> Healthy.
+    let mut sup_h = Supervisor::new(false, true, 100, false);
+    let h0 = sup_h.update(10, Signal::Probe(true));
+    assert_eq!(
+        (
+            h0.state,
+            h0.reason,
+            h0.epoch,
+            h0.observed_at,
+            h0.valid_until,
+            h0.recoveries
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110, 0),
+        "{V}: healthy base"
+    );
+    let h_last = sup_h.snapshot(109);
+    assert_eq!(
+        (
+            h_last.state,
+            h_last.reason,
+            h_last.epoch,
+            h_last.observed_at,
+            h_last.valid_until,
+            h_last.recoveries
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110, 0),
+        "{V}: healthy at valid_until-1"
+    );
+    let h_exp = sup_h.snapshot(110);
+    assert_eq!(
+        (
+            h_exp.state,
+            h_exp.reason,
+            h_exp.epoch,
+            h_exp.observed_at,
+            h_exp.valid_until,
+            h_exp.recoveries
+        ),
+        (State::Unknown, "expired", 3, 10, 110, 0),
+        "{V}: healthy expired projection"
+    );
+    let h_ro = sup_h.snapshot(109);
+    assert_eq!(
+        (
+            h_ro.state,
+            h_ro.reason,
+            h_ro.epoch,
+            h_ro.observed_at,
+            h_ro.valid_until,
+            h_ro.recoveries
+        ),
+        (State::Healthy, "probe_ok", 2, 10, 110, 0),
+        "{V}: snapshot(110) must not mutate stored healthy state"
+    );
+    let h_next = sup_h.update(110, Signal::Probe(true));
+    assert_eq!(
+        (
+            h_next.state,
+            h_next.reason,
+            h_next.epoch,
+            h_next.observed_at,
+            h_next.valid_until,
+            h_next.recoveries
+        ),
+        (State::Healthy, "probe_ok", 4, 110, 210, 0),
+        "{V}: probe after expiry without fault returns Healthy"
+    );
+
+    // From Degraded (fault set): expiry projection must not clear fault; update Probe(true) -> Recovering.
+    let mut sup_d = Supervisor::new(false, true, 100, false);
+    assert_eq!(
+        sup_d.update(10, Signal::Probe(true)).state,
+        State::Healthy,
+        "{V}: degraded expiry healthy"
+    );
+    let d0 = sup_d.update(20, Signal::Hard);
+    assert_eq!(
+        (
+            d0.state,
+            d0.reason,
+            d0.epoch,
+            d0.observed_at,
+            d0.valid_until,
+            d0.recoveries
+        ),
+        (State::Degraded, "hard_failure", 3, 20, 120, 0),
+        "{V}: degraded base"
+    );
+    let d_last = sup_d.snapshot(119);
+    assert_eq!(
+        (
+            d_last.state,
+            d_last.reason,
+            d_last.epoch,
+            d_last.observed_at,
+            d_last.valid_until,
+            d_last.recoveries
+        ),
+        (State::Degraded, "hard_failure", 3, 20, 120, 0),
+        "{V}: degraded at valid_until-1"
+    );
+    let d_exp = sup_d.snapshot(120);
+    assert_eq!(
+        (
+            d_exp.state,
+            d_exp.reason,
+            d_exp.epoch,
+            d_exp.observed_at,
+            d_exp.valid_until,
+            d_exp.recoveries
+        ),
+        (State::Unknown, "expired", 4, 20, 120, 0),
+        "{V}: degraded expired projection"
+    );
+    let d_ro = sup_d.snapshot(119);
+    assert_eq!(
+        (
+            d_ro.state,
+            d_ro.reason,
+            d_ro.epoch,
+            d_ro.observed_at,
+            d_ro.valid_until,
+            d_ro.recoveries
+        ),
+        (State::Degraded, "hard_failure", 3, 20, 120, 0),
+        "{V}: snapshot(120) must not mutate stored degraded state"
+    );
+    let d_next = sup_d.update(120, Signal::Probe(true));
+    assert_eq!(
+        (
+            d_next.state,
+            d_next.reason,
+            d_next.epoch,
+            d_next.observed_at,
+            d_next.valid_until,
+            d_next.recoveries
+        ),
+        (State::Recovering, "verify_actual", 5, 120, 220, 0),
+        "{V}: probe after expiry with fault enters Recovering, recoveries=0"
+    );
+
+    // From Recovering (fault set): expiry projection must not clear fault; update Probe(true) -> Recovering.
+    let mut sup_r = recovering_sup_at_30(V);
+    let r_last = sup_r.snapshot(129);
+    assert_eq!(
+        (
+            r_last.state,
+            r_last.reason,
+            r_last.epoch,
+            r_last.observed_at,
+            r_last.valid_until,
+            r_last.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 30, 130, 0),
+        "{V}: recovering at valid_until-1"
+    );
+    let r_exp = sup_r.snapshot(130);
+    assert_eq!(
+        (
+            r_exp.state,
+            r_exp.reason,
+            r_exp.epoch,
+            r_exp.observed_at,
+            r_exp.valid_until,
+            r_exp.recoveries
+        ),
+        (State::Unknown, "expired", 5, 30, 130, 0),
+        "{V}: recovering expired projection"
+    );
+    let r_ro = sup_r.snapshot(129);
+    assert_eq!(
+        (
+            r_ro.state,
+            r_ro.reason,
+            r_ro.epoch,
+            r_ro.observed_at,
+            r_ro.valid_until,
+            r_ro.recoveries
+        ),
+        (State::Recovering, "verify_actual", 4, 30, 130, 0),
+        "{V}: snapshot(130) must not mutate stored recovering state"
+    );
+    let r_next = sup_r.update(130, Signal::Probe(true));
+    assert_eq!(
+        (
+            r_next.state,
+            r_next.reason,
+            r_next.epoch,
+            r_next.observed_at,
+            r_next.valid_until,
+            r_next.recoveries
+        ),
+        (State::Recovering, "verify_actual", 6, 130, 230, 0),
+        "{V}: probe after expiry from Recovering with fault returns Recovering, recoveries=0"
+    );
+}
+
 // ===================================================================== b34
 
 #[test]
@@ -1474,6 +2416,382 @@ fn t13_05_wal_progress_b34_diagnose_epoch_none_c_normal_wp04() {
     log.record(Component::Writer, "obj1", Category::Failure, 1, 100);
     log.record(Component::Writer, "obj1", Category::Failure, 2, 200);
     assert_eq!(log.events().len(), 2, "{V}: different epoch must not merge");
+}
+
+// b34.3–6 paired same-time control: first=100, second=200 on independent empty logs.
+// Original duplicate (250) and 4 mismatch tests (200) above remain intact.
+// Note: `DiagnosticLog::record` compares object, component, category, epoch in order;
+// an earlier mismatch skips later comparisons.
+#[test]
+fn t13_05_wal_progress_b34_diagnose_pair_dedup_same_time_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_pair_dedup_same_time_sub01_wp04";
+    let h1 = sha_hex(b"obj1");
+    let h2 = sha_hex(b"obj2");
+
+    // Shared control: identical key merges.
+    let mut log_dup = DiagnosticLog::default();
+    log_dup.record(Component::Writer, "obj1", Category::Failure, 1, 100);
+    log_dup.record(Component::Writer, "obj1", Category::Failure, 1, 200);
+    let dup = log_dup.events();
+    assert_eq!(dup.len(), 1, "{V}: identical key merges at 100/200");
+    assert_eq!(
+        (
+            dup[0].component,
+            dup[0].object.as_str(),
+            dup[0].category,
+            dup[0].epoch,
+            dup[0].first,
+            dup[0].last,
+            dup[0].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Failure,
+            1,
+            100,
+            200,
+            2
+        ),
+        "{V}: merged fields"
+    );
+
+    // Toggle only component.
+    let mut log_comp = DiagnosticLog::default();
+    log_comp.record(Component::Writer, "obj1", Category::Failure, 1, 100);
+    log_comp.record(Component::Probe, "obj1", Category::Failure, 1, 200);
+    let ev_comp = log_comp.events();
+    assert_eq!(ev_comp.len(), 2, "{V}: component mismatch stays 2");
+    assert_eq!(
+        (
+            ev_comp[0].component,
+            ev_comp[0].object.as_str(),
+            ev_comp[0].category,
+            ev_comp[0].epoch,
+            ev_comp[0].first,
+            ev_comp[0].last,
+            ev_comp[0].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Failure,
+            1,
+            100,
+            100,
+            1
+        ),
+        "{V}: component first untouched"
+    );
+    assert_eq!(
+        (
+            ev_comp[1].component,
+            ev_comp[1].object.as_str(),
+            ev_comp[1].category,
+            ev_comp[1].epoch,
+            ev_comp[1].first,
+            ev_comp[1].last,
+            ev_comp[1].count
+        ),
+        (
+            Component::Probe,
+            h1.as_str(),
+            Category::Failure,
+            1,
+            200,
+            200,
+            1
+        ),
+        "{V}: component second"
+    );
+
+    // Toggle only object.
+    let mut log_obj = DiagnosticLog::default();
+    log_obj.record(Component::Writer, "obj1", Category::Failure, 1, 100);
+    log_obj.record(Component::Writer, "obj2", Category::Failure, 1, 200);
+    let ev_obj = log_obj.events();
+    assert_eq!(ev_obj.len(), 2, "{V}: object mismatch stays 2");
+    assert_eq!(
+        (
+            ev_obj[0].component,
+            ev_obj[0].object.as_str(),
+            ev_obj[0].category,
+            ev_obj[0].epoch,
+            ev_obj[0].first,
+            ev_obj[0].last,
+            ev_obj[0].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Failure,
+            1,
+            100,
+            100,
+            1
+        ),
+        "{V}: object first untouched"
+    );
+    assert_eq!(
+        (
+            ev_obj[1].component,
+            ev_obj[1].object.as_str(),
+            ev_obj[1].category,
+            ev_obj[1].epoch,
+            ev_obj[1].first,
+            ev_obj[1].last,
+            ev_obj[1].count
+        ),
+        (
+            Component::Writer,
+            h2.as_str(),
+            Category::Failure,
+            1,
+            200,
+            200,
+            1
+        ),
+        "{V}: object second"
+    );
+
+    // Toggle only category.
+    let mut log_cat = DiagnosticLog::default();
+    log_cat.record(Component::Writer, "obj1", Category::Failure, 1, 100);
+    log_cat.record(Component::Writer, "obj1", Category::Timeout, 1, 200);
+    let ev_cat = log_cat.events();
+    assert_eq!(ev_cat.len(), 2, "{V}: category mismatch stays 2");
+    assert_eq!(
+        (
+            ev_cat[0].component,
+            ev_cat[0].object.as_str(),
+            ev_cat[0].category,
+            ev_cat[0].epoch,
+            ev_cat[0].first,
+            ev_cat[0].last,
+            ev_cat[0].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Failure,
+            1,
+            100,
+            100,
+            1
+        ),
+        "{V}: category first untouched"
+    );
+    assert_eq!(
+        (
+            ev_cat[1].component,
+            ev_cat[1].object.as_str(),
+            ev_cat[1].category,
+            ev_cat[1].epoch,
+            ev_cat[1].first,
+            ev_cat[1].last,
+            ev_cat[1].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Timeout,
+            1,
+            200,
+            200,
+            1
+        ),
+        "{V}: category second"
+    );
+
+    // Toggle only epoch.
+    let mut log_ep = DiagnosticLog::default();
+    log_ep.record(Component::Writer, "obj1", Category::Failure, 1, 100);
+    log_ep.record(Component::Writer, "obj1", Category::Failure, 2, 200);
+    let ev_ep = log_ep.events();
+    assert_eq!(ev_ep.len(), 2, "{V}: epoch mismatch stays 2");
+    assert_eq!(
+        (
+            ev_ep[0].component,
+            ev_ep[0].object.as_str(),
+            ev_ep[0].category,
+            ev_ep[0].epoch,
+            ev_ep[0].first,
+            ev_ep[0].last,
+            ev_ep[0].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Failure,
+            1,
+            100,
+            100,
+            1
+        ),
+        "{V}: epoch first untouched"
+    );
+    assert_eq!(
+        (
+            ev_ep[1].component,
+            ev_ep[1].object.as_str(),
+            ev_ep[1].category,
+            ev_ep[1].epoch,
+            ev_ep[1].first,
+            ev_ep[1].last,
+            ev_ep[1].count
+        ),
+        (
+            Component::Writer,
+            h1.as_str(),
+            Category::Failure,
+            2,
+            200,
+            200,
+            1
+        ),
+        "{V}: epoch second"
+    );
+}
+
+// b34 capacity boundary (cand04 atom 1317, diagnostics.rs:308).
+// `DiagnosticLog` has no public `lost` counter or log-level `first()` getter,
+// so tests assert only observable `events()` boundaries without reading private fields.
+fn fill_distinct_incidents(count: usize) -> DiagnosticLog {
+    let mut log = DiagnosticLog::default();
+    for i in 0..count {
+        let key = format!("cap_obj_{i:03}");
+        log.record(
+            Component::Writer,
+            &key,
+            Category::Failure,
+            1,
+            100 + i as u64,
+        );
+    }
+    log
+}
+
+#[test]
+fn t13_05_wal_progress_b34_diagnose_capacity_255_256_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_capacity_255_256_sub01_wp04";
+    let mut log = fill_distinct_incidents(255);
+    let ev255 = log.events();
+    assert_eq!(ev255.len(), 255, "{V}: 255 distinct events retained");
+    assert_eq!(
+        ev255[0].object,
+        sha_hex(b"cap_obj_000"),
+        "{V}: oldest at 255"
+    );
+    assert_eq!(
+        (ev255[0].first, ev255[0].last, ev255[0].count),
+        (100, 100, 1),
+        "{V}: oldest fields at 255"
+    );
+    assert_eq!(
+        ev255[254].object,
+        sha_hex(b"cap_obj_254"),
+        "{V}: newest at 255"
+    );
+    assert_eq!(
+        (ev255[254].first, ev255[254].last, ev255[254].count),
+        (354, 354, 1),
+        "{V}: newest fields at 255"
+    );
+
+    log.record(Component::Writer, "cap_obj_255", Category::Failure, 1, 355);
+    let ev256 = log.events();
+    assert_eq!(
+        ev256.len(),
+        256,
+        "{V}: 256 distinct events retained without eviction"
+    );
+    assert_eq!(
+        ev256[0].object,
+        sha_hex(b"cap_obj_000"),
+        "{V}: oldest unchanged at 256"
+    );
+    assert_eq!(
+        ev256[255].object,
+        sha_hex(b"cap_obj_255"),
+        "{V}: newest at 256"
+    );
+    assert_eq!(
+        (ev256[255].first, ev256[255].last, ev256[255].count),
+        (355, 355, 1),
+        "{V}: newest fields at 256"
+    );
+}
+
+#[test]
+fn t13_05_wal_progress_b34_diagnose_capacity_full_duplicate_sub02_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_capacity_full_duplicate_sub02_wp04";
+    let mut log = fill_distinct_incidents(256);
+    log.record(Component::Writer, "cap_obj_000", Category::Failure, 1, 900);
+    let ev = log.events();
+    assert_eq!(
+        ev.len(),
+        256,
+        "{V}: duplicate at full capacity does not evict"
+    );
+    assert_eq!(
+        ev[0].object,
+        sha_hex(b"cap_obj_000"),
+        "{V}: oldest key stays at front"
+    );
+    assert_eq!(
+        (ev[0].first, ev[0].last, ev[0].count),
+        (100, 900, 2),
+        "{V}: duplicate merges in place"
+    );
+    assert_eq!(
+        ev[1].object,
+        sha_hex(b"cap_obj_001"),
+        "{V}: second entry retained"
+    );
+    assert_eq!(
+        ev[255].object,
+        sha_hex(b"cap_obj_255"),
+        "{V}: tail entry retained"
+    );
+    assert_eq!(ev[255].count, 1, "{V}: tail entry untouched");
+}
+
+#[test]
+fn t13_05_wal_progress_b34_diagnose_capacity_full_evict_257_sub03_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_capacity_full_evict_257_sub03_wp04";
+    let mut log = fill_distinct_incidents(256);
+    log.record(Component::Writer, "cap_obj_256", Category::Failure, 1, 356);
+    let ev = log.events();
+    assert_eq!(
+        ev.len(),
+        256,
+        "{V}: 257th distinct event maintains capacity 256"
+    );
+    assert!(
+        !ev.iter().any(|e| e.object == sha_hex(b"cap_obj_000")),
+        "{V}: earliest entry evicted"
+    );
+    // Current oldest retained entry is cap_obj_001 (first=101), distinct from log-level first recorded time (100).
+    assert_eq!(
+        ev[0].object,
+        sha_hex(b"cap_obj_001"),
+        "{V}: current oldest retained is cap_obj_001"
+    );
+    assert_eq!(
+        (ev[0].first, ev[0].last, ev[0].count),
+        (101, 101, 1),
+        "{V}: current oldest fields"
+    );
+    assert_eq!(
+        ev[255].object,
+        sha_hex(b"cap_obj_256"),
+        "{V}: new 257th entry retained at tail"
+    );
+    assert_eq!(
+        (ev[255].first, ev[255].last, ev[255].count),
+        (356, 356, 1),
+        "{V}: new entry fields"
+    );
 }
 
 struct RestoreDirMode(PathBuf);
