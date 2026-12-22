@@ -2,7 +2,7 @@
 
 [English](system-tests.en.md) · [排期与分工](index.zh-CN.md) · [逐族归属](routes.md) · [WP04 逐判断](decisions/WP04.zh-CN.md) · [黑盒合同](black-box.zh-CN.md)
 
-**全部 NOT_TESTED。** 基线为 WP02 v7 `c6eac53` 及本批决定。WP04 先交付 `reopen`，其余按依赖补齐。[WP05 故障与恢复](decisions/WP05.zh-CN.md)独立验收，[WP06 分别验三条首试和组合恢复](decisions/WP06-D.zh-CN.md)，WP07 起为候选。路径名用于连接多个已有用例族，不新增族或改变归属。
+**全部 NOT_TESTED。** 基线为 WP02 v7 `c6eac53` 及本批决定。WP04 先交付 `reopen`，其余按依赖补齐。[WP05 故障与恢复](decisions/WP05.zh-CN.md)独立验收，[WP06 分别验三条首试和组合恢复](decisions/WP06-D.zh-CN.md)，WP07 起按[共用规则](decisions/Series.zh-CN.md)和各单清单执行。路径名用于连接多个已有用例族，不新增族或改变归属。
 
 ## 怎样验收一条路径
 

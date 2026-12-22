@@ -2,7 +2,7 @@
 
 [用例总则](index.zh-CN.md) · [English](operations.en.md) · [派发](dispatch.zh-CN.md) · [转达](continuation.zh-CN.md)
 
-[WP06](decisions/WP06-C.zh-CN.md) 仅定版本地动作、读取和可达的控制部分，后续按[排期](routes.md)联验。全部 NOT_TESTED。
+[WP06](decisions/WP06-C.zh-CN.md) 先验本地动作、读取和可达控制。后续按[排期](routes.md)和[各单清单](index.zh-CN.md)联验。全部 NOT_TESTED。
 
 ## T07 · WP06 本地 → WP08 → M2 → M3 · N06 N13 N18 N24
 

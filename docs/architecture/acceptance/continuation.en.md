@@ -4,7 +4,7 @@
 
 Audit-derived scenarios, unexecuted. Start each row independently from its group baseline. Run each listed value, injection point and identity variant separately with other conditions fixed. Establish baseline reachability before flipping each guard. For each rejection verify absence of forbidden events, one success after repair and continued independent conversation. Replay committed commands with identical key and payload. Use a new command for changed intent and retain prior history.
 
-The [WP05 budget portions](decisions/WP05-B.en.md) of A3-16 and A3-17 are finalized. [WP06](decisions/WP06-A.en.md) integrates A3 original turns, tools and commitments. Confirm follow-ups by [stage](routes.md).
+[WP05](decisions/WP05-B.en.md) checks the budget portions of A3-16 and A3-17. [WP06](decisions/WP06-A.en.md) integrates A3 original turns, tools and commitments. Follow the [schedule](routes.md) and [issue inventories](index.en.md) for subsequent checks. All NOT_TESTED.
 
 ## A3 · Replan or end with unchanged claims
 

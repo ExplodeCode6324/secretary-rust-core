@@ -2,7 +2,7 @@
 
 [中文](system-tests.zh-CN.md) · [Schedule and roles](index.en.md) · [Ownership by family](routes.md) · [WP04 decisions](decisions/WP04.en.md) · [Black-box contract](black-box.en.md)
 
-**All NOT_TESTED.** Baseline WP02 v7 `c6eac53` plus this batch's decisions. Deliver `reopen` first in WP04. Add remaining paths as dependencies land. Check [WP05 failure and recovery](decisions/WP05.en.md) separately. Check [WP06 trials and combined recovery](decisions/WP06-D.en.md) separately. WP07 onward is provisional. Path names connect existing families without adding families or changing ownership.
+**All NOT_TESTED.** Baseline WP02 v7 `c6eac53` plus this batch's decisions. Deliver `reopen` first in WP04. Add remaining paths as dependencies land. Check [WP05 failure and recovery](decisions/WP05.en.md) separately. Check [WP06 trials and combined recovery](decisions/WP06-D.en.md) separately. From WP07 apply [shared rules](decisions/Series.en.md) and the respective inventories. Path names connect existing families without adding families or changing ownership.
 
 ## Accepting a path
 

@@ -2,7 +2,7 @@
 
 [Case rules](index.en.md) · [中文](operations.zh-CN.md) · [Dispatch](dispatch.en.md) · [Feedback](continuation.en.md)
 
-[WP06](decisions/WP06-C.en.md) finalizes only local actions, reads and reachable controls. Integrate later parts by [schedule](routes.md). All NOT_TESTED.
+Check local actions, reads and reachable controls in [WP06](decisions/WP06-C.en.md) first. Integrate according to the [schedule](routes.md) and [issue inventories](index.en.md). All NOT_TESTED.
 
 ## T07 · WP06 local → WP08 → M2 → M3 · N06 N13 N18 N24
 
