@@ -65,16 +65,19 @@ impl ChangeSet {
     }
 }
 
+pub(crate) fn canonical_append(text: &Object, attachment: Option<&Object>) -> Result<Vec<u8>> {
+    serde_json::to_vec(&(1, "log.append", "Main", text, attachment)).map_err(|_| Error::Invalid)
+}
+
 /// Versioned positional encoding, never an unordered map. This create route
 /// has no input target or expected revision; generated IDs are not intent.
-pub(crate) fn decide(key: &str, text: &str, attachment: Option<&[u8]>) -> Result<ChangeSet> {
-    if key.is_empty() || text.is_empty() {
+pub(crate) fn decide(text: &str, attachment: Option<&[u8]>) -> Result<ChangeSet> {
+    if text.is_empty() {
         return Err(Error::Invalid);
     }
     let text = Object::new(Role::Text, text.as_bytes());
     let attachment = attachment.map(|data| Object::new(Role::Attachment, data));
-    let canonical = serde_json::to_vec(&(1, "log.append", "Main", &text, &attachment))
-        .map_err(|_| Error::Invalid)?;
+    let canonical = canonical_append(&text, attachment.as_ref())?;
     let intent = digest(&canonical);
     Ok(ChangeSet {
         text,

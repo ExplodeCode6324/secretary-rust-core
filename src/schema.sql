@@ -10,25 +10,34 @@ CREATE TABLE domain (
     main_session TEXT NOT NULL UNIQUE,
     tx_head INTEGER NOT NULL DEFAULT 0 CHECK (tx_head >= 0),
     event_head INTEGER NOT NULL DEFAULT 0 CHECK (event_head >= 0),
-    grant_revision INTEGER NOT NULL DEFAULT 1 CHECK (grant_revision > 0)
+    grant_revision INTEGER NOT NULL DEFAULT 1 CHECK (grant_revision > 0),
+    visibility_epoch INTEGER NOT NULL DEFAULT 1 CHECK (visibility_epoch > 0),
+    cursor_key BLOB NOT NULL DEFAULT (randomblob(32)) CHECK (length(cursor_key)=32)
 ) STRICT;
 
 CREATE TABLE principals (
     principal TEXT PRIMARY KEY,
     domain_id TEXT NOT NULL REFERENCES domain(domain_id),
     credential_hash TEXT NOT NULL UNIQUE,
-    capability TEXT NOT NULL CHECK (capability IN ('owner','manage_read','none'))
+    capability TEXT NOT NULL CHECK (capability IN ('owner','manage_read','none','withdraw'))
 ) STRICT;
 
 CREATE TABLE events (
     event_seq INTEGER PRIMARY KEY CHECK (event_seq > 0),
     tx_seq INTEGER NOT NULL CHECK (tx_seq > 0),
-    stream TEXT NOT NULL CHECK (stream = 'Main'),
+    stream TEXT NOT NULL CHECK (stream IN ('Main','Task','System')),
+    task_id TEXT,
+    execution_id TEXT,
+    author TEXT NOT NULL DEFAULT 'Master' CHECK (author IN ('Master','Timer','Environment','Tool','Executor','Model')),
+    corrects INTEGER REFERENCES events(event_seq) CHECK (corrects < event_seq),
     session_id TEXT NOT NULL REFERENCES domain(main_session),
     recorded_at TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind = 'Append'),
-    correlation_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('Append','Withdrawal')),
+    correlation_id TEXT NOT NULL CHECK(length(correlation_id)>0),
     source_id TEXT NOT NULL REFERENCES sources(source_id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((stream='Task' AND task_id IS NOT NULL AND length(task_id)>0)
+        OR (stream!='Task' AND task_id IS NULL AND execution_id IS NULL)),
+    CHECK (execution_id IS NULL OR length(execution_id)>0),
     UNIQUE (event_seq,tx_seq,source_id)
 ) STRICT;
 
@@ -37,7 +46,10 @@ CREATE TABLE sources (
     origin INTEGER NOT NULL UNIQUE REFERENCES events(event_seq),
     actor TEXT NOT NULL REFERENCES principals(principal),
     content_revision INTEGER NOT NULL CHECK (content_revision = 1),
-    visibility TEXT NOT NULL CHECK (visibility = 'Available')
+    visibility TEXT NOT NULL CHECK (visibility IN ('Available','Withdrawn')),
+    withdrawal INTEGER UNIQUE REFERENCES events(event_seq),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
+    CHECK ((visibility='Available')=(withdrawal IS NULL))
 ) STRICT;
 
 CREATE TABLE object_refs (
@@ -75,4 +87,48 @@ CREATE TABLE receipts (
     PRIMARY KEY (principal,command_id),
     FOREIGN KEY (event_seq,tx_seq,source_id)
         REFERENCES events(event_seq,tx_seq,source_id)
+) STRICT;
+
+CREATE INDEX events_correlation ON events(correlation_id, event_seq);
+CREATE INDEX events_time ON events(recorded_at, event_seq);
+CREATE INDEX events_stream ON events(stream,task_id,execution_id,event_seq);
+CREATE INDEX events_source ON events(source_id,event_seq);
+CREATE INDEX events_tx ON events(tx_seq,event_seq);
+CREATE TABLE event_causes (
+    event_seq INTEGER NOT NULL REFERENCES events(event_seq),
+    cause INTEGER NOT NULL REFERENCES events(event_seq) CHECK (cause < event_seq),
+    ordinal INTEGER NOT NULL,
+    PRIMARY KEY (event_seq,cause), UNIQUE(event_seq,ordinal)
+) STRICT;
+CREATE TABLE source_dependencies (
+    source_id TEXT NOT NULL REFERENCES sources(source_id),
+    ordinal INTEGER NOT NULL,
+    upstream TEXT NOT NULL REFERENCES sources(source_id) CHECK(source_id != upstream),
+    rev INTEGER NOT NULL CHECK (rev>0),
+    first_byte INTEGER NOT NULL CHECK(first_byte>=0),
+    end_byte INTEGER NOT NULL CHECK(end_byte>first_byte),
+    PRIMARY KEY(source_id,ordinal)
+) STRICT;
+CREATE INDEX dependencies_target ON source_dependencies(upstream);
+CREATE TABLE stream_grants (
+    scope TEXT PRIMARY KEY,
+    allowed INTEGER NOT NULL CHECK (allowed IN (0,1))
+) STRICT;
+CREATE TABLE withdraw_grants (
+    principal TEXT NOT NULL REFERENCES principals(principal),
+    source_id TEXT NOT NULL REFERENCES sources(source_id),
+    allowed INTEGER NOT NULL CHECK (allowed IN (0,1)),
+    PRIMARY KEY(principal,source_id)
+) STRICT;
+CREATE TABLE withdraw_receipts (
+    principal TEXT NOT NULL REFERENCES principals(principal),
+    command_id TEXT NOT NULL CHECK(length(command_id)>0),
+    source_id TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL CHECK(length(reason)>0),
+    expected_rev INTEGER NOT NULL CHECK(expected_rev>0),
+    tx_seq INTEGER NOT NULL UNIQUE,
+    event_seq INTEGER NOT NULL UNIQUE,
+    intent_digest TEXT NOT NULL CHECK(length(intent_digest)=64),
+    PRIMARY KEY(principal,command_id),
+    FOREIGN KEY(event_seq,tx_seq,source_id) REFERENCES events(event_seq,tx_seq,source_id)
 ) STRICT;

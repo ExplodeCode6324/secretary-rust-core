@@ -10,9 +10,14 @@
 //! Credentials are kept in a 0600 file beside each domain and are never written
 //! to evidence, traces or messages. Business state is set up and observed only
 //! through production entries; no SQL is touched.
+//!
+//! Process-level reopen completion (cases.en.md §3) adds the rest of the a22
+//! cut × probe matrix and of b01. Sibling modules under `tests` may use `case!`
+//! (declared after it), `child_append`, `reopen` and the other helpers here.
 
-mod support;
+pub(crate) mod support;
 
+use crate::log::MAX_PAGE;
 use crate::{Credentials, Error, Handle, Page, Receipt, Recovery, SourceId, Status, Store, probe};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -20,28 +25,47 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use support::{
-    Attempt, ChildCtx, HAN, Meta, T_LEN, bytes_eq, libtest_name, pages_union, run_child_and_kill,
-    sample, sha256_hex, sigma_diff, write_secret,
+    Attempt, ChildCtx, HAN, T_LEN, X_LEN, bytes_eq, libtest_name, pages_union, run_child_and_kill,
+    sample, sha256_hex, sigma_diff, write_durable, write_secret,
 };
 
 const C: &str = "c";
 const C_U: &str = "c_u";
+/// fresh_equivalent's new key c′.
+const C_PRIME: &str = "c_prime";
+/// Key of u preloaded before a D3 lost-lookup attempt.
+const U0: &str = "u0";
 const BEFORE: &str = "before_commit";
 const AFTER: &str = "after_commit_before_receipt";
+/// Not a production site: the child parks after `append` returned and the
+/// delivered receipt was saved durably (§4 caller witness).
+const AFTER_RECEIPT: &str = "after_receipt";
 /// Status deltas (tx_head, event_head, events, receipts, sources, references)
 /// for one append with text plus X, and for text only.
 const ONE_WITH_X: [i128; 6] = [1, 1, 1, 1, 1, 2];
 const ONE_TEXT: [i128; 6] = [1, 1, 1, 1, 1, 1];
+/// Every FX-07 decision site production emits in `recover`.
+const FX07_SITES: [&str; 5] = ["lookup_lost", "committed", "reused", "absent", "reenter"];
 
 /// One frozen case. If this process is a SIGKILL child spawned for this test,
-/// it runs the production append instead of the body.
+/// it runs `child` (default: the production append) instead of the body.
 macro_rules! case {
     ($name:ident, $path:literal, $row:literal, |$att:ident| $body:block) => {
+        case!(
+            $name,
+            $path,
+            $row,
+            child = $crate::tests::child_append,
+            |$att| $body
+        );
+    };
+    ($name:ident, $path:literal, $row:literal, child = $child:path, |$att:ident| $body:block) => {
         #[test]
         fn $name() {
+            use $crate::tests::support::{Attempt, ChildCtx, Meta, libtest_name};
             const N: &str = stringify!($name);
             if let Some(ctx) = ChildCtx::from_env(&libtest_name(module_path!(), N)) {
-                return child_append(ctx);
+                return $child(ctx);
             }
             let $att = Attempt::new(
                 N,
@@ -76,6 +100,10 @@ fn v<T: Serialize>(x: &T) -> Value {
 }
 fn creds_path(dir: &Path) -> PathBuf {
     dir.with_extension("creds.json")
+}
+/// The after_receipt caller's saved receipt, outside the domain directory.
+fn receipt_path(dir: &Path) -> PathBuf {
+    dir.with_extension("receipt.json")
 }
 
 fn eq<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
@@ -131,28 +159,73 @@ fn create(att: &Attempt) -> (PathBuf, Store, Credentials, Status) {
     (dir, store, creds, s0)
 }
 
-/// Child side of D1–D3: a fresh process opens the domain, authenticates p and
-/// appends (c, T, X). The probe parks it at `ctx.cut` until it is SIGKILLed.
+/// Child side of D1–D3 and the a22 matrix: a fresh process opens the domain,
+/// authenticates p and appends (c, T, X). The production boundary callback
+/// parks it at `ctx.cut`, only when production reports the key c, until it is
+/// SIGKILLed. For `after_receipt` the append completes, the delivered receipt
+/// is saved durably, and the witness key is taken from that receipt.
 fn child_append(ctx: ChildCtx) {
     let creds: Credentials =
         serde_json::from_slice(&std::fs::read(creds_path(&ctx.dir)).unwrap()).unwrap();
     let store = Store::open(&ctx.dir).unwrap();
     let p = store.authenticate(&creds.p).unwrap();
-    probe::observe(move |site| {
-        if site == ctx.cut {
-            ctx.hit_and_park(json!({ "site": site, "key": C }))
+    let ctx = Rc::new(ctx);
+    let at = ctx.clone();
+    probe::on_boundary(move |site, key| {
+        if site == at.cut && key == C {
+            at.hit_and_park(json!({ "site": site, "key": key }))
         }
     });
     let r = p.append(C, t(), x());
+    if ctx.cut == AFTER_RECEIPT
+        && let Ok(r) = &r
+    {
+        write_durable(&receipt_path(&ctx.dir), &serde_json::to_vec(r).unwrap());
+        ctx.hit_and_park(json!({ "site": AFTER_RECEIPT, "key": r.command_id, "receipt": r }));
+    }
     // Reaching this line means the cut was missed. The parent sees EOF and fails.
     eprintln!("cut not reached; append ok={}", r.is_ok());
+}
+
+/// A cold-opened domain after a SIGKILLed first attempt.
+struct Reopen {
+    store: Store,
+    creds: Credentials,
+    /// Σ before the attempt and after the cold open.
+    s0: Status,
+    s1: Status,
+    /// The receipt the after_receipt caller saved before the kill.
+    caller: Option<Receipt>,
+    /// The independent source preloaded under U0, if requested.
+    pre: Option<Receipt>,
 }
 
 /// Fresh domain, a SIGKILLed child append at `cut`, then a cold open in this
 /// process. A second open must be Busy (the lock is really held) and the
 /// domain triple must be unchanged. Returns (store, creds, Σ before, Σ after).
 fn reopened(att: &Attempt, cut: &str) -> (Store, Credentials, Status, Status) {
-    let (dir, store, creds, s0) = create(att);
+    let r = reopen(att, cut);
+    (r.store, r.creds, r.s0, r.s1)
+}
+
+fn reopen(att: &Attempt, cut: &str) -> Reopen {
+    reopen_with(att, cut, false)
+}
+
+/// As `reopen`; with `preload`, p first commits u under U0, and Σ before the
+/// attempt is taken after that commit.
+fn reopen_with(att: &Attempt, cut: &str, preload: bool) -> Reopen {
+    let (dir, store, creds, mut s0) = create(att);
+    let pre = preload.then(|| {
+        let r = store
+            .authenticate(&creds.p)
+            .unwrap()
+            .append(U0, u(), None)
+            .unwrap();
+        s0 = store.status().unwrap();
+        att.note("sigma", json!({ "at": "preloaded", "status": v(&s0) }));
+        r
+    });
     drop(store); // release the writer lock for the child
     let rep = run_child_and_kill(
         att,
@@ -168,6 +241,32 @@ fn reopened(att: &Attempt, cut: &str) -> (Store, Credentials, Status, Status) {
             Some(cut),
         ),
     );
+    // R2: the witness carries the command key production (or, after_receipt,
+    // the delivered receipt) actually reported.
+    att.check(
+        "cut_hit_key",
+        eq(
+            "cut-hit key",
+            rep.witness["detail"]["key"].as_str(),
+            Some(C),
+        ),
+    );
+    let caller = (cut == AFTER_RECEIPT).then(|| {
+        let raw = std::fs::read(receipt_path(&dir))
+            .unwrap_or_else(|e| att.fail("caller_receipt", &format!("not saved: {:?}", e.kind())));
+        let r: Receipt = serde_json::from_slice(&raw)
+            .unwrap_or_else(|e| att.fail("caller_receipt", &format!("unreadable: {e}")));
+        att.note("caller_receipt", json!({ "receipt": r }));
+        att.check(
+            "caller_receipt_witnessed",
+            eq(
+                "saved receipt equals the cut-hit receipt",
+                &v(&r),
+                &rep.witness["detail"]["receipt"],
+            ),
+        );
+        r
+    });
     let store = Store::open(&dir).unwrap();
     let busy = Store::open(&dir).err().map(|e| matches!(e, Error::Busy));
     att.check(
@@ -181,7 +280,14 @@ fn reopened(att: &Attempt, cut: &str) -> (Store, Credentials, Status, Status) {
         eq("domain triple", triple(&s1), triple(&s0)),
     );
     att.check("a07_settings_reopen", settings(&s1));
-    (store, creds, s0, s1)
+    Reopen {
+        store,
+        creds,
+        s0,
+        s1,
+        caller,
+        pre,
+    }
 }
 
 /// FX observation: records every probe site reached on this thread, in order.
@@ -233,6 +339,90 @@ fn fx07(att: &Attempt, sites: &[&str]) {
     att.note(
         "fx07",
         json!({ "L": if lost { 0 } else { 1 }, "C": c, "E": "–", "order": sites }),
+    );
+}
+
+/// FX-07 plus its semantics: the decision sites production evaluated, in
+/// order and each once, must agree with the Recovery it returned.
+fn fx07_of(att: &Attempt, sites: &[&str], rec: &Recovery) {
+    fx07(att, sites);
+    let want: &[&str] = match rec {
+        Recovery::Unknown => &["lookup_lost"],
+        Recovery::Reused(_) => &["committed", "reused"],
+        Recovery::Reentered(_) => &["absent", "reenter"],
+    };
+    let got: Vec<&str> = sites
+        .iter()
+        .copied()
+        .filter(|s| FX07_SITES.contains(s))
+        .collect();
+    att.check(
+        "fx07_semantic",
+        eq("decision sites for the result", got.as_slice(), want),
+    );
+}
+
+/// FX-08 from the original-key lookup after cold open and the caller's saved
+/// receipt: which of rollback, commit and receipt delivery the cut produced.
+fn fx08(att: &Attempt, cut: &str, found: Option<&Receipt>, caller: Option<&Receipt>) {
+    let got = (found.is_none(), found.is_some(), caller.is_some());
+    att.note(
+        "fx08",
+        json!({ "cut": cut, "rollback": got.0, "commit": got.1, "receipt_delivered": got.2 }),
+    );
+    let want = match cut {
+        BEFORE => (true, false, false),
+        AFTER => (false, true, false),
+        _ => (false, true, true),
+    };
+    att.check("fx08_cut_state", eq("rollback, commit, receipt", got, want));
+}
+
+/// Recovery and progress after c is settled: new work under c_u commits once,
+/// reads back in full and leaves c alone. FX-09 links the first attempt, cut,
+/// resolution and the next-work receipt.
+fn progress(
+    att: &Attempt,
+    store: &Store,
+    p: &Handle<'_>,
+    before: &Status,
+    r: &Receipt,
+    cut: &str,
+    how: &str,
+) {
+    let ru = p.append(C_U, u(), None).unwrap();
+    let s = store.status().unwrap();
+    att.note("sigma", json!({ "at": "next_work", "status": v(&s) }));
+    att.check(
+        "next_work_one_commit",
+        eq("deltas", deltas(before, &s), ONE_TEXT),
+    );
+    receipt_ok(att, &ru, C_U, before, &s);
+    let pu = read_all(p, &ru.source_id, 256).unwrap();
+    att.check("next_work_readback", union_ok(&pu, u().as_bytes()));
+    att.check(
+        "next_work_c_unchanged",
+        eq("c lookup", p.receipt(C).unwrap(), Some(r.clone())),
+    );
+    att.note(
+        "fx09",
+        json!({
+            "attempt": C, "cut": cut, "resolution": how,
+            "receipt": { "tx_seq": r.tx_seq, "event_seq": r.event_seq },
+            "next_work": { "key": C_U, "tx_seq": ru.tx_seq, "event_seq": ru.event_seq },
+        }),
+    );
+    att.check(
+        "fx09_order",
+        eq(
+            "next work follows c, new source",
+            (
+                ru.tx_seq > r.tx_seq,
+                ru.event_seq > r.event_seq,
+                ru.source_id != r.source_id,
+            ),
+            (true, true, true),
+        ),
     );
 }
 
@@ -654,12 +844,13 @@ case!(
             &["committed", "reused"],
             &["absent", "reenter", "lookup_lost"],
         );
-        fx07(&att, &sites);
+        fx07_of(&att, &sites, &Recovery::Reused(r.clone()));
         receipt_ok(&att, &r, C, &s0, &s1);
         att.check(
             "lookup_matches",
-            eq("lookup", p.receipt(C).unwrap(), Some(r)),
+            eq("lookup", p.receipt(C).unwrap(), Some(r.clone())),
         );
+        progress(&att, &store, &p, &s1, &r, AFTER, "reuse");
     }
 );
 
@@ -683,7 +874,7 @@ case!(
             &["absent", "reenter"],
             &["committed", "reused", "lookup_lost"],
         );
-        fx07(&att, &sites);
+        fx07_of(&att, &sites, &Recovery::Reentered(r.clone()));
         let s2 = store.status().unwrap();
         att.note("sigma", json!({ "at": "reentered", "status": v(&s2) }));
         att.check("one_reentry", eq("deltas", deltas(&s1, &s2), ONE_WITH_X));
@@ -691,14 +882,72 @@ case!(
         let r2 = reuse_c(&att, &store, &p, &s2);
         att.check("second_recover_reuses", eq("receipt", &r2, &r));
         readback(&att, "readback", &p, &r.source_id);
+        progress(&att, &store, &p, &s2, &r, BEFORE, "reenter");
     }
 );
 
+/// While c is UNKNOWN, only the original lookup and protective revocation may
+/// run. g's emergency revocation of the preloaded u succeeds and advances only
+/// the grant revision. Every other write (append under c or c_u, restoring
+/// u's grant) and every recover with an altered key or intent is refused as
+/// Unknown with no effect. Returns Σ after the gate.
+fn unknown_gate(
+    att: &Attempt,
+    tr: &Trace,
+    store: &Store,
+    creds: &Credentials,
+    p: &Handle<'_>,
+    u_src: &SourceId,
+    s: &Status,
+) -> Status {
+    let g = store.authenticate(&creds.g).unwrap();
+    let (_, s_rev) = set_grant(att, "emergency_revoke", store, &g, u_src, false, s);
+    att.check(
+        "emergency_revoke_withholds_u",
+        eq("p read u", p.read(u_src, 0, 256).err(), Some(Error::Denied)),
+    );
+    let got = [
+        ("append c", p.append(C, t(), x()).err()),
+        ("append c_u", p.append(C_U, u(), None).err()),
+        ("restore u grant", g.set_read(u_src, true).err()),
+        ("recover c_prime", p.recover(C_PRIME, t(), x()).err()),
+        ("recover c with T'", p.recover(C, t_prime(), x()).err()),
+    ];
+    att.note(
+        "unknown_gate",
+        json!(got.map(|(k, e)| json!([k, format!("{e:?}")]))),
+    );
+    let bad: Vec<_> = got
+        .iter()
+        .filter(|(_, e)| *e != Some(Error::Unknown))
+        .collect();
+    att.check(
+        "unknown_gate_refuses",
+        eq("calls not refused as Unknown", bad.len(), 0).map_err(|m| format!("{m}: {bad:?}")),
+    );
+    att.check(
+        "restore_blocked_u_still_withheld",
+        eq("p read u", p.read(u_src, 0, 256).err(), Some(Error::Denied)),
+    );
+    let mut never = FX07_SITES.to_vec();
+    never.extend(["replay", "conflict", BEFORE, AFTER, "visible"]);
+    tr.expect(att, "unknown_gate", &["denied"], &never);
+    unchanged(att, "unknown_gate_no_effect", store, &s_rev, &[])
+}
+
 /// D3 lost-lookup variants: the first lookup response is dropped. That gives
 /// UNKNOWN with no write, retry, reentry or new key. A fresh recover then
-/// decides the case.
+/// decides the case. u is preloaded so the gate can exercise a real grant.
 fn lost_lookup(att: &Attempt, cut: &str) {
-    let (store, creds, s0, s1) = reopened(att, cut);
+    let Reopen {
+        store,
+        creds,
+        s0,
+        s1,
+        pre,
+        ..
+    } = reopen_with(att, cut, true);
+    let u_src = pre.expect("preloaded u").source_id;
     let tr = Trace::install();
     let p = store.authenticate(&creds.p).unwrap();
     probe::drop_next_lookup();
@@ -710,7 +959,7 @@ fn lost_lookup(att: &Attempt, cut: &str) {
         &["lookup_lost"],
         &["committed", "absent", "reused", "reenter"],
     );
-    fx07(att, &sites);
+    fx07_of(att, &sites, &first);
     att.check(
         "no_retry",
         eq(
@@ -720,31 +969,47 @@ fn lost_lookup(att: &Attempt, cut: &str) {
         ),
     );
     unchanged(att, "unknown_no_effect", &store, &s1, &[]);
+    // Σ after the gate differs from s1 only in the grant revision.
+    let sg = unknown_gate(att, &tr, &store, &creds, &p, &u_src, &s1);
     let second = p.recover(C, t(), x()).unwrap();
+    let (must, never, how) = if cut == AFTER {
+        (["committed", "reused"], ["absent", "reenter"], "reuse")
+    } else {
+        (["absent", "reenter"], ["committed", "reused"], "reenter")
+    };
+    let sites = tr.expect(att, "recover_fresh", &must, &never);
+    fx07_of(att, &sites, &second);
     let s2 = store.status().unwrap();
     att.note("sigma", json!({ "at": "resolved", "status": v(&s2) }));
-    let (r, must, never) = match (cut, second) {
+    let r = match (cut, second) {
         (AFTER, Recovery::Reused(r)) => {
             att.check(
                 "resolved_reuse_no_effect",
-                sigma_diff(&v(&s1), &v(&s2), &[]),
+                sigma_diff(&v(&sg), &v(&s2), &[]),
             );
             receipt_ok(att, &r, C, &s0, &s1);
-            (r, ["committed", "reused"], ["absent", "reenter"])
+            r
         }
         (BEFORE, Recovery::Reentered(r)) => {
             att.check("rolled_back", sigma_diff(&v(&s0), &v(&s1), &[]));
-            att.check("one_reentry", eq("deltas", deltas(&s1, &s2), ONE_WITH_X));
-            receipt_ok(att, &r, C, &s1, &s2);
-            (r, ["absent", "reenter"], ["committed", "reused"])
+            att.check("one_reentry", eq("deltas", deltas(&sg, &s2), ONE_WITH_X));
+            receipt_ok(att, &r, C, &sg, &s2);
+            r
         }
         (_, other) => att.fail("resolve", &format!("cut {cut}: unexpected {other:?}")),
     };
-    let sites = tr.expect(att, "recover_fresh", &must, &never);
-    fx07(att, &sites);
     let r3 = reuse_c(att, &store, &p, &s2);
     att.check("exactly_one_result", eq("receipt", &r3, &r));
     readback(att, "readback", &p, &r.source_id);
+    // Once resolved, the grant restore blocked while UNKNOWN now succeeds.
+    let g = store.authenticate(&creds.g).unwrap();
+    let (_, s3) = set_grant(att, "restore_u", &store, &g, &u_src, true, &s2);
+    let pu = read_all(&p, &u_src, 256).map_err(|e| format!("{e:?}"));
+    att.check(
+        "u_restored",
+        pu.and_then(|ps| union_ok(&ps, u().as_bytes())),
+    );
+    progress(att, &store, &p, &s3, &r, cut, how);
 }
 
 case!(
@@ -844,14 +1109,67 @@ fn offsets(
     must: &[&str],
     probe_fn: impl FnOnce(&Handle<'_>, &SourceId) -> Result<(), String>,
 ) {
+    offsets_with(att, must, &["denied"], probe_fn)
+}
+
+fn offsets_with(
+    att: &Attempt,
+    must: &[&str],
+    never: &[&str],
+    probe_fn: impl FnOnce(&Handle<'_>, &SourceId) -> Result<(), String>,
+) {
     let (_dir, store, creds, _) = create(att);
     let p = store.authenticate(&creds.p).unwrap();
     let src = p.append(C, t(), x()).unwrap().source_id;
     let s = store.status().unwrap();
     let tr = Trace::install();
     att.check("probe", probe_fn(&p, &src));
-    tr.expect(att, "read", must, &["denied"]);
+    tr.expect(att, "read", must, never);
     unchanged(att, "read_only", &store, &s, &[]);
+}
+
+/// An accepted read is exactly T[a,b) with T's length and digest; next is b
+/// unless it is the final page.
+fn span(
+    h: &Handle<'_>,
+    src: &SourceId,
+    offset: usize,
+    limit: usize,
+    ab: (usize, usize),
+) -> Result<(), String> {
+    let p = h.read(src, offset, limit).map_err(|e| format!("{e:?}"))?;
+    let (a, b) = ab;
+    let done = b == T_LEN;
+    eq(
+        "start, end, length, digest, next, done",
+        (p.start, p.end, p.length, p.digest, p.next, p.done),
+        (
+            a,
+            b,
+            T_LEN,
+            sha256_hex(&sample().t),
+            (!done).then_some(b),
+            done,
+        ),
+    )?;
+    bytes_eq(&format!("T[{a},{b})"), &p.bytes, &sample().t[a..b])
+}
+
+/// A rejected read is exactly `want`: no bytes, no page, no advance.
+fn rejects(
+    h: &Handle<'_>,
+    src: &SourceId,
+    offset: usize,
+    limit: usize,
+    want: Error,
+) -> Result<(), String> {
+    match h.read(src, offset, limit) {
+        Err(e) if e == want => Ok(()),
+        other => Err(format!(
+            "read({offset}, {limit}): expected {want:?}, got {:?}",
+            other.map(|p| (p.start, p.end))
+        )),
+    }
 }
 
 case!(
@@ -909,3 +1227,328 @@ case!(
         })
     }
 );
+
+// ------------------------------------------------- reopen completion · b01
+
+case!(
+    t06_01_utf8_offsets_b01_log_read_over_4_none_c_normal_wp04,
+    "reopen",
+    "T06-01 b01 log_read over_4",
+    |att| { offsets(&att, &["page"], |h, src| span(h, src, 254, 4, (254, 258))) }
+);
+
+case!(
+    t06_01_utf8_offsets_b01_log_read_ascii_599_none_c_normal_wp04,
+    "reopen",
+    "T06-01 b01 log_read ascii_599",
+    |att| { offsets(&att, &["page"], |h, src| span(h, src, 599, 1, (599, 600))) }
+);
+
+/// b01.3 / b01.5 rejections: the changed input alone is refused, and the
+/// control at the same position (limit 3 at 254, limit 1 at 599) still reads.
+macro_rules! b01_reject {
+    ($($name:ident, $row:literal: ($off:literal, $lim:literal) => $err:expr, control $ctl:expr;)*) => {$(
+        case!($name, "reopen", $row, |att| {
+            offsets_with(&att, &["page"], &["capacity", "denied"], |h, src| {
+                rejects(h, src, $off, $lim, $err)?;
+                $ctl(h, src)
+            })
+        });
+    )*};
+}
+
+b01_reject! {
+    t06_01_utf8_offsets_b01_log_read_mid_255_none_c_normal_wp04, "T06-01 b01 log_read mid_255":
+        (255, 3) => Error::Range, control min_3;
+    t06_01_utf8_offsets_b01_log_read_mid_256_none_c_normal_wp04, "T06-01 b01 log_read mid_256":
+        (256, 3) => Error::Range, control min_3;
+    t06_01_utf8_offsets_b01_log_read_zero_limit_none_c_normal_wp04, "T06-01 b01 log_read zero_limit":
+        (599, 0) => Error::Invalid, control |h, src| span(h, src, 599, 1, (599, 600));
+}
+
+case!(
+    t06_01_utf8_offsets_b01_log_read_binary_fragment_none_c_normal_wp04,
+    "reopen",
+    "T06-01 b01 log_read binary_fragment",
+    |att| {
+        let (_dir, store, creds, _) = create(&att);
+        let p = store.authenticate(&creds.p).unwrap();
+        let src = p.append(C, t(), x()).unwrap().source_id;
+        let s = store.status().unwrap();
+        let tr = Trace::install();
+        let xs = &sample().x;
+        let digest = sha256_hex(xs);
+        // Each authorized slice is exactly X[a,b) with X's total length and
+        // digest; next is b until the end, where done excludes next.
+        let slice_ok = |pg: &Page, a: usize, b: usize| -> Result<(), String> {
+            let done = b == X_LEN;
+            eq(
+                "start, end, length, digest, next, done",
+                (
+                    pg.start,
+                    pg.end,
+                    pg.length,
+                    pg.digest.as_str(),
+                    pg.next,
+                    pg.done,
+                ),
+                (a, b, X_LEN, digest.as_str(), (!done).then_some(b), done),
+            )?;
+            bytes_eq(&format!("X[{a},{b})"), &pg.bytes, &xs[a..b])
+        };
+        // Interior fragment, then the two edges of the cap.
+        let mid = p.read_binary(&src, 1000, 300).map_err(|e| format!("{e:?}"));
+        att.check(
+            "fragment_1000_300",
+            mid.and_then(|pg| slice_ok(&pg, 1000, 1300)),
+        );
+        let one = p
+            .read_binary(&src, X_LEN - 1, 1)
+            .map_err(|e| format!("{e:?}"));
+        att.check(
+            "last_byte",
+            one.and_then(|pg| slice_ok(&pg, X_LEN - 1, X_LEN)),
+        );
+        let eof = p.read_binary(&src, X_LEN, 1).map_err(|e| format!("{e:?}"));
+        att.check(
+            "empty_terminal",
+            eof.and_then(|pg| slice_ok(&pg, X_LEN, X_LEN)),
+        );
+        // Follow next from 0 at the cap: 16 full pages, resumed at each actual end.
+        let mut tiles = Vec::new();
+        let mut off = Some(0);
+        while let Some(o) = off.filter(|_| tiles.len() <= X_LEN / MAX_PAGE) {
+            let pg = p
+                .read_binary(&src, o, MAX_PAGE)
+                .unwrap_or_else(|e| att.fail("follow", &format!("read_binary({o}): {e:?}")));
+            let b = (o + MAX_PAGE).min(X_LEN);
+            att.check(&format!("page_{o}"), slice_ok(&pg, o, b));
+            off = pg.next;
+            tiles.push((pg.start as u64, pg.bytes));
+        }
+        att.check(
+            "page_count",
+            eq("pages at MAX_PAGE", tiles.len(), X_LEN / MAX_PAGE),
+        );
+        att.check("assembled", pages_union(&tiles, xs));
+        // Counterexamples: limit 0 and cap+1 are Invalid, offset past end is Range.
+        let rejects = [
+            ("limit_0", p.read_binary(&src, 0, 0).err(), Error::Invalid),
+            (
+                "limit_cap_plus_1",
+                p.read_binary(&src, 0, MAX_PAGE + 1).err(),
+                Error::Invalid,
+            ),
+            (
+                "past_end",
+                p.read_binary(&src, X_LEN + 1, 1).err(),
+                Error::Range,
+            ),
+        ];
+        for (id, got, want) in rejects {
+            att.check(id, eq(id, got, Some(want)));
+        }
+        // Text paging of the same source never yields X's bytes.
+        let pages = read_all(&p, &src, 256).map_err(|e| format!("{e:?}"));
+        att.check("text_role_separate", pages.and_then(|ps| t_pages_ok(&ps)));
+        let q = store.authenticate(&creds.q).unwrap();
+        att.check(
+            "q_binary_denied",
+            eq(
+                "q read_binary",
+                q.read_binary(&src, 0, 3).err(),
+                Some(Error::Denied),
+            ),
+        );
+        tr.expect(
+            &att,
+            "binary",
+            &["visible", "page", "denied"],
+            &["capacity"],
+        );
+        unchanged(&att, "read_only", &store, &s, &[]);
+    }
+);
+
+// ------------------------------------------------- reopen completion · a22
+
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    Same,
+    Changed,
+    FreshEquivalent,
+    Revoked,
+}
+
+/// cases.en.md §3 matrix, one copy per cut × probe. Reconcile c first, then
+/// probe, then the shared tail: q denied, p verifies T and X, c keeps one
+/// receipt and one event, and new work proceeds.
+fn matrix(att: &Attempt, cut: &str, probe: Probe) {
+    let Reopen {
+        store,
+        creds,
+        s0,
+        s1,
+        caller,
+        ..
+    } = reopen(att, cut);
+    let tr = Trace::install();
+    let p = store.authenticate(&creds.p).unwrap();
+    let found = p.receipt(C).unwrap();
+    att.note("lookup_after_reopen", json!({ "key": C, "found": found }));
+    fx08(att, cut, found.as_ref(), caller.as_ref());
+    let (r, how) = match cut {
+        BEFORE => {
+            att.check("rolled_back", sigma_diff(&v(&s0), &v(&s1), &[]));
+            unchanged(att, "lookup_pure", &store, &s1, &[]);
+            let r = p.append(C, t(), x()).unwrap();
+            let s2 = store.status().unwrap();
+            att.note("sigma", json!({ "at": "completed", "status": v(&s2) }));
+            att.check("complete_once", eq("deltas", deltas(&s1, &s2), ONE_WITH_X));
+            receipt_ok(att, &r, C, &s1, &s2);
+            tr.expect(att, "complete", &[BEFORE, AFTER], &["replay", "conflict"]);
+            (r, "complete")
+        }
+        AFTER => {
+            att.check("one_commit", eq("deltas", deltas(&s0, &s1), ONE_WITH_X));
+            let r = reuse_c(att, &store, &p, &s1);
+            att.check("lookup_is_reused", eq("lookup", found.as_ref(), Some(&r)));
+            receipt_ok(att, &r, C, &s0, &s1);
+            tr.expect(
+                att,
+                "reconcile",
+                &["committed", "reused"],
+                &["absent", "reenter", BEFORE],
+            );
+            (r, "reuse")
+        }
+        AFTER_RECEIPT => {
+            att.check("one_commit", eq("deltas", deltas(&s0, &s1), ONE_WITH_X));
+            let saved = caller.unwrap_or_else(|| att.fail("caller_receipt", "none saved"));
+            att.check(
+                "lookup_is_saved",
+                eq("lookup", found.as_ref(), Some(&saved)),
+            );
+            receipt_ok(att, &saved, C, &s0, &s1);
+            unchanged(att, "lookup_pure", &store, &s1, &[]);
+            tr.expect(
+                att,
+                "reconcile",
+                &["visible"],
+                &[BEFORE, "conflict", "reenter"],
+            );
+            (saved, "saved")
+        }
+        other => att.fail("cut", &format!("unknown cut {other}")),
+    };
+    let sr = store.status().unwrap();
+    let s_probe = match probe {
+        Probe::Same => {
+            let again = p.append(C, t(), x()).unwrap();
+            att.check("same_returns_r", eq("replay", &again, &r));
+            tr.expect(att, "same", &["replay"], &["conflict", BEFORE]);
+            unchanged(att, "same_no_effect", &store, &sr, &[])
+        }
+        Probe::Changed => {
+            att.check(
+                "changed_conflict",
+                eq(
+                    "append c T'",
+                    p.append(C, t_prime(), x()).err(),
+                    Some(Error::Conflict),
+                ),
+            );
+            tr.expect(att, "changed", &["conflict"], &["replay", BEFORE]);
+            unchanged(att, "changed_no_effect", &store, &sr, &[])
+        }
+        Probe::FreshEquivalent => {
+            let r2 = p.append(C_PRIME, t(), x()).unwrap();
+            let s2 = store.status().unwrap();
+            att.note("sigma", json!({ "at": "fresh", "status": v(&s2) }));
+            att.check(
+                "fresh_one_commit",
+                eq("deltas", deltas(&sr, &s2), ONE_WITH_X),
+            );
+            receipt_ok(att, &r2, C_PRIME, &sr, &s2);
+            att.check(
+                "fresh_new_source",
+                eq("s' differs from s", r2.source_id != r.source_id, true),
+            );
+            tr.expect(att, "fresh", &[BEFORE, AFTER], &["replay", "conflict"]);
+            readback(att, "fresh_readback", &p, &r2.source_id);
+            // Independence comes only from the new key: c still replays to R.
+            let again = p.append(C, t(), x()).unwrap();
+            att.check("fresh_c_still_r", eq("replay c", &again, &r));
+            att.check(
+                "fresh_c_prime_lookup",
+                eq("lookup c'", p.receipt(C_PRIME).unwrap(), Some(r2)),
+            );
+            tr.expect(att, "fresh_c_replay", &["replay"], &["conflict", BEFORE]);
+            unchanged(att, "fresh_then_replay_no_effect", &store, &s2, &[])
+        }
+        Probe::Revoked => {
+            let g = store.authenticate(&creds.g).unwrap();
+            let (_, srev) = set_grant(att, "revoke", &store, &g, &r.source_id, false, &sr);
+            att.check(
+                "revoked_replay_denied",
+                eq("append c", p.append(C, t(), x()).err(), Some(Error::Denied)),
+            );
+            att.check("revoked_withheld", denied(&p, &r.source_id));
+            unchanged(att, "revoked_no_effect", &store, &srev, &[]);
+            tr.expect(att, "revoked", &["denied"], &["visible", "replay", BEFORE]);
+            let (_, s2) = set_grant(att, "restore", &store, &g, &r.source_id, true, &srev);
+            att.check(
+                "restored_lookup",
+                eq("lookup", p.receipt(C).unwrap(), Some(r.clone())),
+            );
+            s2
+        }
+    };
+    let q = store.authenticate(&creds.q).unwrap();
+    att.check("q_denied", denied(&q, &r.source_id));
+    readback(att, "final", &p, &r.source_id);
+    att.check(
+        "c_receipt_unchanged",
+        eq("lookup", p.receipt(C).unwrap(), Some(r.clone())),
+    );
+    let st = unchanged(att, "tail_pure", &store, &s_probe, &[]);
+    let n = 1 + matches!(probe, Probe::FreshEquivalent) as u64;
+    att.check(
+        "c_once",
+        eq(
+            "receipts, events, sources since creation",
+            (
+                st.receipts - s0.receipts,
+                st.events - s0.events,
+                st.sources - s0.sources,
+            ),
+            (n, n, n),
+        ),
+    );
+    progress(att, &store, &p, &st, &r, cut, how);
+}
+
+macro_rules! a22 {
+    ($($name:ident: $probe:ident at $cut:ident, $row:literal;)*) => {$(
+        case!($name, "reopen", $row, |att| { matrix(&att, $cut, Probe::$probe) });
+    )*};
+}
+
+a22! {
+    t01_01_replay_a22_append_same_after_receipt_c_normal_wp04:
+        Same at AFTER_RECEIPT, "T01-01 a22 append same after_receipt";
+    t01_01_replay_a22_append_changed_before_commit_c_normal_wp04:
+        Changed at BEFORE, "T01-01 a22 append changed before_commit";
+    t01_01_replay_a22_append_changed_after_receipt_c_normal_wp04:
+        Changed at AFTER_RECEIPT, "T01-01 a22 append changed after_receipt";
+    t01_01_replay_a22_append_fresh_equivalent_before_commit_c_normal_wp04:
+        FreshEquivalent at BEFORE, "T01-01 a22 append fresh_equivalent before_commit";
+    t01_01_replay_a22_append_fresh_equivalent_after_commit_before_receipt_c_normal_wp04:
+        FreshEquivalent at AFTER, "T01-01 a22 append fresh_equivalent after_commit_before_receipt";
+    t01_01_replay_a22_append_fresh_equivalent_after_receipt_c_normal_wp04:
+        FreshEquivalent at AFTER_RECEIPT, "T01-01 a22 append fresh_equivalent after_receipt";
+    t01_01_replay_a22_append_revoked_before_commit_c_normal_wp04:
+        Revoked at BEFORE, "T01-01 a22 append revoked before_commit";
+    t01_01_replay_a22_append_revoked_after_receipt_c_normal_wp04:
+        Revoked at AFTER_RECEIPT, "T01-01 a22 append revoked after_receipt";
+}

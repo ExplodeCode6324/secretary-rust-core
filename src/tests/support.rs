@@ -255,6 +255,25 @@ pub fn write_secret(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|e| panic!("write secret {}: {e}", path.display()));
 }
 
+/// Like `write_secret`, then fsyncs the file and its directory before
+/// returning. Used by a caller witness that must exist before a SIGKILL.
+pub fn write_durable(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| match path.parent() {
+            Some(d) => fs::File::open(d)?.sync_all(),
+            None => Ok(()),
+        })
+        .unwrap_or_else(|e| panic!("write durable {}: {e}", path.display()));
+}
+
 // ------------------------------------------------------- §5 evidence attempt
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]

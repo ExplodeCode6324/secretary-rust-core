@@ -27,3 +27,40 @@ pub fn drop_next_lookup() {
 pub(crate) fn lost() -> bool {
     LOSE_RESPONSE.replace(false)
 }
+
+type Boundary = Box<dyn Fn(&'static str, &str)>;
+thread_local! {
+    static FAULT: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static BOUNDARY: RefCell<Option<Boundary>> = const { RefCell::new(None) };
+    static COLLISION: RefCell<Option<crate::SourceId>> = const { RefCell::new(None) };
+}
+pub fn next_source(id: &crate::SourceId) {
+    COLLISION.replace(Some(id.clone()));
+}
+pub(crate) fn take_source() -> Option<crate::SourceId> {
+    COLLISION.take()
+}
+pub fn on_boundary(f: impl Fn(&'static str, &str) + 'static) {
+    BOUNDARY.replace(Some(Box::new(f)));
+}
+pub(crate) fn boundary(stage: &'static str, key: &str) {
+    BOUNDARY.with_borrow(|o| {
+        if let Some(f) = o {
+            f(stage, key)
+        }
+    })
+}
+pub fn fail_next(name: &'static str) {
+    FAULT.set(Some(name));
+}
+pub(crate) fn inject(name: &'static str) -> Result<(), crate::Error> {
+    if FAULT.get() == Some(name) {
+        FAULT.set(None);
+        return Err(if name == "commit_failed" {
+            crate::Error::Unknown
+        } else {
+            crate::Error::Storage
+        });
+    }
+    Ok(())
+}

@@ -2,7 +2,108 @@
 
 [中文](record.zh-CN.md) · [#12](https://github.com/ExplodeCode6324/secretary-rust-core/issues/12) · [Plan](plan.en.md) · [First cases](cases.en.md)
 
-ExplodeCode6324/secretary-rust-core, `codex/issue12-wp04` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
+ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
+
+## 2026-12-23 · First full run and targeted verification
+
+**`full01` failed at 1,550/1,551. The revised lock-loss suite passed 5/5.** These runs used different development snapshots. Run IDs and digest prefixes of private `source.sha256` manifests identify the evidence below. Raw logs, paths and identities stay private. [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) will record the exact candidate SHA, coverage reconciliation, independent review and CI results on both platforms.
+
+### First failure and recovery evidence
+
+- `full01` (`3c0960ec5cd1`) ran the four groups below in order from a fresh build directory on macOS arm64 with Rust 1.97.1. Reopen passed 34/34, regular tests 1,357/1,357, same-disk pressure 156/156 and lock loss 3/4. Checks covered 396 source files, 869 evidence files and every executed name, with no omissions, duplicates or ignored tests. Deduplicating by case and process yielded 79 signal-9 kills from 77 parsed records and two separately checked queue witnesses. Only four system cases sampled actual free space on the same disk, covering both recovery orders in normal and fixture modes. All six boundary observations met `F − W = L` without exhausting the disk.
+- d03 lost ownership after transaction installation and before commit. The ownership check returned `Stopped`. The old assertion accepted only `Domain` or `Unknown`. The run exited with code 101 before this case checked cold reopen. In isolation, `lockfix01` (`ecea7e91d9bd`) ran `cargo test --locked --lib -- tests_lockloss:: --test-threads=1 --show-output`. Five witnesses covered lock loss and reopen. The revision added loss before installation and retained rollback after installation before commit. Both stopped writes and allowed reentry after confirming the original key absent. Loss after commit before receipt delivery returned `Unknown` and recovered the original receipt on reopen.
+- In that full run 1,191 inventory rows mapped to successful executions, one failed and 43 lacked a named case or had scope restrictions. Both endpoints passed on 538 of 567 pairing rows. All endpoints passed for 454 of 482 targets. b16.1 remained `UNKNOWN`. Endpoint results alone cannot establish independent flips, legal transition coverage or success on all nine system paths.
+
+### Subsequent package evidence and field differences
+
+- **Observation.** `gemC106` (`8e6524277a4c`) passed 194/194 observation tests and captured seven kill witnesses. c12 checked rejection of stale dependencies. Content revision stays at 1, so no historical revision change occurred. c14 checked the domain triple and loss of a single view’s identity map. f117 failed first in `gemF14` and passed on the same version on rerun. No partial frame was captured then. A later case paused a real append midway through a frame. The frozen prefix remained readable, later content appeared only in a fresh view and a damaged footer still caused rejection.
+- **Storage and logs.** `remA101` (`8b19b649de71`) passed 108/108. Sealing, cold reopen and queue stop progressed with a full stderr pipe and an open reader. a06 identified the missing-table rejection point. Literal counts in that run established neither the exact set difference nor recovery of the original domain. `remB2301` (`fd37f2589656`) passed 347/347, adding subject and generation binding checks for list, body and sync cursors. Single-field checks at the internal validation port did not perform a live restore, takeover or content revision change. No separate pass was assigned to the b05 filter and last key or b11 event number reuse.
+- **Fields.** `gemF16`, `gemF17`, `gemF18` and the earlier `gemF07` provide cross-run inventory only. Of 1,228 distinct variants, 911 matched executions, 276 were classified as constraints and 41 remained open, including 39 unverified items and two `PRODUCT_DIFF` findings. f105 checked rejection of identifiers of the wrong kind in both keyed and unkeyed frames.
+- **Compatibility pending review.** Hosts can still supply strings. [Internal ports](../../../src/application.rs) distinguish command keys, correlations and sources through [`CommandId`, `CorrelationId` and `SourceId`](../../../src/types.rs). If a host strips the type tag and redeclares the same bytes as a new command key or correlation, the entry point does not dynamically reject the text based on its former kind. Database and host formats remain unchanged. Rejecting UUID shapes would exclude legitimate values. Probing for object existence could disclose hidden state. The `wrong_id_type` variants of f019 and f054 require rejection. Both retain `PRODUCT_DIFF` pending review. Checks on existing receipt or call bindings cannot resolve these first-input differences. `idscope-compile01` only compiled and listed tests.
+
+## 2026-12-23 · Integration of the remaining packages
+
+**Master accepted D0–D5 and approved continuing #12.** The published demonstration commit was `23a2a33a14795d38a3c304de6971fc7afd258de4`. This section records subsequent package-level troubleshooting. Full validation, independent review and CI on both platforms remain open for a single candidate. Each finding below applies only to its own version.
+
+Codex coordinates and checks the work without writing cases. Claude Code independently authored the first tests. When its quota ran out, Master assigned revisions and additional tests to Gemini. The coordinator used `gemini-app-cli` with an isolated copy. When folder selection could not be confirmed, the coordinator checked existing sessions before dispatching through the app interface. Integration subagents checked file digests, imported the tests unchanged and built and ran each package. The first failure went back to the relevant author. Implementation subagents fixed product defects. The [independent review sequence](../../../workflows/review.md) remains unchanged.
+
+### First failures, corrections and limits of the results
+
+These IDs identify private development snapshots. Parentheses contain SHA-256 prefixes of each `source.sha256` manifest. Package runs repeat the demonstration. The table reports only the stated scopes. Do not sum passes across snapshots.
+
+| Evidence ID | Outcome and disposition |
+|---|---|
+| `gemB23run01` → `gemABrun01` (`2c4f073117f0`) | b08 exited with code 86 after reaching the cut. Waiting in the parent closed standard input early and raced the kill. The first error was preserved despite a passing rerun on the same version. Log and paging tests now keep the pipe open through reaping. The demonstration, storage, withdrawal, log and paging runs passed 466/466, including signal 9 for b08. a17 requires both tickets before the first commit and checks the winner against commit witnesses. |
+| `regAB01` (`f63eb0e33539`) | Demonstration, storage and paging passed 261/261. Additional cut records for eight storage and five paging kills confirmed 13 separate children, signal 9 and reaping. Including 16 demonstration kills, deduplication by case and PID gave 29. |
+| `gemA205` (`49c84017092e`) | Backup passed 62/62 and damage 7/7. Checks covered interruption before publication, integrity of concurrent appends, cold lookup and idempotent replay. An earlier case expected an alert to disappear after a direct read found a missing object. After correction, `Handle` and `Queue` share alerts by source and role across reopen in both directions. Outstanding faults retain the cause with `Unknown` health. Lawful repair enters `Recovering`. Only an authorized read of a nonempty page of the same object clears the alert. |
+| `gemA206` (`e14ffb82eb4c`) | The preceding CAS run passed 55/60. a25 injected on the first callback and affected text. All five corrected cases confirmed published text and injection on the second call for the attachment. CAS passed 60/60, with cold reopen verified for nine a23 kills. The a24 cross-device fault remains `NOT_TESTED`. The a25 short-write test injected an interruption and did not observe a kernel short write. |
+| `gemD07` (`f7ba126e5a65`) | Queue passed 32/32 and diagnostics 77/77. Four lock-loss cases only compiled. A separate d04 check mistook a cursor key reset on the offline copy for a write to the active database. Verify the connections, destination path and purpose. |
+| `gemC101` (`657931b9bf2c`) · `gemC201` (`d5cd3c2da646`) | Observation passed 181/187 and rotation 136/154. Findings concerned the first rejection after an uncertain commit, fragment digests, equal padding frames and queries after loss of writes. Test builds added `evidence_cutoff` and `witness_preflight` to check interleaving between fixing the upper bound and flushing, and to witness actual free space and write size for the same batch. |
+
+A full terminal pipe could stall shutdown. Observation, WAL and connection retirement now use bounded `diagnostics::alert` to attempt delivery of redacted messages. Terminal messages may be lost and cannot establish commit or recovery. In `stderr01` (`a7c260251487`), the reopen group passed 32/32 and the regular group passed 519/525. Failures were in c09, c11, c18 and c19. That snapshot did not check progress with a full pipe and an open reader.
+
+### Coverage reconciliation and reproduction
+
+The 466 test entries in `gemABrun01` mapped to 460 inventory rows. Both endpoint tests passed for 240 of 567 pairing rows. The independent flip for b16.1 remains `UNKNOWN`. The 378 before-and-after pairs describe observation intervals only. Check legal transitions and independent effects separately. For each of the nine system paths verify the business outcome, forbidden effects, unrelated progress and recovery. Reconcile fields by actual variant ID. All eight tests in `gemF08` passed. Of 426 field rows, 367 ran, 51 had constraints and eight lacked coverage. Cases that failed while constructing out-of-range numbers in other suites did not reach production code.
+
+The [coverage tool](../../../tools/wp04_coverage.py) now matches exact source paths. An earlier rehearsal matched dependencies by the `src/lib.rs` suffix. The two exports agreed after excluding 3,305 extra lines. Missing LLVM branch records are reported as unavailable. Combine execution, LLVM and per-test probe evidence only when the commit, sources and full test inventory agree.
+
+The [crate root](../../../src/lib.rs) registers the original suite and 18 new suites. To reproduce the complete candidate run, use a clean checkout in a writable isolated development directory. Run no other fault experiments concurrently. The commands follow the [CI](../../../.github/workflows/rust.yml) grouping and add `--show-output` to retain row-level evidence from passing cases. Require at least one execution per group and check the four groups against the listing for missing, duplicate and ignored tests. Keep the run directory and logs private. Preserve each failed run and use a fresh run after fixes.
+
+```sh
+set -eu
+umask 077
+export WP04_CANDIDATE="$(git rev-parse HEAD)"
+export WP04_RUN="wp04-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+work="$(mktemp -d "$PWD/../$WP04_RUN.XXXXXXXX")"
+export TMPDIR="$work/tmp" WP04_TEST_ROOT="$work/domains"
+export WP04_EVIDENCE_DIR="$work/evidence" CARGO_TARGET_DIR="$work/target"
+mkdir "$TMPDIR" "$WP04_TEST_ROOT" "$WP04_EVIDENCE_DIR"
+cargo build --locked
+cargo test --locked --no-run --message-format=short
+cargo test --locked --lib -- --list > "$work/list"
+test -s src/tests_pressure.rs
+test -s src/tests_lockloss.rs
+for file in src/tests.rs src/tests_*.rs; do
+  grep -q "^$(basename "$file" .rs)::.*: test$" "$work/list"
+done
+cargo test --locked -- tests:: _a22_ _a20_ _a14_ _b01_ \
+  --skip tests_pressure:: --skip tests_lockloss:: --show-output > "$work/reopen.log" 2>&1
+cargo test --locked -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
+  --skip tests_pressure:: --skip tests_lockloss:: --show-output > "$work/other.log" 2>&1
+cargo test --locked -- tests_pressure:: --skip tests_lockloss:: \
+  --show-output --test-threads=1 > "$work/pressure.log" 2>&1
+cargo test --locked -- tests_lockloss:: \
+  --show-output --test-threads=1 > "$work/lockloss.log" 2>&1
+```
+
+## 2026-12-23 · Initial integration snapshots
+
+The following records predate the change of independent test author. The first failures are preserved here. Later results appear above.
+
+### Production paths and corrections
+
+- **A · Storage and recovery.** The [file layer](../../../src/files.rs) uses `File::try_lock`. Startup checks the [active pointer](../../../src/marker.rs), WAL and domain identity. Publish and verify whole CAS objects outside the installation transaction, then recheck the original key, access and references inside it. An uncertainty marker only guards against unsafe writes. Recheck the key on reopen. Verify the entire [backup](../../../src/backup.rs) offline without activating the copy as a writable domain.
+- **B · Logs and fields.** The [log](../../../src/log.rs) authorizes Main, Task and System separately and links earlier events within the domain. Initial runs exposed access to derived content despite missing upstream originals, gaps in revocation checks and acceptance of incomplete pages with recomputed digests. Changes check dependency bytes, current rights and page member structure. [Inputs and calls](../../../src/log/original.rs) bind distinct types to committed sources, preserve originals and verify session, event and correlation on installation and cold open. WP05 owns sending and reconciliation.
+- **C · Observation.** The [trace entry](../../../src/trace.rs) distinguishes normal and isolated fixture modes and checks recording and observation permissions separately. An unsealed active volume initially counted as lost. All 156 pressure cases stopped at the initial control. The revision distinguishes a verifiable active prefix from an unwitnessed tail. Unproven ranges remain `UNKNOWN`. Sealing renames a volume, so its identity and contents need verification when the old path disappears.
+- **D · Queue and diagnostics.** Corrections and withdrawals share a [single-writer queue](../../../src/queue.rs). [Diagnostics](../../../src/diagnostics.rs) track damage by source and object role. Clearing an alert after repair requires an authorized, nonempty read of the same object. The existing serial cases establish neither overlap nor alert clearance.
+
+### Isolated reruns and open findings
+
+Initial integration temporarily registered test modules in separate work-in-progress snapshots on macOS arm64 with Rust 1.97.1. The first build failed with `E0583` because `queue` was registered before its file landed. Later field integration errors `E0046` and `E0061` cleared once the interfaces were connected. SHA-256 prefixes identify the private source manifests. Denominators use the outermost test process summary for each suite. Suites overlap and cannot be summed.
+
+| Run and manifest digest | Passed / run | Evidence and follow-up |
+|---|---:|---|
+| A-return-02 · `5e8c2d33461e` | 30/30 | Registered suite, 198 evidence files, 569 assertions. Of 16 kills, 6 preceded commit, 6 followed commit before receipt delivery and 4 followed receipt delivery. Separate extensions had a shadowed function (`E0618`) and an attempt to copy an offline database into the active domain (`Domain`). |
+| B-return-01 · `97196d61dc25` | 307/314 | Withdrawal 38/38, log 130/133, paging 139/143. Sharing Store across threads prevented a17 from compiling (`E0277`), excluding nine cases. Seven failures including terminal withdrawal, cross-stream references and paging went back for investigation. |
+| C-02 · `49f50e8e45b4` | 384/489 | Authorization 180/187, rotation 77/146, pressure 127/156. The initial debug rotation run timed out at 150 seconds and was rerun with optimizations. Name collisions, frame lengths and recovery ordering need investigation. All four evidence system variants failed. |
+| D-return-01 · `38e900dfddb2` | 160/163 | Only the registered suite and log tests reran, reproducing the three B log failures. The new queue paths still need independent cases. |
+
+A and B used `cargo test --locked --lib -- --test-threads=1`. D added `--offline`. C ran `cargo test --locked --release --lib <filter> -- --test-threads=1 --nocapture` with `tests_trace::`, `tests_rotation::` and `tests_pressure::` in order. D passed `cargo build --offline --locked --lib --release` and `cargo clippy --offline --locked --lib -- -D warnings`.
+
+The initial audit found no complete test-name match for 332 of 1,235 inventory rows. Another 1,228 field variants need verification. Even matched cases included expected values copied from actual results and fixtures without isolated authorization. Track executed checks, static constraints, disabled chunking and gaps separately. Independent condition flips and the [nine system paths](../../architecture/acceptance/system-tests.en.md) require their own evidence.
+
+[CI](../../../.github/workflows/rust.yml) runs reopen first and other regular cases second, then same-disk pressure and lock loss separately on a single thread. The first YAML parse failed. Commands containing colons moved to block scalars. In an isolated rehearsal the registration check correctly blocked the missing lock-loss module. Separate commands ran 30/30 reopen cases and zero regular cases. The full candidate still needs proof that the four groups cover every test once with none ignored, and results on both platforms for the same commit.
 
 ## 2026-12-23 · Master approved implementation
 
@@ -12,15 +113,15 @@ Master approved both proposals in reviewed version `9b09443` and specified that 
 - The host witnesses each cut, kills the process, then checks the original key after a cold open. The later a22 matrix uses four probes at each of three cuts. This supersedes the physical power-loss requirements in F1, D6 and N6. Evaluate the second checkbox in #12 using process-kill evidence. Actual power loss remains untested and no power recovery claim follows.
 - WP05 still requires A/B interfaces, full process-level `reopen`, originals and paging to pass before starting. C must pass before WP05 acceptance.
 
-Codex coordinates and accepts the work. Separate subagents handle project setup, toolchain and minimal CI, and the Rust demonstration path. Claude Code writes the tests independently. An integration subagent built and tested a clean archive and verified the raw evidence. D0–D5 passed locally and Master was notified.
+Codex coordinates and accepts the work. Separate subagents handle project setup, toolchain and minimal CI, and the Rust demonstration path. Claude Code wrote the demonstration tests independently. An integration subagent built and tested a clean archive and verified the raw evidence. D0–D5 passed locally and Master was notified.
 
 ## Demonstration results · 2026-12-23
 
-**16/16 passed. All eight kills confirmed signal 9.** Three occurred before commit and five after commit before receipt delivery. Independent primary review returned `PASS_PENDING_CI`. Remote CI is pending. Work continues on #12.
+**16/16 passed. All eight kills confirmed signal 9.** Three occurred before commit and five after commit before receipt delivery. Independent primary review returned `PASS_PENDING_CI`. Remote CI was pending at demonstration review. Work continues on #12.
 
 The approved plan `9b094435ce51e61fa421d7e928bf12ccfc7a02fd` and the tested and reviewed commit `c18fb935b8d3b0359f924bf5b943c0bf902e2020` remain local. The publication branch `codex/issue12-wp04-demo` starts at the above `main` base. Its commit `542c5962cb0e827c855f9bcd06c183fe6e74bb7c` shares Git tree `c60da7de8a2a4f0aef197de8cef1335bcd193da5` with the tested commit. The subsequent record update changes only the two records and their index.
 
-The [production entries](../../../src/application.rs) use `Store::create` for initialization, `Store::open` for cold open and `Store::authenticate` for identity binding. D0 control and D1–D3 interruptions use isolated directories and exercise `Handle::append`, `receipt` and `recover`. D1 and D4 use `set_read` to verify current access and persistent revocation. D1 and D5 check UTF-8 paging via `read`. D1 also checks the binary via `attachment`. The [cases](../../../src/tests.rs) synchronize on [test-only probes](../../../src/probe.rs). The [host](../../../src/tests/support.rs) confirms the kill before reopening.
+The [production entries](../../../src/lib.rs) use `Store::create` for initialization and `Store::open` for cold open. The [application layer](../../../src/application.rs) binds identity with `Store::authenticate`. D0 control and D1–D3 interruptions use isolated directories and exercise `Handle::append`, `receipt` and `recover`. D1 and D4 use `set_read` to verify current access and persistent revocation. D1 and D5 check UTF-8 paging via `read`. D1 also checks the binary via `attachment`. The [cases](../../../src/tests.rs) synchronize on [test-only probes](../../../src/probe.rs). The [host](../../../src/tests/support.rs) confirms the kill before reopening.
 
 ### D1 · Nine steps on one domain, 44 assertions passed
 
@@ -70,11 +171,11 @@ A separate read-only Claude Code session supplied advice. Local agy examined the
 | R5 Accepted | Consider replacing `fs2` with `File::try_lock` and recheck exclusion. |
 | R6 Accepted | Interruption after domain creation commits but before writing `active` may leave an unusable directory. A a01/a03 will cover temporary file sync, atomic publication and missing-marker diagnostics. |
 
-agy raised three additional points. A/D will examine precommit `visible` observations from redundant lookup during installation and explicitly attempt new writes and key changes during uncertainty to verify rejection. B will extend the single-grant-per-source `read_grants` model and distinguish revoked access from status disclosure after withdrawal.
+agy raised three additional points. A/D will examine precommit `visible` observations from redundant lookup during installation and explicitly attempt new writes and key changes during uncertainty to verify rejection. B will extend the single-grant-per-source `read_grants` model and distinguish temporary loss of access from status disclosure after withdrawal.
 
 Only `a14.1`, `a20.1`, `b01.1`, `b01.2` and `b01.4` exercised both templates. Independent flips of source conditions remain unverified. Full process-level `reopen`, the other eight system paths and remaining A/B/C/D cases are outstanding. Linux-specific paths were neither compiled nor exercised locally. [CI](../../../.github/workflows/rust.yml) configures builds and tests on two platforms. Formatting and Clippy ran locally only.
 
-## Assignments and delivery
+## Assignments and delivery at the planning stage
 
 Codex claimed #12 and coordinates and accepts packages. The temporary handoff was read and cleared as instructed. The planning subagent added cut witnesses and current access checks. Claude Code wrote the cases independently. After feedback it moved the process demonstration forward, distinguishing actual power loss, witnesses at three cuts, authorization assertions and WP05 prerequisites. The first demonstration traces one copy from forced exit through readback of the next write.
 

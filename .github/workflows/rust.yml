@@ -15,11 +15,38 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: rustc --version --verbose
       - run: cargo build --locked
-      - run: cargo test --locked
+      - name: Check test registration
+        run: |
+          # A libtest filter matching zero tests also exits successfully.
+          cargo test --locked --lib -- --list > "$RUNNER_TEMP/lib-tests"
+          for file in src/tests_pressure.rs src/tests_lockloss.rs; do
+            test -s "$file" || { echo "Missing $file"; exit 1; }
+          done
+          for file in src/tests.rs src/tests_*.rs; do
+            module=$(basename "$file" .rs)
+            grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
+              echo "No tests registered for $file"
+              exit 1
+            }
+          done
+      - name: Reopen before other system paths
+        run: |
+          cargo test --locked -- tests:: _a22_ _a20_ _a14_ _b01_ \
+            --skip tests_pressure:: --skip tests_lockloss::
+      - name: Remaining tests except the two exclusive groups
+        run: |
+          cargo test --locked -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
+            --skip tests_pressure:: --skip tests_lockloss::
+      - name: Same-disk pressure
+        run: |
+          cargo test --locked -- tests_pressure:: --skip tests_lockloss:: --test-threads=1
+      - name: Writer lock loss
+        run: |
+          cargo test --locked -- tests_lockloss:: --test-threads=1
