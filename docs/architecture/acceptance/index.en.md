@@ -2,11 +2,12 @@
 
 [中文](index.zh-CN.md) · [Architecture](../README.en.md) · [Trial](trial.en.md) · [Assertions](../contracts/invariants.en.md) · [Initial fields](../contracts/fields-store.en.md)
 
-**WP04 design is published. This batch finalizes WP05 acceptance design. All product cases are NOT_TESTED.** The baseline is [WP02 v7][v7]. Later sequencing and cases remain proposed. [#5][wp3] delivers by batch. [#2][queue] tracks progress and unsplit work.
+**WP04 and WP05 designs are published. This batch finalizes WP06 acceptance design. All product cases are NOT_TESTED.** The baseline is [WP02 v7][v7]. Later sequencing and cases remain proposed. [#5][wp3] delivers by batch. [#2][queue] tracks progress and unsplit work.
 
 **Each implementation Issue delivers [condition coverage](decisions/WP04-conditions.en.md) and [system paths](system-tests.en.md) separately.** Check reachable atomic conditions and decisions individually. Verify overall outcomes, availability during faults and recovery through real entries. Report both results separately. No quantitative memory evaluation until full acceptance of the new [black-box infrastructure](black-box.en.md).
 
 1. Start with the [WP04 inventory](decisions/WP04.en.md) and demonstrate durable acknowledgment and reopen first. After A/B of [#12](https://github.com/ExplodeCode6324/secretary-rust-core/issues/12), use the [WP05 call inventory](decisions/WP05.en.md) to check cold restart after save without resending first.
+   - After [WP05 #14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14), start [WP06](decisions/WP06.en.md) with the independent loop and accept [three trials](decisions/WP06-D.en.md) separately.
 2. Use the [family schedule](routes.md) for current and later stages by ID and [traceability](trace.en.md) for old rules and incidents. [WP02][wp2] governs behavior and [measurement](../contracts/measurement.en.md) governs metrics.
 3. Check actual decisions via [runtime observation](../contracts/fixture.en.md). Include [applicable FX cases](fixture.en.md) with each module. Separate module helpers from the external runner.
 

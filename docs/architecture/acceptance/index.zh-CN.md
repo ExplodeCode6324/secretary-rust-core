@@ -2,11 +2,12 @@
 
 [English](index.en.md) · [架构首页](../README.md) · [首试步骤](trial.zh-CN.md) · [验收断言](../contracts/invariants.zh-CN.md) · [首批字段](../contracts/fields-store.zh-CN.md)
 
-**WP04 验收设计已发布，本批定版 WP05，产品全部 NOT_TESTED。** 基线为 [WP02 v7][v7]。后续 WP 的次序和用例仍为候选。按 [#5][wp3] 分批交付，[#2][queue] 只追踪进度和未拆范围。
+**WP04、WP05 验收设计已发布，本批定版 WP06，产品全部 NOT_TESTED。** 基线为 [WP02 v7][v7]。后续 WP 的次序和用例仍为候选。按 [#5][wp3] 分批交付，[#2][queue] 只追踪进度和未拆范围。
 
 **每张实施单分别交付[微观条件覆盖](decisions/WP04-conditions.zh-CN.md)和[宏观系统路径](system-tests.zh-CN.md)。** 前者按可达的原子条件和决策逐项核对，后者从真实入口查整体结果、故障中可用性与恢复。两套结果单独报告。新仓的[黑盒设施](black-box.zh-CN.md)完整验收前，不做记忆体系量化评估。
 
 1. 先看 [WP04 测试清单](decisions/WP04.zh-CN.md)，从持久确认和重开做第一次演示。 [#12](https://github.com/ExplodeCode6324/secretary-rust-core/issues/12) 的 A/B 就绪后看 [WP05 调用清单](decisions/WP05.zh-CN.md)，先验保存后冷启不重发。
+   - 接入 [WP05 #14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14) 后，按 [WP06](decisions/WP06.zh-CN.md) 先看独立循环，再逐条验[三次试用](decisions/WP06-D.zh-CN.md)。
 2. 从[逐族排期](routes.md)按 ID 查本批和后验，按[追溯表](trace.zh-CN.md)查旧规则和历史故障。行为由 [WP02][wp2] 决定，计量按[测量合同](../contracts/measurement.zh-CN.md)。
 3. 用[运行观测](../contracts/fixture.zh-CN.md)核各模块实际判断。每项实现都接[对应 FX](fixture.zh-CN.md)，模块测试夹具与外部执行器分离。
 

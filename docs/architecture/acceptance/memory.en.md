@@ -2,7 +2,7 @@
 
 [Case rules](index.en.md) · [中文](memory.zh-CN.md) · [Measurement](../contracts/measurement.en.md)
 
-**Finalized scope covers [WP04 storage and observation](decisions/WP04.en.md) and [WP05 calls](decisions/WP05.en.md).** Later entries follow the [schedule](routes.md). Product untested.
+**Finalized scope covers [WP04 storage and observation](decisions/WP04.en.md), [WP05 calls](decisions/WP05.en.md) and [WP06 trials](decisions/WP06.en.md).** Later entries follow the [schedule](routes.md). Product untested.
 
 ## T04 · WP12a → WP12b / M4 · N04 N14 N15 N20 N21 N22
 

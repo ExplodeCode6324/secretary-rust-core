@@ -12,7 +12,7 @@ The revision merged into main establishes the baseline for [issue #4][issue]. Ci
 - [Runtime logs and fixture](contracts/fixture.en.md) define output, answer attribution and coverage. [Segments](system/persistence.en.md) have a 16 MiB cap. Master manages originals. [Observation cases](acceptance/fixture.en.md) test whether tracking changes behavior or loses evidence.
 - See [dispatch](modules/action.en.md) and [delivery allowances](modules/task.en.md) for when and how often an existing instruction may run. See [Main](modules/main.en.md) and [Execution](modules/execution.en.md) for continuation after capacity limits and feedback before completion.
 - Initial fields and interfaces cover [storage and Log](contracts/fields-store.en.md), [models and tools](contracts/fields-runtime.en.md), [Main and work](contracts/fields-main.en.md). Existing type sketches illustrate state. These three chapters specify fields.
-- The [WP03 case index](acceptance/index.en.md) covers WP04 and WP05 test assignments and decision inventory, later proposed sequencing and case entry points. [First hands-on trial](acceptance/trial.en.md) moves to WP06. WP07 completes M1. All cases await execution.
+- The [WP03 case index](acceptance/index.en.md) covers WP04, WP05 and WP06 test assignments and decision inventory, later proposed sequencing and case entry points. [First hands-on trial](acceptance/trial.en.md) moves to WP06. WP07 completes M1. All cases await execution.
 
 ## Reading paths
 
