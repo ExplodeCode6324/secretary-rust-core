@@ -30,7 +30,7 @@ Update the opening provisional scope to “WP05–WP15 await staged finalization
 - WP06 standalone Runtime and Main text trials. Depends on WP04 and 05. Test correction, overflow and reminders early.
 - WP07 local client, full restoration and M1. Depends on WP04 and 06. Integrate B01 and retest Main and recall.
 - WP11 facts and base index. Depends on WP04 and 07. Add WP09 for devices. Deliver after WP10.
-- WP12a working view and segmented maintenance. Depends on WP07, 08 and 11, plus WP10 for timers. WP12b alignment and soft reset. Depends on WP12a and 10. Add WP09 and extended B01 for M4 acceptance. Keep WP12 details as a shared pending checklist. WP13 depends on WP09, 10 and 12b.
+- WP12a working view and segmented maintenance. Depends on WP07, 08 and 11, plus WP10 for timers. WP12b alignment and soft reset. Depends on WP12a and 10. Add WP09 and extended B01 for M4 acceptance. Keep WP12 details as a shared pending checklist. Append to the Log baseline and full-memory comparison clause that quantitative memory evaluation requires full new B01 acceptance, semantic evidence capability, a frozen candidate and current authorization. Until then check functionality only. WP13 depends on WP09, 10 and 12b.
 
 ## Proposed prefix for #5
 

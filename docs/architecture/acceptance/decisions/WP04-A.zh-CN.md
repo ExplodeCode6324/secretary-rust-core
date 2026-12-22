@@ -99,13 +99,13 @@ Store 负责受理边界和持久状态，宿主组合所有者决定，Log 拥�
 
 `new_key` ↔ `matching_replay` · + `canonical_equivalent`, `newer_current_rev`, `two_events`, `current_rev_match` · 1 / 6
 
-在 BEGIN IMMEDIATE 内先查键。新键安装，命中同意图含等价规范载荷只复用，目标现修订已推进也先查原回执。核一份回执的命令、摘要、tx_seq、结果、对象和后续引用。双事件同 tx，序号递增且末项为事件上界。重开按来源核全部字节。新键与原键组从同一已提交初态出发，仅改命令号，意图相同，身份由生产端分配，业务唯一性须允许另一笔。commit 两个变体 current_rev_match、newer_current_rev 用同一更新回执，分别在提交刚完成和后续更新后重放。已撤回的来源不能复活。若 WP04 无可再更新的对象，只验可达路径，后者留给首个连续更新的消费者。均先查原键，重放不推进任一上界。
+在 BEGIN IMMEDIATE 内先查键。新键安装，命中同意图含等价规范载荷只复用，目标现修订已推进也先查原回执。核一份回执的命令、摘要、tx_seq、结果、对象和后续引用。双事件同 tx，序号递增且末项为事件上界。重开按来源核全部字节。新键与原键组从同一已提交初态出发，仅改命令号，意图相同，身份由生产端分配，业务唯一性须允许另一笔。commit 两个变体 current_rev_match、newer_current_rev 用同一更新回执，分别在提交刚完成和后续更新后重放。已撤回的来源不能复活。若 WP04 无可再更新的对象，只验可达路径，后者留给首个连续更新的消费者。均先查原键，重放不推进任一上界。 WP04 负责记录连续更新缺口，在 #5 按 T01-01 的 WP06、WP07 接入点复查。未找到合法入口时继续挂账，不能补造对象。
 
 ### a13 · T01-02 · `commit` · P39 F19–20,26
 
 `same_intent` ↔ `changed_route`, `changed_target`, `changed_revision`, `changed_body` · + `target_set_changed` · 4 / 6
 
-通过宿主命令到达 Store.commit 的原键比较。same_intent 在各组复用相应的合法基线。changed_target、changed_revision 从带目标与修订的 log.withdraw 进入，目标变更须同步所有同义绑定。changed_body 与 target_set_changed 用 append，分别改正文与受影响目标集合。changed_route 用另一条合法命令。固定原主体和已提交键，逐个改动，均应 Conflict，无新业务提交，恢复原请求仍取原回执。若路由必换参数或多个差异只命中同一摘要比较，保留最近合法请求，不把四个冲突当成四个已独立翻转的源码条件。
+通过宿主命令到达 Store.commit 的原键比较。same_intent 在各组复用相应的合法基线。changed_target、changed_revision 从带目标与修订的 log.withdraw 进入，目标变更须同步所有同义绑定。changed_body 与 target_set_changed 用 append，分别改正文与受影响目标集合。changed_route 用另一条合法命令。固定原主体和已提交键，逐个改动，均应 Conflict，无新业务提交，恢复原请求仍取原回执。若路由必换参数或多个差异只命中同一摘要比较，保留最近合法请求，不把四个冲突当成四个已独立翻转的源码条件。 a13.1–4 分别给两端 variant 加后缀 `_route`、`_target`、`_revision`、`_body`，另给 target_set_changed 的对照加 `_set`。保留清单模板名和具体测试名。每对使用各自的副本与键。两端固定同一获权主体，撤回需要 admin.control 和来源对象权限。跨入口对照还要核该主体可合法发起两类操作。若不能，保留缺测。
 
 ### a14 · T01-02 · `receipt` · P39 F20,24,26
 
@@ -117,7 +117,7 @@ Store 负责受理边界和持久状态，宿主组合所有者决定，Log 拥�
 
 `valid_update` ↔ `stale_rev`, `source_unavailable`, `lost_permission`, `resource_invalid`, `object_invalid`, `business_key_taken` · + `rev_first`, `rev_next`, `missing_target`, `missing_rev` · 6 / 11
 
-新键更新用已有来源撤回，另备适用上述约束的合法 Log 变更。按各适用入口仅改修订、来源、授权、资源、对象或业务唯一性。旧修订 Conflict，其他拒绝且无部分事件。核修订从 1 起仅成功增加。重读后合法更新。另试变更缺目标、缺预期修订，均拒绝。
+新键更新用已有来源撤回，另备适用上述约束的合法 Log 变更。按各适用入口仅改修订、来源、授权、资源、对象或业务唯一性。旧修订 Conflict，其他拒绝且无部分事件。rev_first 查初始修订 1，rev_next 查首次成功撤回后修订增加。拒绝后重读，仍为 Available 才能修正请求再撤回。已撤回只查终态，不得再次合法更新。连续更新另按 a12 留缺。另试变更缺目标、缺预期修订，均拒绝。
 
 ### a16 · T01-04 · `append` · P36,39 F9,26,42 L36,43,45
 

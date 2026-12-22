@@ -21,3 +21,7 @@
 - 两名测试执行者分别设计[条件对](../../architecture/acceptance/decisions/WP04-conditions.zh-CN.md)和[系统路径](../../architecture/acceptance/system-tests.zh-CN.md)。条件组改正 a12、a13、b16 合计 11 个测试名的入口，修订和重放核 commit，重新提供来源走 append。复用 2,463 条输入模板。482 个局部目标按模式、断点等展开 567 条配对关系，不能换算成源码条件覆盖率。系统共 21 条路径，WP04 先验 reopen，再验八组组合，余下 12 条按阶段补齐。
 - 独立私有仓库 secretary-rust-benchmark 初始草稿分支 codex/black-box-plan，提交 e739d0f6b615691a8cdab37fa6bbcc1b504ab59f，含项目说明和 B01、B02 双语草案，未建正式单、未实现设施。旧仓和旧单未改。Core 更新 AGENTS、常规开发、[黑盒联验](../../architecture/acceptance/black-box.zh-CN.md)、fixture、测量、排期和发布稿。此前字段页的链接、f064 生成边界和 f108–109 英文定位一并补齐。
 - git fetch origin main 和 GitHub 回读核实 v7 及 #2、#5 正文未变。用 Python 重查两端名称、配对去重与归属、系统路径和 50 个关联族、双语表与链接。初查时英文条件页尚在生成，完成后复验。核 git diff --check、新仓 git ls-remote 及提交。未运行 Rust、黑盒、模型或量化试验。未改变业务数据。两仓草稿可分别修订。增量按同一材料先 Claude Code 参考，再由 agy 独立留档和逐条综合，准确版本与结论见 [PR #11][pr]。终审、合并和正式建单尚待授权。
+
+### 验收对照的澄清
+
+上轮 9ec92ed08b8f4e5ec41156c510f1fa0f24daa293 经 Claude Code 参考和 agy 独立综合通过。按非阻断意见，a15 和字段示例明确仅在来源仍可用时完成第一次撤回，a12 标明后验，a13 固定各对后缀和相应权限，避免早拒遮蔽意图比较。父单 WP12 对照追加量化前置。资源表有独立的本地修改，保留原状。现行入口以常规开发和黑盒联验为准。Git 推送一度停滞，终止本次卡住的传输后重试，遇超时和 TLS 错误。用 GitHub API 核验文件树与提交完全相同后快进本 PR 分支，回读确认。后续增量另审，最终结论见 [PR #11][pr]。
