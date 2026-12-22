@@ -29,7 +29,7 @@ Separately run a real first commitment and a report on an existing commitment. M
 
 Submit indivisible material exceeding the window. Verify A retains its claim without sending and shows the capacity reason. Complete an independent question on B. Activate a proven larger configuration and explicitly replan A. Crash on either side and replay the command. Verify the same turn, successor step, original source, preserved allowance and one disposition. Separately test insufficient window, invalid grants and explicit end. Run the A3 open tool group and pending effect variants independently.
 
-Extend to A parked, B then C closed, A resumed and D asking. Crash on both sides of integrating A. Verify unique group order, actual source times and precedence of B’s correction against current Residency. Vary cropping, unsent expiry renewal and revision conflicts separately. Repeat with long histories and concurrent paging in WP07. Add soft reset at WP12.
+Extend to A parked, B then C closed, A resumed and D asking. Crash on both sides of integrating A. Verify unique group order, actual source times and precedence of B’s correction against current Residency. Vary cropping, unsent expiry renewal and revision conflicts separately. Repeat with long histories and concurrent paging in WP07. Add soft reset at WP12b.
 
 ## M1-03 · One visible notice
 

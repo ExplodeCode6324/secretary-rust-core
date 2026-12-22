@@ -39,7 +39,7 @@ Turn A claims an indivisible original, exceeds its old window and parks without 
 
 ## A4 · Feedback before settlement
 
-WP08 uses native [Execution](../modules/execution.en.md) waiting for input. WP09 / M2 uses a real external executor for observable capabilities. WP10 / M3 adds T14. WP12 / M4 adds soft reset. Cover T08, T09 and N07, N08, N22. Start with a running execution, valid grants, a delivered reportable part and a question for Master. Never open the task page. Check TaskLog observations, transaction identity, question revision, Feedback key, Main input, [notification](../modules/notification.en.md) and control receipts, outstanding criteria and execution phase.
+WP08 uses native [Execution](../modules/execution.en.md) waiting for input. WP09 / M2 uses a real external executor for observable capabilities. WP10 / M3 adds T14. WP12b / M4 adds soft reset. Cover T08, T09 and N07, N08, N22. Start with a running execution, valid grants, a delivered reportable part and a question for Master. Never open the task page. Check TaskLog observations, transaction identity, question revision, Feedback key, Main input, [notification](../modules/notification.en.md) and control receipts, outstanding criteria and execution phase.
 
 | ID | Change or injection | Required protection and recovery |
 |---|---|---|
