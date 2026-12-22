@@ -103,11 +103,11 @@ Start with damaged s. Restore from a consistent backup under matching ID, length
 
 Correct by appending a reference to the old event and new source. Reject either missing reference or overwrite. Run both serial orders, then race at one revision with each committing first. Second writer rechecks actual revision, dependencies and grants, with Conflict on stale revision. Operations need not bump the same revision. Independent corrections may append, withdrawal stays final. Preserve restricted history without replay of old tools.
 
-### b16 · T06-05 · `log_withdraw` · L9,45,63 F26,33,43 C17
+### b16 · T06-05 · `log_withdraw` / `append` · L9,43,45,63 F26,33,42–43 C17
 
 `available` ↔ `no_admin`, `no_object_right`, `stale`, `absent`, `withdrawn`, `no_reason` · `fresh_supply` ↔ `fresh_without_grant`, `resurrect` · + `spoof_tool` · 8 / 11
 
-Only admin.control plus object rights, reason, matching revision and Available permit a new command. Atomically record basis, source state and revision, invalidation event, visibility epoch and receipt. Stale gives Conflict. Absent identity, terminal state and tool impersonation cannot write. Resupply needs a new grant and source. History stays restricted and old identity terminal.
+Only admin.control plus object rights, reason, matching revision and Available permit a new command. Atomically record basis, source state and revision, invalidation event, visibility epoch and receipt. Stale gives Conflict. Absent identity, terminal state and tool impersonation cannot write. Resupply needs a new grant and source. History stays restricted and old identity terminal. After withdrawal use host append for fresh_supply with a new grant and identity, fresh_without_grant with only the grant removed and resurrect with only the old identity substituted. The original stays withdrawn in all three cases.
 
 ### b17 · T06-05 · `log_withdraw` · L45 F19–20,24,26,43 R22
 

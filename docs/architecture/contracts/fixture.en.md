@@ -2,7 +2,7 @@
 
 [Architecture](../README.en.md) · [中文](fixture.zh-CN.md) · [Local protocol](client-api.en.md) · [Measurement](measurement.en.md) · [Acceptance](../acceptance/fixture.en.md)
 
-**Goal.** The runner performs three operations. It submits questions through ordinary conversation, collects published answers and follows module logs to establish what happened. Secretary follows its ordinary authorization, scheduling and recovery rules even with the runner disconnected.
+**Goal.** The black-box runner only submits questions through ordinary conversation and reads system state and published output from [authorized fixture logs](../acceptance/black-box.en.md). Answer collection and tracing below use separate grants for projections of the same read responsibility. Secretary follows ordinary authorization, scheduling and recovery rules even when disconnected.
 
 ## Two profiles share one writer
 

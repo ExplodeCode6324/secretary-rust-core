@@ -2,7 +2,7 @@
 
 [架构](../README.md) · [English](fixture.en.md) · [本地协议](client-api.zh-CN.md) · [测量](measurement.zh-CN.md) · [验收](../acceptance/fixture.zh-CN.md)
 
-**目标。** 执行器只做三件事。按正常会话投递问题，收取实际公开回答，追踪模块日志确认发生过什么。即使执行器断开，Secretary 也应按原来的权限、时序规则和恢复路径工作。
+**目标。** 黑盒执行器只有两个能力。按正常会话投题，从[获权 fixture 日志](../acceptance/black-box.zh-CN.md)读取系统状态和正式输出。下文收答和追踪是同一读取职责的不同投影，仍须分权。即使执行器断开，Secretary 也应按原来的权限、时序规则和恢复路径工作。
 
 ## 两种记录级别共用一条写入路径
 

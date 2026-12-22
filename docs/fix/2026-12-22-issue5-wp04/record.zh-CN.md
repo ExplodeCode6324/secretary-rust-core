@@ -13,3 +13,11 @@
 - 复核范围为本批候选及相对已审计划的变化。按[流程](../../../workflows/review.md)同版先 Claude Code 参考，再由独立本地 agy 留存判断并逐条综合。送审时待结论，最后准确 SHA、审阅范围、处置和 CI 以 [PR #11][pr] 报告为准。Master 终审、合并和发布待定。未建子单，未迁移 #2、#5 或 benchmark，保留 #5 开放。恢复按发布稿回读和保留并发变更。
 
 [pr]: https://github.com/ExplodeCode6324/secretary-rust-core/pull/11
+
+## Master 复阅后的调整
+
+前次 [agy 报告](https://github.com/ExplodeCode6324/secretary-rust-core/pull/11#issuecomment-7924713406)仅适用于 c36ffd336d9ae7bca8fd12f613077eecf9733157。Master 要求微观覆盖条件、宏观验证系统，新设施完成前不做记忆量化，benchmark 用独立新仓、独立单与黑盒执行器。按这次决定修订计划中的跨仓和量化步骤，不执行历史计划中的旧仓修订。其余 WP04 分批交付边界不变。以下为新候选的增量范围。
+
+- 两名测试执行者分别设计[条件对](../../architecture/acceptance/decisions/WP04-conditions.zh-CN.md)和[系统路径](../../architecture/acceptance/system-tests.zh-CN.md)。条件组改正 a12、a13、b16 合计 11 个测试名的入口，修订和重放核 commit，重新提供来源走 append。复用 2,463 条输入模板。482 个局部目标按模式、断点等展开 567 条配对关系，不能换算成源码条件覆盖率。系统共 21 条路径，WP04 先验 reopen，再验八组组合，余下 12 条按阶段补齐。
+- 独立私有仓库 secretary-rust-benchmark 初始草稿分支 codex/black-box-plan，提交 e739d0f6b615691a8cdab37fa6bbcc1b504ab59f，含项目说明和 B01、B02 双语草案，未建正式单、未实现设施。旧仓和旧单未改。Core 更新 AGENTS、常规开发、[黑盒联验](../../architecture/acceptance/black-box.zh-CN.md)、fixture、测量、排期和发布稿。此前字段页的链接、f064 生成边界和 f108–109 英文定位一并补齐。
+- git fetch origin main 和 GitHub 回读核实 v7 及 #2、#5 正文未变。用 Python 重查两端名称、配对去重与归属、系统路径和 50 个关联族、双语表与链接。初查时英文条件页尚在生成，完成后复验。核 git diff --check、新仓 git ls-remote 及提交。未运行 Rust、黑盒、模型或量化试验。未改变业务数据。两仓草稿可分别修订。增量按同一材料先 Claude Code 参考，再由 agy 独立留档和逐条综合，准确版本与结论见 [PR #11][pr]。终审、合并和正式建单尚待授权。

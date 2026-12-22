@@ -16,7 +16,7 @@ agent 按职责分为调度、执行、复核。调度 agent 由 Master 指定�
 | agent 注册表 | [选择可用 agent](workflows/agent-registry.md) | 选择可用 agent 进行调度 |
 | 资源目录 | [可用资源与对应目录](workflows/resources.md) | 查找对应资源 |
 
-每一轮在 [docs/fix](docs/fix/README.md) 留下方案、实际执行记录、验证证据与复核结论。测试范围按本轮任务选择：程序改动验证程序正确性；记忆机制改动验证相关正确性与记忆效果；跨两类的改动覆盖两者。审计、设计与计划类任务按常规开发流程核对来源、版本、覆盖范围、链接和中英文对应关系，只有影响具体决策的证据缺口才安排必要的最小定向测量。具体入口与范围以当前 issue 和已批准计划为准，不因文档涉及记忆系统而自动启动模型实验。
+每一轮在 [docs/fix](docs/fix/README.md) 留下方案、实际执行记录、验证证据与复核结论。测试范围按本轮任务选择：程序改动验证程序正确性；记忆机制改动先验相关正确性和系统路径，新 benchmark 设施验收后再按[量化条件](docs/architecture/acceptance/black-box.zh-CN.md)评估记忆效果；跨两类的改动覆盖两者。审计、设计与计划类任务按常规开发流程核对来源、版本、覆盖范围、链接和中英文对应关系，只有影响具体决策的证据缺口才安排必要的最小定向测量。具体入口与范围以当前 issue 和已批准计划为准，不因文档涉及记忆系统而自动启动模型实验。
 
 本文件与 `workflows/` 由 Git 跟踪。所有参与 agent 均按本轮任务及目标环境从上表进入对应工作流。
 
@@ -43,7 +43,7 @@ Agents serve as coordinators, executors, or reviewers. Master appoints the coord
 | Agent registry | [Available agents](workflows/agent-registry.md) | Agent selection for the work |
 | Resources | [Available resources and locations](workflows/resources.md) | Relevant resources |
 
-Keep each round's plan, actual execution record, verification evidence, and review conclusions in [docs/fix](docs/fix/README.md). Select verification by task: program changes require correctness checks; memory mechanism changes require relevant correctness and memory-effectiveness checks; changes spanning both areas cover both. Audit, design, and planning tasks follow the development workflow's source, version, coverage, link, and Chinese/English consistency checks. Add only the minimum targeted measurements needed to resolve evidence gaps that affect a concrete decision. Use the current issue and approved plan to define actual entry points and scope; discussing memory systems in documentation does not automatically trigger model experiments.
+Keep each round's plan, actual execution record, verification evidence, and review conclusions in [docs/fix](docs/fix/README.md). Select verification by task: program changes require correctness checks; memory mechanism changes require correctness and system checks first, with quantitative evaluation only after the new benchmark infrastructure passes [acceptance](docs/architecture/acceptance/black-box.en.md); changes spanning both areas cover both. Audit, design, and planning tasks follow the development workflow's source, version, coverage, link, and Chinese/English consistency checks. Add only the minimum targeted measurements needed to resolve evidence gaps that affect a concrete decision. Use the current issue and approved plan to define actual entry points and scope; discussing memory systems in documentation does not automatically trigger model experiments.
 
 This file and `workflows/` are tracked in Git. All participating agents use the entry point appropriate to the current task and target environment.
 

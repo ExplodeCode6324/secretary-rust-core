@@ -95,17 +95,17 @@ Require host composition, valid sources, published objects and approving owners.
 
 With a committed receipt, tamper with claimed caller, domain, epoch or takeover identity. Deny without disclosure and resync stale branches. In separate valid runs use a different authorized principal or domain with a fresh source and the same command number. Verify independent receipts. Restore the binding to inspect the original receipt identity. Query same-number receipts with the correct live grants and verify domain separation.
 
-### a12 · T01-01 · `append` · P39 F17,19–20,26 L35–36,43
+### a12 · T01-01 · `append` / `commit` · P39 F17,19–20,26 L35–36,43
 
 `new_key` ↔ `matching_replay` · + `canonical_equivalent`, `newer_current_rev`, `two_events`, `current_rev_match` · 1 / 6
 
-Look up the key first inside BEGIN IMMEDIATE. Install on a miss, reuse on a matching hit including equivalent canonical payloads, checking the prior receipt even if the target has advanced. Check command, digest, tx_seq, outcome, subjects and follow-ups of one receipt. Two events share a tx, increase in sequence and end at the event head. Reopen and verify every byte by source. Use the same committed update receipt for matching and advanced current revision. Use the same committed prestate and vary only the command number for miss versus replay. On reuse return the original tx_seq without advancing either head or adding events.
+Look up the key first inside BEGIN IMMEDIATE. Install on a miss, reuse on a matching hit including equivalent canonical payloads, checking the prior receipt even if the target has advanced. Check command, digest, tx_seq, outcome, subjects and follow-ups of one receipt. Two events share a tx, increase in sequence and end at the event head. Reopen and verify every byte by source. Start both key cases from the same committed state. Change only the command ID with identical repeatable append intent, production-assigned identities and no uniqueness bar on a new command. For the commit variants current_rev_match and newer_current_rev replay the same update receipt immediately after commit and again after another update. A withdrawn source stays terminal. If no repeatedly mutable object exists in WP04, keep the latter case pending for the first such consumer. Lookup precedes fresh checks and replay advances neither head.
 
-### a13 · T01-02 · `append` · P39 F19–20,26
+### a13 · T01-02 · `commit` · P39 F19–20,26
 
 `same_intent` ↔ `changed_route`, `changed_target`, `changed_revision`, `changed_body` · + `target_set_changed` · 4 / 6
 
-Keep the principal and committed key. Change route, target, expected revision or content individually. Also change the affected target set. Expect Conflict each time, no new business commit and the original receipt on unchanged replay. Use an update with explicit target and revision for those changes. Compare host-constructible requests for route variation. If a route forces other changes, save the closest two valid same-key requests and leave that condition unverified.
+Reach original-key comparison in Store.commit via host commands. Instantiate same_intent with the corresponding valid baseline for each pair. Use log.withdraw with target and revision for changed_target and changed_revision, updating equivalent bindings together. Use append for changed_body and target_set_changed, changing content and affected targets separately. Use another legal command for changed_route. Keep the principal and committed key fixed. Each change must give Conflict without a new business commit. Restore original intent and fetch the same receipt. If changing route requires different arguments or multiple differences exercise one digest comparison, retain the nearest legal requests. Four conflicts cannot establish four independent source conditions.
 
 ### a14 · T01-02 · `receipt` · P39 F20,24,26
 

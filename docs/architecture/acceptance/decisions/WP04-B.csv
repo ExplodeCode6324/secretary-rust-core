@@ -178,9 +178,9 @@ T06-05,policy_each_page,b16,log_withdraw,absent,none,c,normal,wp04,NOT_TESTED
 T06-05,policy_each_page,b16,log_withdraw,withdrawn,none,c,normal,wp04,NOT_TESTED
 T06-05,policy_each_page,b16,log_withdraw,no_reason,none,c,normal,wp04,NOT_TESTED
 T06-05,policy_each_page,b16,log_withdraw,spoof_tool,none,c,normal,wp04,NOT_TESTED
-T06-05,policy_each_page,b16,log_withdraw,resurrect,none,c,normal,wp04,NOT_TESTED
-T06-05,policy_each_page,b16,log_withdraw,fresh_supply,none,c,normal,wp04,NOT_TESTED
-T06-05,policy_each_page,b16,log_withdraw,fresh_without_grant,none,c,normal,wp04,NOT_TESTED
+T06-05,policy_each_page,b16,append,resurrect,none,c,normal,wp04,NOT_TESTED
+T06-05,policy_each_page,b16,append,fresh_supply,none,c,normal,wp04,NOT_TESTED
+T06-05,policy_each_page,b16,append,fresh_without_grant,none,c,normal,wp04,NOT_TESTED
 T06-05,policy_each_page,b17,log_withdraw,same,before_commit,c,normal,wp04,NOT_TESTED
 T06-05,policy_each_page,b17,log_withdraw,same,after_commit_before_receipt,c,normal,wp04,NOT_TESTED
 T06-05,policy_each_page,b17,log_withdraw,same,after_receipt,c,normal,wp04,NOT_TESTED

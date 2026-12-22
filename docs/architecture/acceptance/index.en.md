@@ -4,6 +4,8 @@
 
 **This batch finalizes WP04 acceptance design. All product cases are NOT_TESTED.** The baseline is [WP02 v7][v7]. Later sequencing and cases remain proposed. [#5][wp3] delivers by batch. [#2][queue] tracks progress and unsplit work.
 
+**Each implementation Issue delivers [condition coverage](decisions/WP04-conditions.en.md) and [system paths](system-tests.en.md) separately.** Check reachable atomic conditions and decisions individually. Verify overall outcomes, availability during faults and recovery through real entries. Report both results separately. No quantitative memory evaluation until full acceptance of the new [black-box infrastructure](black-box.en.md).
+
 1. Start with the [WP04 inventory](decisions/WP04.en.md) and demonstrate durable acknowledgment and reopen first.
 2. Use the [family schedule](routes.md) for current and later stages by ID and [traceability](trace.en.md) for old rules and incidents. [WP02][wp2] governs behavior and [measurement](../contracts/measurement.en.md) governs metrics.
 3. Check actual decisions via [runtime observation](../contracts/fixture.en.md). Include [applicable FX cases](fixture.en.md) with each module. Separate module helpers from the external runner.
@@ -31,7 +33,7 @@ Schedule by observable outcomes until effort estimates have a baseline. Arrows i
 | 10 · M3 | Task entry from 08, Main from 06 → Scheduler | Deliver after 09 without an external dependency. Check real restart, misses and overlaps, occurrence, TIMER provenance, independent due work, foreground answers and proactive reporting. Separate effective dispatch, external attempts, effects, display and read receipts |
 | 11 | 04, 07 → World, [Index](../modules/index.en.md), device integration also needs 09 | Deliver after 10 without accessing private scheduler state. Implement basic index rebuild and authorized log_recall. Verify entities, aliases, bitemporal correction, withdrawal, rebuild, probing and loss of access. Read Log during index failure. Retest headless credentials with the deployed backend |
 | 12a | 07, 08, 11 → working view and segmented maintenance, scheduled triggers from 10 | Verify protected items, summary decay, excerpts, repair of failed segments, real backlog after disabling maintenance and frozen intersections. Check response, commit, subsequent assembly and answering separately. Maintenance grants no eviction right |
-| 12b · M4 | 12a, 10 → alignment and soft reset | Check unlinked rescheduling, incremental and periodic scans, isolated unanswered questions and disputed fulfillment. Exercise before, at and after the configurable four-hour starting point and race new input. Repeat M1–M3 through real semantic failure, catch-up and same-revision ablation. No cross-implementation claim |
+| 12b · M4 | 12a, 10 → alignment and soft reset | Check unlinked rescheduling, incremental and periodic scans, isolated unanswered questions and disputed fulfillment. Exercise before, at and after the configurable four-hour starting point and race new input. Repeat M1–M3 through real semantic failure, catch-up and, only after infrastructure acceptance and authorization, same-revision ablation. No cross-implementation claim |
 | 13 | 09, 10, 12b → frozen candidate | Combine slot contention, unknown effects and backlog. Release in either order. Check queue progress, resource trends and diagnostics. Reuse valid same-version evidence, rerun affected cases and report risks |
 | 14 | 13, B01 → [B02][b2] | Formal comparison, common judgeable set and counterexamples, separately frozen legacy control if needed. Keep safety and business acceptance independent |
 | 15 | 13, 14, Master-approved uses → new domain | Exercise actual start, stop, backup, restore, scoped takeover and return to read-only. Check old-instance isolation, stale cursors, credentials and real usage. Legacy data migration needs separate scope |
@@ -39,7 +41,7 @@ Schedule by observable outcomes until effort estimates have a baseline. Arrows i
 The first Issue changing the real format owns T01-11 without a fixed calendar date. Keep WP05 and WP06 separate for the live online result and tool effects. Split 12a from 12b because segment repair delivers a usable view before long-term continuation changes. Prepare 09 and 10 independently after WP08. Facts in 11 can start after M1. Providers freeze shared interfaces first and integrate in the order above without reverse dependencies.
 
 - Review the first WP04 demonstration separately by SHA and receipts. WP05 integration can start after A and B interfaces, reopen, originals and paging pass, alongside C. WP05 acceptance requires C logging and privilege evidence. Check only Log rights at 04. Add approval, ReadAttempt, begin_read and finish_read at 06. Apply T09-10 read cuts to log_read in 06, with the original file and task probes in 08–09. Client rows at 04 cover only Grant, receipts and storage projections. Full client checks belong to 07. For T02-05 at 05 only validate the response protocol, then at 06 add advance, settings activation, quota and segmentation. Review the independent WP06 native loop first. At the five-tool stage T07-01 covers local commits only, A1-33 only authorized reads. Check unknown calls through Call. External permits, occupancy and action.verify begin at 08.
-- B01 connects at 07, adding task, trigger and semantic evidence at 09, 10 and 12b respectively. The table gives module dependencies for 12b. M4 integration also needs real M2 from 09 and all those B01 extensions. Run the same-revision part of XG-02 at M4 and formal comparison at 14. A4-17 checks activity generation at 10 and reset at 12b.
+- B01 connects at 07, adding task, trigger and semantic evidence at 09, 10 and 12b respectively. The table gives module dependencies for 12b. M4 integration also needs real M2 from 09 and all those B01 extensions. Run XG-02 same-revision ablation no earlier than M4 and formal comparison no earlier than 14. Both require the quantitative prerequisites. A4-17 checks activity generation at 10 and reset at 12b.
 
 ## From scenarios to individual conditions
 
@@ -67,7 +69,7 @@ Trace [N assertions](../contracts/invariants.en.md) to [WP01](../../audit/README
 | ID | Condition | Protection | Recovery and evidence |
 |---|---|---|---|
 | XG-01 | WP13 combine T02 slot contention, T07 pending effect and T13 backlog | No duplicate dispatch, lost input or starvation of runnable paths | Clear in both orders. Inspect each queue and first-failure chain |
-| XG-02 | WP12b runs same-revision ablation at M4. WP14 performs formal comparisons. Toggle semantics on one revision. Compare different tools separately end to end | Control model, order, window, base tools, grants, Work and source visibility. Separate any changed control | Report coverage, common judgeable cases, errors and cost per [measurement](../contracts/measurement.en.md), retaining gaps |
+| XG-02 | After [quantitative prerequisites](black-box.en.md), WP12b runs same-revision ablation at M4 and WP14 performs formal comparisons. Toggle semantics on one revision. Compare different tools separately end to end | Control model, order, window, base tools, grants, Work and source visibility. Separate any changed control | Report coverage, common judgeable cases, errors and cost per [measurement](../contracts/measurement.en.md), retaining gaps |
 | XG-03 | WP05 inspect actual encoding. WP06 compare layouts on fixed long history. WP14 vary history, page size or maintenance input separately | Require stable prefix and trusted semantics together. Assume no hit rate or multiplier | From first trial capture common prefix, native cache data, first byte and tail latency, capacity denial, WAL/CAS deltas and unknowns |
 | XG-04 | WP15 simulate unfenced prior instance, unverified grants or effects and repeated takeover command | No concurrent activation or stale dispatch. Repeat command cannot change generation twice | Take over by scope. Check T01-08, prior cursors, pending operations and read-only fallback |
 
@@ -86,6 +88,6 @@ For T05-01 at final [Context](../modules/context.en.md) encoding, fix W=16384, O
 | input | I=14000, U=12976. Test 12975, 12976, 12977 | One send each for the first two. Park with zero sends on the last. Enlarge I, explicitly replan and verify one send on that turn |
 | shared | Remove the independent cap, U=13312. Test 13311, 13312, 13313 | One send each for the first two. No send on the last until W increases. Verify final measurement, payload digest, call record and receiver counts in each run |
 
-[b1]: https://github.com/ExplodeCode6324/secretary-benchmark/issues/10
-[b2]: https://github.com/ExplodeCode6324/secretary-benchmark/issues/11
+[b1]: black-box.en.md
+[b2]: black-box.en.md
 [v7]: https://github.com/ExplodeCode6324/secretary-rust-core/tree/c6eac53f4cb907c0a6ec4181c0322274a1a25fae/docs/architecture

@@ -103,11 +103,11 @@ v7 `c6eac53` 行号 · [L log](../../modules/log.zh-CN.md) · [F fields-store](.
 
 更正须追加引用旧事件和新来源的事件，拒绝缺任一引用或覆写。分别先更正、先撤回、同修订并发让双方各先提交一次。后者重验实际修订、依赖和权限，过期 Conflict。两操作未必改同一修订，独立更正可追加，撤回不逆转。保留受限历史，无旧工具重跑。
 
-### b16 · T06-05 · `log_withdraw` · L9,45,63 F26,33,43 C17
+### b16 · T06-05 · `log_withdraw` / `append` · L9,43,45,63 F26,33,42–43 C17
 
 `available` ↔ `no_admin`, `no_object_right`, `stale`, `absent`, `withdrawn`, `no_reason` · `fresh_supply` ↔ `fresh_without_grant`, `resurrect` · + `spoof_tool` · 8 / 11
 
-仅在具备 admin.control 与对象权限、已给理由、修订匹配且来源为 Available 时，新命令才可同笔写依据、来源状态及修订、失效事件、可见性代次和回执。过期 Conflict。来源身份不存在、终态或工具冒用均不得写。旧身份不可恢复，重新提供需新授权和新来源，历史受限。
+仅在具备 admin.control 与对象权限、已给理由、修订匹配且来源为 Available 时，新命令才可同笔写依据、来源状态及修订、失效事件、可见性代次和回执。过期 Conflict。来源身份不存在、终态或工具冒用均不得写。旧身份不可恢复，重新提供需新授权和新来源，历史受限。撤回后另走宿主 append，fresh_supply 用合法新授权和新身份，fresh_without_grant 仅去授权，resurrect 仅改成重用旧身份。三例均核旧来源仍撤回。
 
 ### b17 · T06-05 · `log_withdraw` · L45 F19–20,24,26,43 R22
 
