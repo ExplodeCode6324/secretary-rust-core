@@ -408,12 +408,15 @@ impl Proof {
                     consume(&p.bytes);
                 }
             })?;
+            // Recovery leaves the abandoned volume open. Traversal to its
+            // successor requires a clean frame boundary and the digest link
+            // below. Only the final pinned prefix can ignore a later partial
+            // frame. Neither case certifies coverage across a loss.
+            let usable_open = name.ends_with(".open.trace")
+                && (seg.trusted == seg.bytes || proof.count == self.count);
             if seg.boot != trace.boot
                 || seg.identity.as_ref() != Some(&trace.identity)
-                // An open writer can be halfway through a later frame.
-                // Only its final, already pinned prefix is eligible. Both
-                // frame count and digest are still checked below.
-                || (!seg.sealed && (!name.ends_with(".open.trace") || proof.count != self.count))
+                || (!seg.sealed && !usable_open)
                 || prev.is_some_and(|(n, hash): (u64, String)| {
                     n.checked_add(1) != Some(seq) || seg.previous != hash
                 })

@@ -4,6 +4,12 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+## 2026-12-23 · 首个候选的压力测试失败
+
+`cand01` (`15e953bd99d35d99e043de11138333e3cc3a3a69`) 本地重开 34/34、常规 1,382/1,382、同盘压力 155/156，失败后未跑失锁。业务先恢复的 fixture 用例 `evidence_business_first_c_fixture_wp04` 在获权读取追加记录时触发 `filtered rows` 断言。[同一提交的 CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51179344971) 在 Ubuntu 复现，矩阵取消了 macOS 任务。
+
+低水位预检拒绝写入后留下未封尾的历史卷。旧逻辑在核对后继卷之前就拒绝该卷，导致后续有效记录也不可见。此次仅修订[分卷读取](../../../src/trace/volume.rs)。中间未封卷须逐帧核验至文件末尾，并核对后继卷序号与前卷摘要。f117 仍只允许在已验证的最终固定前缀之后忽略未写完的帧。历史缺口保留。修订后须重验原失败、半帧及封尾损坏对照，最终候选结论将登记在 PR。
+
 ## 2026-12-23 · 首次全量实跑与定向复验
 
 **`full01` 失败，1,550/1,551。修订后失锁专项 5/5 通过。** 两批为不同开发快照。下文以运行编号和私存 `source.sha256` 摘要前缀定位，原始日志、路径和身份留在私有证据中。正式候选的准确 SHA、覆盖对账、独立复核和双平台 CI 结果在 [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) 登记。

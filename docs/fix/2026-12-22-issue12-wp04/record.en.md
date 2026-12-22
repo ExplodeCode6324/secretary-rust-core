@@ -4,6 +4,12 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+## 2026-12-23 · Pressure failure on the first candidate
+
+Local `cand01` (`15e953bd99d35d99e043de11138333e3cc3a3a69`) passed 34/34 reopen, 1,382/1,382 regular and 155/156 same-disk pressure tests. The failure stopped the run before lock loss. The business-first fixture case `evidence_business_first_c_fixture_wp04` failed the `filtered rows` assertion on an authorized read of append records. [CI on the same commit](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51179344971) reproduced the failure on Ubuntu. The matrix cancelled the macOS job.
+
+A low-space preflight refusal left an earlier volume unsealed. The reader rejected it before checking the successor, hiding valid later records. The fix changes only [volume reading](../../../src/trace/volume.rs). An intermediate unsealed volume must validate frame by frame to the end of the file, with matching successor sequence and predecessor digest. Under f117 only a partial frame after the final verified pinned prefix can be ignored. The historical gap remains. Recheck the failing case and the partial-frame and corrupted-footer controls on the revised candidate. The PR will record the final verdict.
+
 ## 2026-12-23 · First full run and targeted verification
 
 **`full01` failed at 1,550/1,551. The revised lock-loss suite passed 5/5.** These runs used different development snapshots. Run IDs and digest prefixes of private `source.sha256` manifests identify the evidence below. Raw logs, paths and identities stay private. [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) will record the exact candidate SHA, coverage reconciliation, independent review and CI results on both platforms.
