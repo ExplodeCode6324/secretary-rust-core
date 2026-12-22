@@ -118,15 +118,21 @@ fn run(name: &'static str, body: impl FnOnce(&mut Ev)) {
             .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_default()
     });
-    persist(name, &ev, first.as_deref());
+    if let Err(e) = persist(name, &ev, first.as_deref()) {
+        if let Err(p) = r {
+            eprintln!("evidence write failed for {name}: {e}");
+            resume_unwind(p);
+        }
+        panic!("evidence write failed for {name}: {e}");
+    }
     if let Err(p) = r {
         resume_unwind(p)
     }
 }
 
-fn persist(name: &str, ev: &Ev, first: Option<&str>) {
+fn persist(name: &str, ev: &Ev, first: Option<&str>) -> Result<(), String> {
     let Some(root) = std::env::var_os("WP04_EVIDENCE_DIR").filter(|v| !v.is_empty()) else {
-        return;
+        return Ok(());
     };
     static RUN: OnceLock<String> = OnceLock::new();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -142,24 +148,42 @@ fn persist(name: &str, ev: &Ev, first: Option<&str>) {
         .join(env("WP04_CANDIDATE").unwrap_or_else(|| "uncommitted".into()))
         .join(run)
         .join(name);
-    let _ = DirBuilder::new().recursive(true).mode(0o700).create(&base);
-    let Some(dir) = (1..1000)
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base)
+        .map_err(|e| format!("create evidence dir {}: {e}", base.display()))?;
+    let mut last_err = None;
+    let dir = (1..1000)
         .map(|n| base.join(format!("{n:03}")))
-        .find(|d| DirBuilder::new().mode(0o700).create(d).is_ok())
-    else {
-        return;
-    };
+        .find(|d| match DirBuilder::new().mode(0o700).create(d) {
+            Ok(()) => true,
+            Err(e) => {
+                last_err = Some(e);
+                false
+            }
+        })
+        .ok_or_else(|| match last_err {
+            Some(e) => format!("allocate attempt dir under {}: {e}", base.display()),
+            None => format!("exhausted attempt dirs under {}", base.display()),
+        })?;
     let doc = json!({
         "wp": "WP04", "test_name": name, "dependency": "controlled",
         "disposition": if first.is_some() { "FAIL" } else { "PASS" },
         "first_error": first, "notes": ev.0,
     });
-    let _ = OpenOptions::new()
+    let bytes =
+        serde_json::to_vec_pretty(&doc).map_err(|e| format!("serialize evidence json: {e}"))?;
+    let file_path = dir.join("evidence.json");
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(dir.join("evidence.json"))
-        .and_then(|mut f| f.write_all(&serde_json::to_vec_pretty(&doc).unwrap_or_default()));
+        .open(&file_path)
+        .map_err(|e| format!("create {}: {e}", file_path.display()))?;
+    file.write_all(&bytes)
+        .map_err(|e| format!("write {}: {e}", file_path.display()))?;
+    Ok(())
 }
 
 fn hj(h: &Health) -> Value {
@@ -1219,12 +1243,21 @@ fn c36(name: &'static str, ev: &mut Ev) {
 // ------------------------------------------------- evidence system path
 
 /// Revoked observers get no details; normal issues no observer grant at all.
-fn observer(d: &Dom) {
+fn observer(d: &Dom, ev: &mut Ev) {
     let t = d.t();
     let who = d.p().binding().expect("binding").principal;
     let g = t.grant(&who, "s-obs", "main", Capability::Observe);
     let Profile::Fixture = d.profile else {
         assert!(g.is_err(), "normal profile issues no observer grant");
+        ev.note(
+            "observer",
+            json!({
+                "profile": "normal",
+                "grant_issued": false,
+                "continuation_checked": false,
+                "continuation_reason": "normal_no_grant",
+            }),
+        );
         return;
     };
     let g = g.expect("observer grant");
@@ -1241,12 +1274,27 @@ fn observer(d: &Dom) {
         d.store().evidence(&g, "append", None, 1).is_err(),
         "revoked observer: no new view"
     );
-    if let Some(next) = page.next.as_deref() {
+    let continuation_checked = if let Some(next) = page.next.as_deref() {
         assert!(
             d.store().evidence(&g, "append", Some(next), 1).is_err(),
             "revoked observer: no continuation"
         );
-    }
+        true
+    } else {
+        false
+    };
+    ev.note(
+        "observer",
+        json!({
+            "profile": "fixture",
+            "grant_issued": true,
+            "rows": page.rows.len(),
+            "done": page.done,
+            "has_next": page.next.is_some(),
+            "continuation_checked": continuation_checked,
+            "continuation_reason": if continuation_checked { "checked_revoked" } else { "no_next_cursor" },
+        }),
+    );
 }
 
 /// Clears `witness_preflight` on drop so an early panic cannot leave a parked
@@ -1433,6 +1481,172 @@ fn witness_real_probe(d: &Dom, ev: &mut Ev, phase: &str, expect_ok: bool) -> boo
     ok
 }
 
+/// Calibrates `H = F + 1` on the exact same real `fstatvfs` probe batch via
+/// `Trace::witness_preflight` + the owned `Trace::limit_control` while keeping
+/// `Trace::recover` on the owning caller thread, and verifies that all other
+/// preflight checks pass while `F < H` strictly refuses the probe.
+fn witness_real_probe_below_h(d: &Dom, ev: &mut Ev, phase: &str) -> bool {
+    const PROBE_WAIT: Duration = Duration::from_secs(5);
+    let probes0 = d.h().probes;
+    assert!(
+        d.h().impaired,
+        "{phase}: writer must be impaired before probe"
+    );
+    assert!(
+        d.h().next_probe.is_none(),
+        "{phase}: no probe backoff before below_H check"
+    );
+
+    let set_limits = d.t().limit_control();
+    let (pre_tx, pre_rx) = mpsc::sync_channel::<PreflightWitness>(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let (post_tx, post_rx) = mpsc::sync_channel::<PreflightWitness>(1);
+    let release_rx = Mutex::new(release_rx);
+    let armed = AtomicBool::new(true);
+    let awaiting_post = AtomicBool::new(false);
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timed_out_cb = Arc::clone(&timed_out);
+    let guard = WitnessGuard(d.t());
+    d.t()
+        .witness_preflight(Some(Arc::new(move |w: PreflightWitness| {
+            if w.probe {
+                if w.check.is_none() && armed.swap(false, SeqCst) {
+                    awaiting_post.store(true, SeqCst);
+                    let _ = pre_tx.send(w);
+                    if lock(&release_rx).recv_timeout(PROBE_WAIT).is_err() {
+                        timed_out_cb.store(true, SeqCst);
+                    }
+                } else if w.check.is_some() && awaiting_post.swap(false, SeqCst) {
+                    let _ = post_tx.send(w);
+                }
+            }
+        })));
+
+    let (pre, below_h_limits, post, ok) = std::thread::scope(|s| {
+        let calibrator = s.spawn(move || {
+            let release_tx = release_tx;
+            let pre = pre_rx
+                .recv_timeout(PROBE_WAIT)
+                .unwrap_or_else(|_| panic!("{phase}: probe pre-witness never arrived"));
+            assert!(
+                pre.real && pre.probe,
+                "{phase}: pre-witness must be real probe: {pre:?}"
+            );
+            let (free, block) = pre
+                .sample
+                .unwrap_or_else(|| panic!("{phase}: real probe fstatvfs sample missing: {pre:?}"));
+            assert!(block > 0, "{phase}: invalid filesystem block size");
+            let w = pre
+                .bytes
+                .max(1)
+                .div_ceil(block)
+                .checked_mul(block)
+                .expect("rounded W");
+            assert!(
+                free.checked_sub(w).is_some_and(|left| left > L),
+                "{phase}: host disk free={free} too small for L={L} and w={w}"
+            );
+            assert!(
+                w <= FUNDED,
+                "{phase}: rounded w={w} exceeds budget={FUNDED}"
+            );
+            let high = free.checked_add(1).expect("H > F");
+            assert!(L < high, "{phase}: L={L} must be below H={high}");
+            let below_h_limits = Limits {
+                low: L,
+                high,
+                budget: FUNDED,
+            };
+            assert!(
+                set_limits(below_h_limits),
+                "{phase}: apply calibrated same-batch below_H limits"
+            );
+            // Release worker BEFORE waiting on post-witness to avoid deadlock.
+            let _ = release_tx.send(());
+            drop(release_tx);
+            let post = post_rx
+                .recv_timeout(PROBE_WAIT)
+                .unwrap_or_else(|_| panic!("{phase}: probe post-witness never arrived"));
+            (pre, below_h_limits, post)
+        });
+        // Keep Trace::recover on its original caller thread.
+        let ok = d.t().recover();
+        let (pre, below_h_limits, post) = calibrator.join().unwrap_or_else(|e| resume_unwind(e));
+        (pre, below_h_limits, post, ok)
+    });
+    drop(guard);
+
+    assert!(
+        !timed_out.load(SeqCst),
+        "{phase}: probe preflight witness worker timed out"
+    );
+    assert!(
+        post.real && post.probe && post.point == pre.point,
+        "{phase}: probe post-witness mismatch: {post:?}"
+    );
+    assert_eq!(
+        (post.bytes, post.sample),
+        (pre.bytes, pre.sample),
+        "{phase}: probe post-witness must match exact same batch sample"
+    );
+    assert_eq!(
+        (post.limits.low, post.limits.high, post.limits.budget),
+        (
+            below_h_limits.low,
+            below_h_limits.high,
+            below_h_limits.budget
+        ),
+        "{phase}: worker did not observe updated below_H limits on the same batch"
+    );
+    let (free, block) = post.sample.expect("real probe sample");
+    let w = pre
+        .bytes
+        .max(1)
+        .div_ceil(block)
+        .checked_mul(block)
+        .expect("rounded W");
+    let chk = post.check.expect("probe post-witness check");
+    assert_eq!(
+        (chk.allowed, chk.rounded, chk.budget_ok, chk.space_ok),
+        (true, Some(w), Some(true), Some(true)),
+        "{phase}: all non-H preflight conditions must pass while F < H: {post:?}"
+    );
+    assert!(
+        free < post.limits.high,
+        "{phase}: refused probe expected F < H: {post:?}"
+    );
+    assert!(
+        !ok,
+        "{phase}: real same-disk probe outcome mismatch; post={post:?}"
+    );
+    let h = d.h();
+    assert!(
+        h.impaired && h.probes == probes0 && h.next_probe.is_none(),
+        "{phase}: refused F < H probe must stay impaired without consuming a probe attempt or starting backoff"
+    );
+    ev.note(
+        "same_disk_probe",
+        json!({
+            "phase": phase,
+            "ok": ok,
+            "point": format!("{:?}", post.point),
+            "real": post.real,
+            "bytes": post.bytes,
+            "sample": post.sample,
+            "free": free,
+            "block": block,
+            "w": w,
+            "original_limits": { "low": pre.limits.low, "high": pre.limits.high, "budget": pre.limits.budget },
+            "applied_limits": { "low": post.limits.low, "high": post.limits.high, "budget": post.limits.budget },
+            "limits": { "low": post.limits.low, "high": post.limits.high, "budget": post.limits.budget },
+            "check": { "allowed": chk.allowed, "rounded": chk.rounded, "budget_ok": chk.budget_ok, "space_ok": chk.space_ok },
+            "probes_before": probes0,
+            "probes_after": h.probes,
+        }),
+    );
+    ok
+}
+
 /// F − W = L on the shared disk (calibrated on the exact same real `fstatvfs`
 /// batch via `Trace::witness_preflight`), then authoritative write loss
 /// overlaid, then both faults cleared in order.
@@ -1440,6 +1654,8 @@ fn evidence(name: &'static str, ev: &mut Ev) {
     let (tok, profile) = parse(name, "evidence_", &[&["logs_first", "business_first"]]);
     let logs_first = tok[0] == "logs_first";
     let mut d = Dom::new(profile);
+    let e = Dom::new(profile);
+    assert_ne!(e.dir, d.dir, "healthy domain e must be distinct from d");
     let r0 = d.append("e0");
     assert!(d.t().flush(), "healthy control");
     let (before, g0) = (d.segs(), proven_gaps(&d.dir));
@@ -1471,6 +1687,44 @@ fn evidence(name: &'static str, ev: &mut Ev) {
     );
     assert!(d.h().impaired, "independent status accessible");
     ev.note("fx08", json!({ "order": tok[0], "first_error": "Storage", "next": "Stopped", "health": hj(&d.h()) }));
+    // While d is stopped and before reopen, write and read on distinct healthy domain e.
+    let e_body = "independent-healthy-e";
+    let ep = e.p();
+    let er = ep
+        .append("e-while-d-stopped", e_body, None)
+        .expect("independent healthy domain e append while d is stopped");
+    assert_eq!(
+        ep.receipt("e-while-d-stopped"),
+        Ok(Some(er.clone())),
+        "e receipt while d is stopped"
+    );
+    let e_page = ep
+        .read(&er.source_id, 0, e_body.len() + 16)
+        .expect("e read while d is stopped");
+    assert_eq!(
+        e_page.bytes,
+        e_body.as_bytes(),
+        "e body matches while d is stopped"
+    );
+    assert!(
+        e_page.done && e_page.next.is_none(),
+        "e body read completes"
+    );
+    drop(ep);
+    ev.note(
+        "independent_domain",
+        json!({
+            "order": tok[0],
+            "d_stopped": true,
+            "before_reopen": true,
+            "distinct_dir": e.dir != d.dir,
+            "e_key": "e-while-d-stopped",
+            "e_tx_seq": er.tx_seq,
+            "e_event_seq": er.event_seq,
+            "e_read_len": e_page.bytes.len(),
+            "e_body_matches": true,
+        }),
+    );
     if logs_first {
         assert!(d.t().limits(real_ok), "restore real limits");
         let p0 = d.h().probes;
@@ -1522,7 +1776,7 @@ fn evidence(name: &'static str, ev: &mut Ev) {
             "business recovery does not clear log impairment"
         );
         assert!(
-            !witness_real_probe(&d, ev, "business_first_below_h", false) && d.h().impaired,
+            !witness_real_probe_below_h(&d, ev, "business_first_below_h") && d.h().impaired,
             "probe refused while still below H"
         );
         assert!(d.t().limits(real_ok), "restore real limits");
@@ -1536,20 +1790,54 @@ fn evidence(name: &'static str, ev: &mut Ev) {
             "recovered on real disk"
         );
     }
-    let r5 = d.append("e5");
+    let e5_body = "evidence-after-recovery-body";
+    let r5 = d
+        .p()
+        .append("e5", e5_body, None)
+        .unwrap_or_else(|e| panic!("business append e5: {e:?}"));
     assert!(
         d.t().flush() && !d.h().impaired,
         "fresh continuous log range"
     );
-    observer(&d);
+    observer(&d, ev);
     d.close();
     let after = catalog(&d.dir).expect("catalog");
     preserved(&before, &after, false);
     assert!(proven_gaps(&d.dir) > g0, "observation loss kept as a gap");
     d.reopen();
-    for (k, r) in [("e0", r0), ("e1", r1), ("e2", r2), ("e4", r4), ("e5", r5)] {
+    for (k, r) in [
+        ("e0", r0),
+        ("e1", r1),
+        ("e2", r2),
+        ("e4", r4),
+        ("e5", r5.clone()),
+    ] {
         assert_eq!(d.p().receipt(k), Ok(Some(r)), "receipt {k} after reopen");
     }
+    let e5_page = d
+        .p()
+        .read(&r5.source_id, 0, e5_body.len() + 16)
+        .expect("read e5 body after reopen");
+    assert_eq!(
+        e5_page.bytes,
+        e5_body.as_bytes(),
+        "e5 actual body bytes after reopen"
+    );
+    assert!(
+        e5_page.done && e5_page.next.is_none(),
+        "e5 body read completes"
+    );
+    ev.note(
+        "post_recovery_read",
+        json!({
+            "key": "e5",
+            "tx_seq": r5.tx_seq,
+            "event_seq": r5.event_seq,
+            "bytes_len": e5_page.bytes.len(),
+            "body_matches": true,
+            "after_reopen": true,
+        }),
+    );
     assert_eq!(
         d.p().receipt("e3"),
         Ok(None),

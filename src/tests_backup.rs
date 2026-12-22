@@ -1739,6 +1739,24 @@ row! {
         let insp = Store::inspect(&fx.dir).unwrap();
         assert!(!insp.writable_format && insp.writer_floor == 2, "{n}: high floor decodable read-only");
         assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: high floor refused");
+        // Unrelated healthy domain e continues writing and reading specifically during writer-floor refusal.
+        const E_FLOOR_KEY: &str = "c_e_during_high_floor";
+        const E_FLOOR_TEXT: &str = "healthy-domain-e-during-writer-floor-refusal";
+        let e_s_before_floor = es.status().unwrap();
+        let pe_floor = e.p(&es);
+        let re_floor = pe_floor.append(E_FLOOR_KEY, E_FLOOR_TEXT, None).unwrap();
+        assert_eq!(
+            deltas(&e_s_before_floor, &es.status().unwrap()),
+            ONE_TEXT,
+            "{n}: independent e write during high writer_floor refusal"
+        );
+        let re_floor_body = pe_floor
+            .read(&re_floor.source_id, 0, E_FLOOR_TEXT.len())
+            .unwrap();
+        assert!(
+            re_floor_body.done && re_floor_body.bytes == E_FLOOR_TEXT.as_bytes(),
+            "{n}: independent e readback during high writer_floor refusal"
+        );
         rewrite_keep_mode(&fx.path(ACTIVE), &orig_active);
 
         // 4. Original domain recovers, verifies original + c_mid receipts and idempotent replay, and accepts next write/read.

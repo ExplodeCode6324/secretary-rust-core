@@ -102,6 +102,14 @@ struct Shared {
     interval: Mutex<Option<Duration>>,
 }
 impl Shared {
+    fn set_limits(&self, limits: Limits) -> bool {
+        if limits.high <= limits.low {
+            return false;
+        }
+        *lock(&self.limits) = limits;
+        true
+    }
+
     fn loss(&self, cause: &'static str, impaired: bool) {
         let mut state = lock(&self.health);
         state.lost_one();
@@ -610,11 +618,14 @@ impl Trace {
         healthy
     }
     pub fn limits(&self, limits: Limits) -> bool {
-        if limits.high <= limits.low {
-            return false;
-        }
-        *lock(&self.sender.shared.limits) = limits;
-        true
+        self.sender.shared.set_limits(limits)
+    }
+    /// Keep the thread-local Trace on its owner. A witness registered on
+    /// Shared must not keep that same Shared alive through its callback.
+    #[cfg(test)]
+    pub(crate) fn limit_control(&self) -> impl Fn(Limits) -> bool + Send + Sync + 'static + use<> {
+        let shared = Arc::downgrade(&self.sender.shared);
+        move |limits| shared.upgrade().is_some_and(|s| s.set_limits(limits))
     }
     /// Host configuration. It affects the bounded diagnostic channel only.
     pub fn alert_interval(&self, value: Duration) -> bool {

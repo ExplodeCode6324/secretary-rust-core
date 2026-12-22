@@ -4076,3 +4076,261 @@ fn evidence(row: &str, variant: &str) {
         }
     }
 }
+
+// ---------------------------------------------------- sys pages (21/20/22)
+
+rows!(sys_pages;
+    sys_pages_preserve_grant_b07_b20_log_list_none_c_normal_wp04 = "preserve",
+    sys_pages_revoke_s_b07_b20_log_list_none_c_normal_wp04 = "revoke",
+    sys_pages_withdraw_s_b07_b20_log_list_none_c_normal_wp04 = "withdraw",
+    sys_pages_version_lost_b07_b20_log_list_none_c_normal_wp04 = "version_lost",
+);
+
+/// System combination for `pages`: fresh legal domain with distinct unrelated
+/// source `u` (ordinal 1), 19 filler Main entries (ordinals 2–20), and target
+/// source `s` (ordinal 21, sample T). Take page 1 (20 items), append item 22,
+/// then independently apply preserve / revoke `s` / withdraw `s` / version_lost.
+fn sys_pages(row: &str, variant: &str) {
+    let d = Dom::new();
+    let p = d.p();
+    let q = d.q();
+    let u_body = "unrelated source u distinct payload";
+    let u = p.append("u", u_body, None).unwrap();
+    let mut rs = vec![u.clone()];
+    for i in 1..20 {
+        rs.push(p.append(&format!("m-{i}"), &body("m", i), None).unwrap());
+    }
+    let s_body = text_t();
+    let s_digest = sha(s_body.as_bytes());
+    let s = p.append("s", &s_body, None).unwrap();
+    rs.push(s.clone());
+    assert_eq!(rs.len(), 21, "{row}: 21 initial items");
+    assert_eq!(rs[0].source_id, u.source_id, "{row}: u is item 1");
+    assert_eq!(rs[20].source_id, s.source_id, "{row}: s is item 21");
+
+    let want_21 = ids(&rs);
+    let all = Filter::default();
+    let list = Src::List(all.clone());
+
+    // Step 1: take page 1 (20 items) before appending item 22.
+    let first = d.quiet(row, || list.page(&p, PAGE, None)).unwrap();
+    assert_eq!(
+        (
+            first.start,
+            first.end,
+            first.total,
+            first.done,
+            first.next.is_some()
+        ),
+        (0, 20, 21, false, true),
+        "{row}: first page covers 1–20 of 21"
+    );
+    assert_eq!(
+        keys(&first.members),
+        &want_21[..20],
+        "{row}: first page omits s"
+    );
+    let cursor = first.next.clone().unwrap();
+
+    // Step 2: append item 22.
+    let late_body = "late item 22 distinct payload";
+    let late = p.append("late-22", late_body, None).unwrap();
+    let want_22 = [want_21.clone(), ids(std::slice::from_ref(&late))].concat();
+    let kept_21: Vec<Key> = want_22
+        .iter()
+        .filter(|k| k.1 != s.source_id)
+        .cloned()
+        .collect();
+    assert_eq!(kept_21.len(), 21, "{row}: 22 minus s leaves 21 items");
+
+    let read_u = |label: &str| {
+        let page = d
+            .quiet(row, || p.read(&u.source_id, 0, u_body.len() + 16))
+            .unwrap();
+        assert!(
+            page.done && page.bytes == u_body.as_bytes(),
+            "{row}: {label}: unrelated source u readable"
+        );
+    };
+    let check_s_hidden = |pages: &[ListPage]| {
+        let ms = flat(pages);
+        assert!(
+            ms.iter().all(|m| {
+                m.source != s.source_id
+                    && m.event_seq != s.event_seq
+                    && m.digest != s_digest
+                    && !m.causes.contains(&s.event_seq)
+            }),
+            "{row}: hidden s identity or digest leaked in list"
+        );
+        assert!(
+            pages.iter().all(|pg| pg.gaps.is_empty()),
+            "{row}: hidden s counted in page.gaps"
+        );
+        assert_eq!(pages[0].total, 21, "{row}: total excludes hidden s");
+        let rsnap = d.quiet(row, || p.restricted_snapshot(&all)).unwrap();
+        assert_eq!(
+            rsnap.members.len(),
+            21,
+            "{row}: restricted_snapshot excludes hidden s"
+        );
+        assert!(
+            rsnap.members.iter().all(|rm| {
+                is_hex64(&rm.transaction)
+                    && is_hex64(&rm.event)
+                    && is_hex64(&rm.source)
+                    && !rm.source.contains(&s.source_id.0)
+            }),
+            "{row}: restricted_snapshot leaks no raw s id"
+        );
+        assert!(
+            !rsnap.watermark.contains(&s.source_id.0),
+            "{row}: restricted watermark leaks no raw s id"
+        );
+    };
+    let check_fresh_write_read = |base_want: &[Key], key: &str, text: &str| {
+        let added = p.append(key, text, None).unwrap();
+        let got = d
+            .quiet(row, || p.read(&added.source_id, 0, text.len() + 16))
+            .unwrap();
+        assert!(
+            got.done && got.bytes == text.as_bytes(),
+            "{row}: fresh write in d readable from normal entry"
+        );
+        let expect = [base_want.to_vec(), ids(std::slice::from_ref(&added))].concat();
+        audit(
+            row,
+            &d.quiet(row, || list.all(row, &p, PAGE)).unwrap(),
+            &expect,
+            PAGE,
+        );
+    };
+
+    match variant {
+        "preserve" => {
+            let old_pages = d.quiet(row, || list.resume(row, &p, first, PAGE)).unwrap();
+            assert_eq!(
+                keys(&old_pages[1].members),
+                ids(std::slice::from_ref(&s)),
+                "{row}: old continuation sees only item 21 (s)"
+            );
+            audit(row, &old_pages, &want_21, PAGE);
+            audit(
+                row,
+                &d.quiet(row, || list.all(row, &p, PAGE)).unwrap(),
+                &want_22,
+                PAGE,
+            );
+            read_u("preserve");
+            let sp = d
+                .quiet(row, || p.read(&s.source_id, 0, s_body.len() + 16))
+                .unwrap();
+            assert!(
+                sp.done && sp.bytes == s_body.as_bytes(),
+                "{row}: s readable under preserved grant"
+            );
+            assert_eq!(
+                d.quiet(row, || q.read(&s.source_id, 0, 64)).err(),
+                Some(Error::Denied),
+                "{row}: q denied reading s"
+            );
+            assert_eq!(
+                d.quiet(row, || q.list(&all, PAGE, None)).err(),
+                Some(Error::Denied),
+                "{row}: q denied listing"
+            );
+            check_fresh_write_read(&want_22, "sys-pages-after-preserve", "after preserve body");
+        }
+        "revoke" => {
+            d.g().set_read(&s.source_id, false).unwrap();
+            assert_eq!(
+                d.quiet(row, || list.page(&p, PAGE, Some(&cursor))).err(),
+                Some(Error::Denied),
+                "{row}: revoked s denies old continuation"
+            );
+            assert_eq!(
+                d.quiet(row, || p.read(&s.source_id, 0, 64)).err(),
+                Some(Error::Denied),
+                "{row}: revoked s denies direct read"
+            );
+            let fresh = d.quiet(row, || list.all(row, &p, PAGE)).unwrap();
+            audit(row, &fresh, &kept_21, PAGE);
+            check_s_hidden(&fresh);
+            read_u("during revoke");
+
+            // Restore read access to s: old cursor stays invalid under retired grant revision.
+            d.g().set_read(&s.source_id, true).unwrap();
+            assert_eq!(
+                d.quiet(row, || list.page(&p, PAGE, Some(&cursor))).err(),
+                Some(Error::ResyncRequired),
+                "{row}: old cursor requires resync after grant round-trip"
+            );
+            audit(
+                row,
+                &d.quiet(row, || list.all(row, &p, PAGE)).unwrap(),
+                &want_22,
+                PAGE,
+            );
+            let sp = d
+                .quiet(row, || p.read(&s.source_id, 0, s_body.len() + 16))
+                .unwrap();
+            assert!(
+                sp.done && sp.bytes == s_body.as_bytes(),
+                "{row}: s readable after grant restored"
+            );
+            check_fresh_write_read(&want_22, "sys-pages-after-revoke", "after revoke body");
+        }
+        "withdraw" => {
+            d.withdraw(&s.source_id, "w-sys-pages-s");
+            let r = d.quiet(row, || list.page(&p, PAGE, Some(&cursor)));
+            assert!(
+                matches!(r, Err(Error::Denied | Error::ResyncRequired)),
+                "{row}: withdrawn s rejects old continuation: {r:?}"
+            );
+            assert_eq!(
+                d.quiet(row, || p.read(&s.source_id, 0, 64)).err(),
+                Some(Error::Denied),
+                "{row}: withdrawn s denies direct read"
+            );
+            let fresh = d.quiet(row, || list.all(row, &p, PAGE)).unwrap();
+            audit(row, &fresh, &kept_21, PAGE);
+            check_s_hidden(&fresh);
+            read_u("during withdraw");
+            check_fresh_write_read(&kept_21, "sys-pages-after-withdraw", "after withdraw body");
+        }
+        "version_lost" => {
+            let exp = p.limit_cursor(&cursor, Duration::ZERO).unwrap();
+            assert_eq!(
+                d.quiet(row, || list.page(&p, PAGE, Some(&exp))).err(),
+                Some(Error::ResyncRequired),
+                "{row}: expired cursor under original authority requires resync"
+            );
+            d.retire_grant_revision();
+            assert_eq!(
+                d.quiet(row, || list.page(&p, PAGE, Some(&cursor))).err(),
+                Some(Error::ResyncRequired),
+                "{row}: retired grant revision requires resync"
+            );
+            read_u("during version_lost");
+            audit(
+                row,
+                &d.quiet(row, || list.all(row, &p, PAGE)).unwrap(),
+                &want_22,
+                PAGE,
+            );
+            let sp = d
+                .quiet(row, || p.read(&s.source_id, 0, s_body.len() + 16))
+                .unwrap();
+            assert!(
+                sp.done && sp.bytes == s_body.as_bytes(),
+                "{row}: s still readable under current authority"
+            );
+            check_fresh_write_read(
+                &want_22,
+                "sys-pages-after-version-lost",
+                "after version lost body",
+            );
+        }
+        other => panic!("{row}: unmapped variant {other}"),
+    }
+}

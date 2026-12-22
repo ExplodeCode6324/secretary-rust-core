@@ -4,6 +4,12 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+## 2026-12-23 · Second candidate passed locally and failed CI pressure testing
+
+`cand02` (`a4b8e141b3adc3afe120e837a00739da1eb45ded`) passed 1,577/1,577 locally. Checks verified 881 evidence files and confirmed that 86 distinct processes exited on signal 9. [Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51181153978) passed 34/34 reopen, 1,382/1,382 regular and 155/156 pressure tests. Lock loss did not run. The macOS job was cancelled.
+
+The previously failing fixture case passed. In normal mode, `business_first_below_h` reused a recovery threshold set from an earlier sample. Free space at the recovery probe exceeded that threshold by 151,552 bytes. The `F < H` precondition no longer held and the probe succeeded. The revised test will set the threshold and verify the decision against the same frame’s actual sample. Revalidation is pending.
+
 ## 2026-12-23 · Pressure failure on the first candidate
 
 Local `cand01` (`15e953bd99d35d99e043de11138333e3cc3a3a69`) passed 34/34 reopen, 1,382/1,382 regular and 155/156 same-disk pressure tests. The failure stopped the run before lock loss. The business-first fixture case `evidence_business_first_c_fixture_wp04` failed the `filtered rows` assertion on an authorized read of append records. [CI on the same commit](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51179344971) reproduced the failure on Ubuntu. The matrix cancelled the macOS job.

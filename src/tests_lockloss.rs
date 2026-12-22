@@ -442,6 +442,7 @@ fn t01_04_tx_cut_d03_commit_lock_lost_none_c_normal_wp04() {
     let _g = serial();
     const V: &str = "t01_04_tx_cut_d03_commit_lock_lost_none_c_normal_wp04";
     let (dom, s0) = Domain::new();
+    let (dom_e, _e0) = Domain::new();
     let orig_lock = lock_id(&dom.lock_path());
     let (hit_tx, hit_rx) = mpsc::channel::<()>();
     let (rel_tx, rel_rx) = mpsc::channel::<()>();
@@ -505,6 +506,7 @@ fn t01_04_tx_cut_d03_commit_lock_lost_none_c_normal_wp04() {
     };
 
     let q = Queue::open(&dom.dir, cfg).expect("Queue::open");
+    let q_e = Queue::open(&dom_e.dir, Config::default()).expect("Queue::open e");
     let t1 = q
         .submit(Lane::Normal, &dom.creds.p, C, t(), Some(x()))
         .expect("submit c");
@@ -571,6 +573,21 @@ fn t01_04_tx_cut_d03_commit_lock_lost_none_c_normal_wp04() {
         !hit_before_commit,
         "{V}: pre-install lock loss must not reach before_commit"
     );
+    // Healthy independent domain e continues full write & read while d is stopped after lock loss.
+    let r_e = q_e
+        .submit(Lane::Normal, &dom_e.creds.p, C, u(), None)
+        .unwrap()
+        .wait(WAIT)
+        .expect("e commits while d is stopped after lock loss");
+    let pg_e = q_e
+        .read(&dom_e.creds.p, &r_e.source_id, 0, 64, WAIT)
+        .expect("e reads while d is stopped after lock loss");
+    assert!(
+        pg_e.done && pg_e.bytes == u().as_bytes(),
+        "{V}: e readback during d outage"
+    );
+    q_e.stop(WAIT).expect("stop e");
+    drop(q_e);
     drop(q);
 
     fs::rename(dom.moved_lock_path(), dom.lock_path()).expect("restore writer.lock");
@@ -652,6 +669,12 @@ fn t01_04_tx_cut_d03_commit_lock_lost_none_c_normal_wp04() {
                 "tx_seq": r2.tx_seq,
                 "readback_len": pg2.bytes.len(),
             },
+            "independent_domain_e_during_outage": {
+                "observed": true,
+                "key": C,
+                "tx_seq": r_e.tx_seq,
+                "readback_len": pg_e.bytes.len(),
+            },
         }),
     );
 }
@@ -661,6 +684,7 @@ fn d03_installed_before_commit_lock_lost_rollback_c_normal_wp04() {
     let _g = serial();
     const V: &str = "d03_installed_before_commit_lock_lost_rollback_c_normal_wp04";
     let (dom, s0) = Domain::new();
+    let (dom_e, _e0) = Domain::new();
     let orig_lock = lock_id(&dom.lock_path());
     let (hit_tx, hit_rx) = mpsc::channel::<()>();
     let (rel_tx, rel_rx) = mpsc::channel::<()>();
@@ -718,6 +742,7 @@ fn d03_installed_before_commit_lock_lost_rollback_c_normal_wp04() {
     };
 
     let q = Queue::open(&dom.dir, cfg).expect("Queue::open");
+    let q_e = Queue::open(&dom_e.dir, Config::default()).expect("Queue::open e");
     let t1 = q
         .submit(Lane::Normal, &dom.creds.p, C, t(), Some(x()))
         .expect("submit c");
@@ -768,6 +793,21 @@ fn d03_installed_before_commit_lock_lost_rollback_c_normal_wp04() {
     assert!(hit_db_write_failed, "{V}: must have entered install");
     assert!(hit_after_row, "{V}: must have executed first install write");
     assert!(hit_before_commit, "{V}: must have reached before_commit");
+    // Healthy independent domain e continues full write & read while d is stopped after lock loss.
+    let r_e = q_e
+        .submit(Lane::Normal, &dom_e.creds.p, C, u(), None)
+        .unwrap()
+        .wait(WAIT)
+        .expect("e commits while d is stopped after lock loss");
+    let pg_e = q_e
+        .read(&dom_e.creds.p, &r_e.source_id, 0, 64, WAIT)
+        .expect("e reads while d is stopped after lock loss");
+    assert!(
+        pg_e.done && pg_e.bytes == u().as_bytes(),
+        "{V}: e readback during d outage"
+    );
+    q_e.stop(WAIT).expect("stop e");
+    drop(q_e);
     drop(q);
 
     fs::rename(dom.moved_lock_path(), dom.lock_path()).expect("restore writer.lock");
@@ -847,6 +887,12 @@ fn d03_installed_before_commit_lock_lost_rollback_c_normal_wp04() {
                 "key": C2,
                 "tx_seq": r2.tx_seq,
                 "readback_len": pg2.bytes.len(),
+            },
+            "independent_domain_e_during_outage": {
+                "observed": true,
+                "key": C,
+                "tx_seq": r_e.tx_seq,
+                "readback_len": pg_e.bytes.len(),
             },
         }),
     );
@@ -983,6 +1029,43 @@ fn system_stop_actual_lock_loss_c_normal_wp04() {
         .wait(WAIT)
         .expect("next write after recovery");
     assert_ne!(r_c.source_id, r_next.source_id);
+    let pg_c = q_re
+        .read(&dom_d.creds.p, &r_c.source_id, 0, T_LEN, WAIT)
+        .expect("read reentered c after recovery");
+    assert!(
+        pg_c.done && pg_c.bytes == t().as_bytes(),
+        "{V}: reentered c text readback after recovery"
+    );
+    let mut att_bytes = Vec::with_capacity(x().len());
+    let mut offset = 0;
+    loop {
+        let pg = q_re
+            .read_binary(
+                &dom_d.creds.p,
+                &r_c.source_id,
+                offset,
+                crate::log::MAX_PAGE,
+                WAIT,
+            )
+            .expect("read reentered c attachment page after recovery");
+        att_bytes.extend_from_slice(&pg.bytes);
+        if pg.done {
+            break;
+        }
+        offset = pg.next.expect("next offset when attachment page not done");
+    }
+    assert_eq!(
+        att_bytes,
+        x(),
+        "{V}: reentered c attachment readback after recovery"
+    );
+    let pg_next = q_re
+        .read(&dom_d.creds.p, &r_next.source_id, 0, 64, WAIT)
+        .expect("read next key c2 after recovery");
+    assert!(
+        pg_next.done && pg_next.bytes == u().as_bytes(),
+        "{V}: next key c2 readback after recovery"
+    );
     q_re.stop(WAIT).expect("clean stop after recovery");
 
     emit_fx(
@@ -1007,9 +1090,12 @@ fn system_stop_actual_lock_loss_c_normal_wp04() {
             "orig_key_pre_recover": "absent",
             "orig_key_outcome": "reentered",
             "orig_key_tx_seq": r_c.tx_seq,
+            "orig_key_readback_len": pg_c.bytes.len(),
+            "orig_key_attachment_len": att_bytes.len(),
             "new_key": C2,
             "new_key_outcome": "committed",
             "new_key_tx_seq": r_next.tx_seq,
+            "new_key_readback_len": pg_next.bytes.len(),
             "preloaded_key": C_U,
             "preloaded_intact": true,
             "healthy_domain_progress": {

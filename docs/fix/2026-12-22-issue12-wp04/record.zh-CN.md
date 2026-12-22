@@ -4,6 +4,12 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+## 2026-12-23 · 第二个候选本地通过，CI 压力测试失败
+
+`cand02` (`a4b8e141b3adc3afe120e837a00739da1eb45ded`) 本地通过 1,577/1,577，核验 881 份证据和 86 个独立进程的信号 9 记录。[Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51181153978) 重开 34/34、常规 1,382/1,382、压力 155/156，未运行失锁。macOS 任务已取消。
+
+上一版失败的 fixture 用例通过。此次 normal 模式的 `business_first_below_h` 沿用较早采样设定的恢复高水位。复探时可用空间已高出该水位 151,552 字节，`F < H` 前提失效，探测获准。测试修订将按同一帧的实际采样设定水位并核验判定，修订版待复验。
+
 ## 2026-12-23 · 首个候选的压力测试失败
 
 `cand01` (`15e953bd99d35d99e043de11138333e3cc3a3a69`) 本地重开 34/34、常规 1,382/1,382、同盘压力 155/156，失败后未跑失锁。业务先恢复的 fixture 用例 `evidence_business_first_c_fixture_wp04` 在获权读取追加记录时触发 `filtered rows` 断言。[同一提交的 CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51179344971) 在 Ubuntu 复现，矩阵取消了 macOS 任务。

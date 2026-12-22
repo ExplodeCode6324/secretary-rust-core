@@ -29,6 +29,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const BOUND: Duration = Duration::from_secs(2);
 
 const ENV_CHILD: &str = "WP04_QUEUE_CHILD";
+const ENV_LOCK_PROBE: &str = "WP04_QUEUE_LOCK_PROBE";
 const ENV_DIR: &str = "WP04_QUEUE_DIR";
 const HIT: &str = "WP04-QUEUE-HIT ";
 
@@ -131,6 +132,70 @@ fn lib_name(n: &str) -> String {
 fn reset_hooks() {
     probe::observe(|_| {});
     probe::on_boundary(|_, _| {});
+}
+
+// ------------------------------------------------ Cross-process lock probe child
+
+fn child_lock_probe(n: &str) -> bool {
+    let Ok(target) = std::env::var(ENV_LOCK_PROBE) else {
+        return false;
+    };
+    assert_eq!(target, lib_name(n), "lock probe child routed to wrong test");
+    let dir = PathBuf::from(std::env::var(ENV_DIR).unwrap());
+    let res = Store::open(&dir);
+    assert_eq!(
+        res.err(),
+        Some(Error::Busy),
+        "{n}: cross-process Store::open must return Busy while parent holds lock"
+    );
+    let w = json!({
+        "pid": std::process::id(),
+        "result": "Busy",
+    });
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "\n{HIT}{w}");
+        let _ = out.flush();
+    }
+    true
+}
+
+fn probe_child_lock_busy(n: &str, dir: &Path) -> Value {
+    let name = lib_name(n);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(ENV_LOCK_PROBE, &name)
+        .env(ENV_DIR, dir)
+        .env_remove(ENV_CHILD)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn lock probe child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{n}: lock probe child failed ({:?}); stderr: {stderr}",
+        output.status
+    );
+    let line = stdout
+        .lines()
+        .find_map(|l| l.find(HIT).map(|idx| &l[idx + HIT.len()..]))
+        .unwrap_or_else(|| {
+            panic!("{n}: lock probe child did not emit witness; stdout: {stdout}; stderr: {stderr}")
+        });
+    let witness: Value = serde_json::from_str(line).expect("parse lock probe witness");
+    assert_ne!(
+        witness["pid"].as_u64(),
+        Some(u64::from(std::process::id())),
+        "{n}: lock probe must run in a separate process"
+    );
+    assert_eq!(
+        witness["result"],
+        json!("Busy"),
+        "{n}: lock probe result must be Busy"
+    );
+    witness
 }
 
 // ------------------------------------------------ SIGKILL child for forced_exit
@@ -1912,6 +1977,9 @@ fn t01_04_tx_cut_d05_commit_stale_after_restart_none_c_normal_wp04() {
 #[test]
 fn system_stop_graceful_and_forced_sigkill_c_normal_wp04() {
     const V: &str = "system_stop_graceful_and_forced_sigkill_c_normal_wp04";
+    if child_lock_probe(V) {
+        return;
+    }
     if child_forced_stop(V) {
         return;
     }
@@ -1959,12 +2027,32 @@ fn system_stop_graceful_and_forced_sigkill_c_normal_wp04() {
     while q.control().phase != Phase::Stopping && Instant::now() < dl {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(q.control().phase, Phase::Stopping, "{V}: graceful Stopping");
+    let ctl_g_t0 = Instant::now();
+    let ctl_g = q.control();
+    let ctl_g_elapsed = ctl_g_t0.elapsed();
+    assert!(
+        ctl_g_elapsed < BOUND,
+        "{V}: graceful stopping control() bounded"
+    );
+    assert_eq!(ctl_g.phase, Phase::Stopping, "{V}: graceful Stopping");
+    let c_pending_t0 = Instant::now();
+    let c_pending = q.committed(&dom_g.creds.p, C, BOUND);
+    let c_pending_elapsed = c_pending_t0.elapsed();
+    assert!(
+        c_pending_elapsed < BOUND,
+        "{V}: graceful stopping pending committed() bounded"
+    );
+    assert_eq!(
+        c_pending,
+        Ok(false),
+        "{V}: uncommitted c not visible while parked before_commit"
+    );
     assert_eq!(
         q.submit(Lane::Normal, &dom_g.creds.p, C2, u(), None).err(),
         Some(Error::Stopped)
     );
     assert_eq!(Store::open(&dom_g.dir).err(), Some(Error::Busy));
+    let lock_probe_g = probe_child_lock_busy(V, &dom_g.dir);
     assert!(
         parked.load(SeqCst),
         "{V}: graceful writer must still be parked before release"
@@ -1996,6 +2084,26 @@ fn system_stop_graceful_and_forced_sigkill_c_normal_wp04() {
             .unwrap()
             .bytes,
         t().as_bytes()
+    );
+    let r_g_next = q_re
+        .submit(Lane::Normal, &dom_g.creds.p, C2, u(), None)
+        .unwrap()
+        .wait(WAIT)
+        .expect("new write after graceful stop reopen");
+    assert_ne!(
+        r_g_next.source_id, ru.source_id,
+        "{V}: graceful reopen fresh write distinct from u"
+    );
+    assert_ne!(
+        r_g_next.source_id, rc.source_id,
+        "{V}: graceful reopen fresh write distinct from c"
+    );
+    assert_eq!(
+        q_re.read(&dom_g.creds.p, &r_g_next.source_id, 0, 64, WAIT)
+            .unwrap()
+            .bytes,
+        u().as_bytes(),
+        "{V}: graceful reopen fresh write C2 readback"
     );
     q_re.stop(WAIT).unwrap();
     drop(q_re);
@@ -2081,6 +2189,13 @@ fn system_stop_graceful_and_forced_sigkill_c_normal_wp04() {
 
     let evidence = json!({
         "test": V,
+        "graceful_ctl_ms": ctl_g_elapsed.as_millis() as u64,
+        "graceful_pending_ms": c_pending_elapsed.as_millis() as u64,
+        "graceful_pending_committed": matches!(c_pending, Ok(true)),
+        "graceful_lock_probe_pid": lock_probe_g["pid"],
+        "graceful_lock_probe_result": lock_probe_g["result"],
+        "graceful_next_key": r_g_next.command_id,
+        "graceful_next_source_id": r_g_next.source_id.0,
         "pid": witness["pid"],
         "key": witness["key"],
         "stage": witness["stage"],
@@ -2134,7 +2249,8 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
             .err(),
         Some(Error::Busy)
     );
-    assert_eq!(q.control().rejections, 2, "{V}: two Busy rejections");
+    let part1_rejections = q.control().rejections;
+    assert_eq!(part1_rejections, 2, "{V}: two Busy rejections");
     q.pause(false);
     for tk in [n1, n2, fg1, rc1] {
         tk.wait(WAIT).unwrap();
@@ -2249,9 +2365,11 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
         WalState::Limited,
         "{V}: same-gen stall enters Limited"
     );
+    let limited_list_err = q
+        .list(&dom.creds.p, &Filter::default(), 30, None, WAIT)
+        .err();
     assert_eq!(
-        q.list(&dom.creds.p, &Filter::default(), 30, None, WAIT)
-            .err(),
+        limited_list_err,
         Some(Error::Busy),
         "{V}: list throttled under WalState::Limited"
     );
@@ -2281,9 +2399,11 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
         WalState::Backoff,
         "{V}: sustained stall past window enters Backoff"
     );
+    let backoff_list_err = q
+        .list(&dom.creds.p, &Filter::default(), 30, None, WAIT)
+        .err();
     assert_eq!(
-        q.list(&dom.creds.p, &Filter::default(), 30, None, WAIT)
-            .err(),
+        backoff_list_err,
         Some(Error::Busy),
         "{V}: list throttled under WalState::Backoff"
     );
@@ -2308,6 +2428,16 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
             || s4.generation != s3.generation,
         "{V}: real checkpoint progress required for recovery ({o4:?})"
     );
+    let same_gen_recovery = s4.generation == s3.generation;
+    let recovery_branch = if !same_gen_recovery {
+        "generation_changed"
+    } else if o4.advanced.unwrap_or(0) > 0 && s4.checkpointed == s4.pages {
+        "same_gen_advanced_and_complete"
+    } else if o4.advanced.unwrap_or(0) > 0 {
+        "same_gen_advanced"
+    } else {
+        "same_gen_complete"
+    };
     let page = q
         .list(&dom.creds.p, &Filter::default(), 30, None, WAIT)
         .expect("list quota restored after real checkpoint advancement");
@@ -2321,6 +2451,109 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
         "{V}: coverage aligns with members"
     );
     assert_eq!(page.total, 21, "{V}: 5 Part-1 + 16 Part-2 sources visible");
+    let r_after = q
+        .submit(Lane::Normal, &dom.creds.p, "wal_after", t(), Some(x()))
+        .unwrap()
+        .wait(WAIT)
+        .expect("fresh write after WAL recovery");
+    let pg_after = q
+        .read(&dom.creds.p, &r_after.source_id, 0, T_LEN, WAIT)
+        .expect("read fresh payload after WAL recovery");
+    assert!(
+        pg_after.done && pg_after.bytes == t().as_bytes(),
+        "{V}: fresh command payload readback after WAL recovery"
+    );
+    let wal_evidence = json!({
+        "test": V,
+        "part1_rejections": part1_rejections,
+        "limited_list_err": format!("{limited_list_err:?}"),
+        "backoff_list_err": format!("{backoff_list_err:?}"),
+        "s1": {
+            "generation": s1.generation,
+            "pages": s1.pages,
+            "checkpointed": s1.checkpointed,
+            "tx_head": s1.tx_head,
+            "busy": s1.busy,
+        },
+        "s2": {
+            "generation": s2.generation,
+            "pages": s2.pages,
+            "checkpointed": s2.checkpointed,
+            "tx_head": s2.tx_head,
+            "busy": s2.busy,
+        },
+        "s3": {
+            "generation": s3.generation,
+            "pages": s3.pages,
+            "checkpointed": s3.checkpointed,
+            "tx_head": s3.tx_head,
+            "busy": s3.busy,
+        },
+        "s4": {
+            "generation": s4.generation,
+            "pages": s4.pages,
+            "checkpointed": s4.checkpointed,
+            "tx_head": s4.tx_head,
+            "busy": s4.busy,
+        },
+        "o1": {
+            "state": format!("{:?}", o1.state),
+            "advanced": o1.advanced,
+            "backlog": o1.backlog,
+            "oldest_local_reader_ms": o1.oldest_local_reader_ms,
+        },
+        "o2": {
+            "state": format!("{:?}", o2.state),
+            "advanced": o2.advanced,
+            "backlog": o2.backlog,
+            "oldest_local_reader_ms": o2.oldest_local_reader_ms,
+        },
+        "o3": {
+            "state": format!("{:?}", o3.state),
+            "advanced": o3.advanced,
+            "backlog": o3.backlog,
+            "oldest_local_reader_ms": o3.oldest_local_reader_ms,
+        },
+        "o4": {
+            "state": format!("{:?}", o4.state),
+            "advanced": o4.advanced,
+            "backlog": o4.backlog,
+            "oldest_local_reader_ms": o4.oldest_local_reader_ms,
+        },
+        "same_gen_recovery": same_gen_recovery,
+        "recovery_branch": recovery_branch,
+        "list_total": page.total,
+        "after_key": r_after.command_id,
+        "after_source_id": r_after.source_id.0,
+        "after_readback_len": pg_after.bytes.len(),
+        "after_readback_done": pg_after.done,
+    });
+    let wal_line = wal_evidence.to_string();
+    for tok in [&dom.creds.p, &dom.creds.g, &dom.creds.q] {
+        assert!(
+            !wal_line.contains(tok.as_str()),
+            "{V}: pressure witness must not leak credential token"
+        );
+    }
+    let dir_str = dom.dir.to_string_lossy();
+    assert!(
+        !wal_line.contains(dir_str.as_ref()),
+        "{V}: pressure witness must not leak private domain path"
+    );
+    if let Some(parent) = dom.dir.parent() {
+        let parent_str = parent.to_string_lossy();
+        if !parent_str.is_empty() {
+            assert!(
+                !wal_line.contains(parent_str.as_ref()),
+                "{V}: pressure witness must not leak private workspace path"
+            );
+        }
+    }
+    assert!(
+        !wal_line.contains(&t()[..32]) && !wal_line.contains(&u()[..16]),
+        "{V}: pressure witness must not leak original payload"
+    );
+    println!("WP04-PRESSURE-WITNESS {wal_line}");
     q.stop(WAIT).unwrap();
 
     // Part 3: Deterministic WalMonitor generation-change baseline rebuild.

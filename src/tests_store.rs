@@ -2056,14 +2056,18 @@ fn tx_fault(n: &str, stage: &'static str, want: Error) {
 }
 
 /// Real child SIGKILL at `cut` (`after_event` or `after_publish`): while the
-/// child is parked, an independent reader snapshot sees only `s0`; after kill
-/// and cold open, no commit or orphan authority is visible, and recovery with
-/// the original key completes once.
+/// child is parked holding `d`, an independent reader snapshot sees only `s0`,
+/// `d` refuses a second writer with `Busy`, and an independent healthy domain
+/// `e` writes and reads back. After kill and cold open, no commit or orphan
+/// authority is visible, recovery with the original key completes once, and an
+/// additional fresh command commits and reads back.
 fn rollback_kill(n: &str, cut: &str) {
     let (fx, store) = Fx::new();
     let ru = fx.p(&store).append(C_U, u(), None).unwrap();
     let s0 = store.status().unwrap();
     drop(store);
+    let (e, es) = Fx::new();
+    let e_s0 = es.status().unwrap();
     kill_at(n, &fx.dir, cut, || {
         let snap = read_snapshot(&fx.dir);
         assert_eq!(
@@ -2071,6 +2075,19 @@ fn rollback_kill(n: &str, cut: &str) {
             counters_of(&s0),
             "{n}: snapshot while child parked at {cut} saw uncommitted state"
         );
+        assert_eq!(
+            Store::open(&fx.dir).err(),
+            Some(Error::Busy),
+            "{n}: child must exclusively hold d while parked at {cut}"
+        );
+        let pe = e.p(&es);
+        let re = pe.append(C, u(), None).unwrap();
+        assert_eq!(
+            deltas(&e_s0, &es.status().unwrap()),
+            ONE_TEXT,
+            "{n}: independent domain e must progress while child parked at {cut}"
+        );
+        readback_u(n, &pe, &re.source_id);
     });
     let store = fx.open();
     assert_eq!(
@@ -2101,6 +2118,42 @@ fn rollback_kill(n: &str, cut: &str) {
         "{n}: heads after SIGKILL"
     );
     readback(n, &p, &r);
+    let next_text = format!("post-rollback-recovery-{cut}");
+    let r_next = p.append(C2, &next_text, None).unwrap();
+    let s2 = store.status().unwrap();
+    assert_eq!(
+        deltas(&s1, &s2),
+        ONE_TEXT,
+        "{n}: fresh command after recovery at {cut}"
+    );
+    assert_eq!(
+        (r_next.tx_seq, r_next.event_seq),
+        (s2.tx_head, s2.event_head),
+        "{n}: heads after fresh command at {cut}"
+    );
+    assert_eq!(
+        p.receipt(C2).unwrap(),
+        Some(r_next.clone()),
+        "{n}: fresh receipt after recovery at {cut}"
+    );
+    let next_body = p.read(&r_next.source_id, 0, next_text.len()).unwrap();
+    assert!(
+        next_body.done && next_body.bytes == next_text.as_bytes(),
+        "{n}: fresh payload readback after recovery at {cut}"
+    );
+    emit_fx(
+        n,
+        "rollback_kill_recovery",
+        json!({
+            "cut": cut,
+            "d_exclusive_during_cut": "Busy",
+            "independent_e_during_cut": true,
+            "recovered_tx": r.tx_seq,
+            "fresh_key": C2,
+            "fresh_tx": r_next.tx_seq,
+            "fresh_readback": true
+        }),
+    );
 }
 
 row! {
