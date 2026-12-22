@@ -12,7 +12,67 @@ Master approved both proposals in reviewed version `9b09443` and specified that 
 - The host witnesses each cut, kills the process, then checks the original key after a cold open. The later a22 matrix uses four probes at each of three cuts. This supersedes the physical power-loss requirements in F1, D6 and N6. Evaluate the second checkbox in #12 using process-kill evidence. Actual power loss remains untested and no power recovery claim follows.
 - WP05 still requires A/B interfaces, full process-level `reopen`, originals and paging to pass before starting. C must pass before WP05 acceptance.
 
-Codex coordinates and accepts the work. Separate subagents handle project setup, toolchain and minimal CI, and the Rust demonstration path. Claude Code writes the tests independently. Notify Master for review as soon as D0–D5 pass minimum acceptance. The demonstration is in progress and awaits acceptance.
+Codex coordinates and accepts the work. Separate subagents handle project setup, toolchain and minimal CI, and the Rust demonstration path. Claude Code writes the tests independently. An integration subagent built and tested a clean archive and verified the raw evidence. D0–D5 passed locally and Master was notified.
+
+## Demonstration results · 2026-12-23
+
+**16/16 passed. All eight kills confirmed signal 9.** Three occurred before commit and five after commit before receipt delivery. Independent primary review returned `PASS_PENDING_CI`. Remote CI is pending. Work continues on #12.
+
+The approved plan `9b094435ce51e61fa421d7e928bf12ccfc7a02fd` and the tested and reviewed commit `c18fb935b8d3b0359f924bf5b943c0bf902e2020` remain local. The publication branch `codex/issue12-wp04-demo` starts at the above `main` base. Its commit `542c5962cb0e827c855f9bcd06c183fe6e74bb7c` shares Git tree `c60da7de8a2a4f0aef197de8cef1335bcd193da5` with the tested commit. The subsequent record update changes only the two records and their index.
+
+The [production entries](../../../src/application.rs) use `Store::create` for initialization, `Store::open` for cold open and `Store::authenticate` for identity binding. D0 control and D1–D3 interruptions use isolated directories and exercise `Handle::append`, `receipt` and `recover`. D1 and D4 use `set_read` to verify current access and persistent revocation. D1 and D5 check UTF-8 paging via `read`. D1 also checks the binary via `attachment`. The [cases](../../../src/tests.rs) synchronize on [test-only probes](../../../src/probe.rs). The [host](../../../src/tests/support.rs) confirms the kill before reopening.
+
+### D1 · Nine steps on one domain, 44 assertions passed
+
+| Step | Observed result | Transaction / event heads | Receipts / sources / references | Grant revision |
+|---|---|---:|---:|---:|
+| 1 | Empty baseline before appending with key `c`. Killed at `after_commit_before_receipt` | 0 / 0 | 0 / 0 / 0 | 1 |
+| 2 | Cold open acquired the writer lock. Identity triple unchanged. WAL, FULL and foreign keys active | 1 / 1 | 1 / 1 / 2 | 1 |
+| 3–4 | Reauthenticated. Original-key lookup and identical replay returned field-identical receipts | 1 / 1 | 1 / 1 / 2 | 1 |
+| 5 | At offset 254, a three-byte limit returned “中” and two gave `Capacity(3)`. Pages of 254 + 256 + 90 bytes restored the text. The 1 MiB attachment matched byte for byte | 1 / 1 | 1 / 1 / 2 | 1 |
+| 6–7 | Denied q. After revoking p, fresh and existing handles could obtain no text, attachment or receipt | 1 / 1 | 1 / 1 / 2 | 2 |
+| 8 | Both handles read originals and the same receipt after reinstatement | 1 / 1 | 1 / 1 / 2 | 3 |
+| 9 | New key `c_u` appended a separate source. All 64 bytes read back. Original receipt unchanged | 2 / 2 | 2 / 2 / 3 | 3 |
+
+### Evidence and reproduction
+
+Local macOS arm64, Rust 1.97.1. The first four commands passed in a clean `git archive` of the tested commit. The last line is for an isolated D1 rerun with fresh identities.
+
+```sh
+cargo build --locked
+cargo test --locked
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --lib tests::t01_01_replay_a22_append_same_after_commit_before_receipt_c_normal_wp04 -- --exact
+```
+
+Private evidence is indexed under the tested commit at `clean01/<test_name>/001/`. Verified 104/104 files against `evidence.sha256`, checked 213 assertions and 12 receipt records, and recomputed canonical intent and sample digests. Text and attachment SHA-256 prefixes were `4425d41fceb3` and `172c15dc2e12`. D2 covered same-key conflicts, revoked replay and precommit kill. D3 dropped the first lookup response for both committed and rolled-back commands. Both remained unknown with no automatic resend. D4 verified revocation after cold open. D5 covered an empty terminal page at 600 and out-of-range at 601.
+
+First errors and reruns are preserved. `E0583` occurred before modules landed. The next build hit `E0277` and passed after enabling rusqlite’s `fallible_uint`. The initial `integration01` run passed 15/16. D2’s `fx_revoked` included an authorized lookup before revocation. Claude Code split the observation windows, retained the prohibition on `visible` after revocation and fixed four Clippy findings. Both `integration02` and clean archive `clean01` passed. Raw logs remain private. First-error excerpts follow.
+
+```text
+error[E0583]: file not found for module `files`
+error[E0277]: the trait bound `u64: ToSql` is not satisfied
+fx_revoked: ["visible", "committed", "replay", "reused", "denied", "denied", "denied", "denied"]: missing [], forbidden ["visible"]
+error: this `if` statement can be collapsed
+```
+
+### Independent demonstration review · PASS_PENDING_CI
+
+A separate read-only Claude Code session supplied advice. Local agy examined the project and lockfile, CI, all Rust and SQL, plans, cases, records, review procedure, v7 contracts and WP04-A/B. It saved its own judgment before assessing each suggestion. The conclusion covers D0–D5 on the tested commit only. `UnitOfWork` installs domain decisions. Handles expose no write connection. SQLite commits under the writer lock, CAS forbids overwrite and access is rechecked before delivery. No product defect blocked the demonstration.
+
+| Item | Disposition and follow-up |
+|---|---|
+| R1 Partially accepted | Record runs and review here. Preserve the original frozen plan and cases. |
+| R2 Accepted | Probes report only the stage. Token, test name, cut and process ID bind the single-key child. Tests supply the key. A/D will pass the actual key and retain the delivered receipt for `after_receipt`. |
+| R3 Accepted | D3 suppresses a lookup response at the application layer. a20 `lookup_unavailable` still needs a real storage failure. |
+| R4 Accepted | Domain-wide `pending` also blocks grant administration. A/D will assess emergency revocation during uncertainty. |
+| R5 Accepted | Consider replacing `fs2` with `File::try_lock` and recheck exclusion. |
+| R6 Accepted | Interruption after domain creation commits but before writing `active` may leave an unusable directory. A a01/a03 will cover temporary file sync, atomic publication and missing-marker diagnostics. |
+
+agy raised three additional points. A/D will examine precommit `visible` observations from redundant lookup during installation and explicitly attempt new writes and key changes during uncertainty to verify rejection. B will extend the single-grant-per-source `read_grants` model and distinguish revoked access from status disclosure after withdrawal.
+
+Only `a14.1`, `a20.1`, `b01.1`, `b01.2` and `b01.4` exercised both templates. Independent flips of source conditions remain unverified. Full process-level `reopen`, the other eight system paths and remaining A/B/C/D cases are outstanding. Linux-specific paths were neither compiled nor exercised locally. [CI](../../../.github/workflows/rust.yml) configures builds and tests on two platforms. Formatting and Clippy ran locally only.
 
 ## Assignments and delivery
 

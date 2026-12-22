@@ -12,7 +12,67 @@ Master 批准了送审版 `9b09443` 的两项提案，并明确“断点验收�
 - 中断用例由宿主在见证断点后强杀进程，冷开查原键。后续 a22 三个断点各做四种探查。此决定取代 F1、D6 和 N6 对物理断电的要求，#12 第 2 项按进程中断证据验收。实际断电未测，不据此声称断电可恢复。
 - WP05 仍须等 A/B 接口、完整进程级 `reopen`、原件和分页通过后才能开工。C 须在 WP05 验收前通过。
 
-Codex 负责调度和验收，分别派子代理准备工程、工具链与最小 CI，及实现 Rust 首演路径。Claude Code 独立编写测试。D0–D5 最小验收通过后立即通知 Master 审阅。当前首演实施中，尚未验收。
+Codex 负责调度和验收，分别派子代理准备工程、工具链与最小 CI，及实现 Rust 首演路径。Claude Code 独立编写测试。集成子代理从干净归档构建、测试并核验原始证据。D0–D5 本地验收通过，已通知 Master。
+
+## 首演实测 · 2026-12-23
+
+**16/16 通过，8 次强退均确认信号 9。** 提交前 3 次，提交后回执前 5 次。独立主复核结论为 `PASS_PENDING_CI`。远端 CI 待验，#12 仍在进行。
+
+已批方案 `9b094435ce51e61fa421d7e928bf12ccfc7a02fd` 和实测、复核提交 `c18fb935b8d3b0359f924bf5b943c0bf902e2020` 均保留在本地。发布分支 `codex/issue12-wp04-demo` 从上述 `main` 基线建立，提交 `542c5962cb0e827c855f9bcd06c183fe6e74bb7c` 与实测提交的 Git 文件树同为 `c60da7de8a2a4f0aef197de8cef1335bcd193da5`。随后的登记只更新双语记录和索引。
+
+[生产入口](../../../src/application.rs)由 `Store::create` 建域、`Store::open` 冷开、`Store::authenticate` 绑定身份。D0 无故障对照和 D1–D3 中断组使用独立目录，分别调用 `Handle::append`、`receipt`、`recover`。D1、D4 经 `set_read` 核现权和跨重启撤权。D1、D5 经 `read` 验 UTF-8 分页，D1 另经 `attachment` 核附件。[用例](../../../src/tests.rs)通过测试构建专用的[探针](../../../src/probe.rs)同步断点，[宿主](../../../src/tests/support.rs)确认强退后才冷开。
+
+### D1 · 同一域九步，44 项断言通过
+
+| 步骤 | 实测结果 | 事务 / 事件上界 | 回执 / 来源 / 引用 | 授权修订 |
+|---|---|---:|---:|---:|
+| 1 | 空域写入前基线。以键 `c` 追加，在 `after_commit_before_receipt` 强杀 | 0 / 0 | 0 / 0 / 0 | 1 |
+| 2 | 冷开重获单写锁，域三元组不变，WAL、FULL 和外键生效 | 1 / 1 | 1 / 1 / 2 | 1 |
+| 3–4 | 重新鉴权，原键查询与同文重放的回执逐字段相同 | 1 / 1 | 1 / 1 / 2 | 1 |
+| 5 | 偏移 254 给 3 字节读到“中”，给 2 得 `Capacity(3)`。三页 254 + 256 + 90 字节还原正文，1 MiB 附件逐字节相等 | 1 / 1 | 1 / 1 / 2 | 1 |
+| 6–7 | 拒绝 q。撤销 p 读权后，新旧句柄均取不到正文、附件或回执 | 1 / 1 | 1 / 1 / 2 | 2 |
+| 8 | 复权后两个句柄均读回原件和原回执 | 1 / 1 | 1 / 1 / 2 | 3 |
+| 9 | 新键 `c_u` 追加独立来源，读回全部 64 字节，原回执不变 | 2 / 2 | 2 / 2 / 3 | 3 |
+
+### 证据与复现
+
+本机 macOS arm64、Rust 1.97.1。在实测提交的 `git archive` 干净目录执行前四条命令，均通过。最后一条供单独复现 D1，运行时分配新身份。
+
+```sh
+cargo build --locked
+cargo test --locked
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --lib tests::t01_01_replay_a22_append_same_after_commit_before_receipt_c_normal_wp04 -- --exact
+```
+
+私有证据索引为实测提交下 `clean01/<test_name>/001/`。按 `evidence.sha256` 核对 104/104 份文件，复查 213 条断言及 12 份回执记录，重算规范意图和样本摘要。正文与附件的 SHA-256 前缀分别为 `4425d41fceb3` 和 `172c15dc2e12`。D2 试同键异文、失权重放与提交前强退。D3 试已提交和已回滚两路，首次查证响应丢失均保持未知，未发生自动补发。D4 撤权跨冷开生效。D5 覆盖 600 处空终页和 601 越界。
+
+保留首错和修后复跑记录。模块落盘前遇 `E0583`，模块就绪后遇 `E0277`，启用 rusqlite 的 `fallible_uint` 后构建通过。首测 `integration01` 为 15/16，D2 的 `fx_revoked` 混入撤权前的合法查证。Claude Code 分窗断言，撤权后仍禁 `visible`，同时修正四条 Clippy 报错。复跑 `integration02` 和干净归档 `clean01` 均通过。原始日志私存，以下为首错摘录。
+
+```text
+error[E0583]: file not found for module `files`
+error[E0277]: the trait bound `u64: ToSql` is not satisfied
+fx_revoked: ["visible", "committed", "replay", "reused", "denied", "denied", "denied", "denied"]: missing [], forbidden ["visible"]
+error: this `if` statement can be collapsed
+```
+
+### 首演独立复核 · PASS_PENDING_CI
+
+独立只读 Claude Code 会话先提交参考意见。本地 agy 在查阅工程与锁文件、CI、全部 Rust 和 SQL、方案、用例、记录、复核流程、v7 合同与 WP04-A/B 后先保存独立判断，再逐条核实参考意见。结论仅覆盖实测提交的 D0–D5。领域决定经 `UnitOfWork` 安装，句柄不暴露写连接。SQLite 持锁提交，CAS 禁覆盖，交付前复验权限。未发现阻塞首演的产品缺陷。
+
+| 项 | 处置与后续验收 |
+|---|---|
+| R1 部分采纳 | 在此补齐实跑与复核记录，保留方案、用例的原始冻结状态。 |
+| R2 采纳 | 当前探针只报阶段。单键子进程由令牌、测试名、断点和进程号绑定，键由测试提供。A/D 补传实键并保留 `after_receipt` 实收回执。 |
+| R3 采纳 | D3 在应用层遮断查询响应。a20 的 `lookup_unavailable` 仍需验真实存储故障。 |
+| R4 采纳 | 域级 `pending` 也阻断管理员改权。A/D 评估未明态下如何保留紧急撤权能力。 |
+| R5 采纳 | 后续可评估以 `File::try_lock` 取代 `fs2`，复验互斥。 |
+| R6 采纳 | 建域提交后、写 `active` 前中断可能留下无法重开的目录。A 的 a01/a03 验临时文件同步、原子发布与缺失诊断。 |
+
+agy 独立发现另有三项。A/D 检查安装时重复查键带来的提交前 `visible` 观测，并主动尝试未明时新写和换键以核拒绝。B 扩展按来源单授权的 `read_grants`，区分临时失权和撤回后的状态披露。
+
+仅 `a14.1`、`a20.1`、`b01.1`、`b01.2`、`b01.4` 跑到两端模板。源码条件独立翻转待核。完整进程级 `reopen`、其余八组系统路径及 A/B/C/D 余项待验。本轮未编译或运行 Linux 专属路径。[CI](../../../.github/workflows/rust.yml) 配置两平台构建与测试，格式和 Clippy 只在本机执行。
 
 ## 分工与交付
 
