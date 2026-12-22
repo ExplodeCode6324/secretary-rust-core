@@ -4,6 +4,14 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+## 2026-12-23 · 第三个候选的 macOS CI 首错
+
+`cand03` (`9172ce9bca433d2775a7a77db1dad575419c092d`) 在本机 macOS 与 [Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51186368519) 各通过 1,581/1,581。macOS CI 重开 34/34，常规 1,385/1,386，未跑压力与失锁。a06 的 `read_strict_tables` 只读打开 SQLite 失败，尚未核对缺表差集。`macA03` 用同一候选二进制访问相同 inode 的临时目录。经系统别名前缀打开时复现首错，改用物理路径后 1/1 通过。测试修订仅解析已核实的工作目录前缀，复核设备和 inode，继续拒绝域目录与数据库文件的符号链接，保留只读和 `SQLITE_OPEN_NOFOLLOW` 限制。
+
+系统核证另有两处缺口。b27 断帧例补验拒装后、重同步前实读无关来源，恢复后另键写读。同盘四种组合补验各自恢复后新日志的连续范围，保留历史缺口。以上修订待换候选复验。
+
+**独立插桩记录。** 同一提交的 `candidate-9172ce9-01` 采集在 LLVM 和逐例探针下各通过重开 34/34。未优化 LLVM 常规组 1,368 通过、16 失败，另两项 c24 大帧用例在香港时间 06:49 截止时中止。首个报错为 `fx_24_segment_edges_c21_append_compressible_none_c_fixture_wp04`。含该例共 16 份首错记录均为 `flush during fill`（c21 10 例、c22 4 例、c31 2 例）。原因未定。该批次未重试，后续各组和覆盖审计未执行。插桩结果与普通构建分列，后续结果和最终复核将登记在 PR。
+
 ## 2026-12-23 · 第二个候选本地通过，CI 压力测试失败
 
 `cand02` (`a4b8e141b3adc3afe120e837a00739da1eb45ded`) 本地通过 1,577/1,577，核验 881 份证据和 86 个独立进程的信号 9 记录。[Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51181153978) 重开 34/34、常规 1,382/1,382、压力 155/156，未运行失锁。macOS 任务已取消。

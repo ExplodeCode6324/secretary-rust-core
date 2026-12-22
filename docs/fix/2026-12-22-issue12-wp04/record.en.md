@@ -4,6 +4,14 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+## 2026-12-23 · First macOS CI failure on the third candidate
+
+`cand03` (`9172ce9bca433d2775a7a77db1dad575419c092d`) passed 1,581/1,581 both on local macOS and in [Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51186368519). macOS CI passed 34/34 reopen and 1,385/1,386 regular tests. Pressure and lock loss did not run. In a06, `read_strict_tables` failed to open SQLite read-only before it could compare the table sets. `macA03` used the same candidate binary and the same temporary directory inode. The system alias prefix reproduced the failure. The physical path passed 1/1. The test revision resolves only the verified workspace prefix, rechecks device and inode, rejects symlinks for the domain directory and database file, and retains read-only access and `SQLITE_OPEN_NOFOLLOW`.
+
+System evidence had two additional gaps. The b27 torn-frame case adds an unrelated read after rejection and before resynchronization, then a write and readback under a new key after recovery. Each of the four same-disk combinations adds a check of its own continuous log range after recovery, retaining the historical gap. These revisions await revalidation on a new candidate.
+
+**Separate instrumented run.** On the same commit, both LLVM and per-test probes passed 34/34 reopen tests in `candidate-9172ce9-01`. The unoptimized LLVM regular group had 1,368 passes and 16 failures. Two c24 large-frame cases were stopped at the 06:49 Hong Kong time cutoff. The first reported failure was `fx_24_segment_edges_c21_append_compressible_none_c_fixture_wp04`. All 16 first-error records, including this one, reported `flush during fill` (10 in c21, 4 in c22 and 2 in c31). The cause remains unresolved. No retry, later groups or coverage audit ran in this attempt. Instrumented and ordinary build results are reported separately. The PR will record subsequent results and final review.
+
 ## 2026-12-23 · Second candidate passed locally and failed CI pressure testing
 
 `cand02` (`a4b8e141b3adc3afe120e837a00739da1eb45ded`) passed 1,577/1,577 locally. Checks verified 881 evidence files and confirmed that 86 distinct processes exited on signal 9. [Ubuntu CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51181153978) passed 34/34 reopen, 1,382/1,382 regular and 155/156 pressure tests. Lock loss did not run. The macOS job was cancelled.

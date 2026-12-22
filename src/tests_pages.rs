@@ -3260,11 +3260,117 @@ fn syncs(row: &str, variant: &str) {
                 "{row}: truncated tx rejected by apply_sync"
             );
             assert!(cache.is_none(), "{row}: partial apply_sync clears cache");
-            let fresh = p.snapshot(&all).unwrap();
+            // After torn frame rejection and before resync, read unrelated authorized source base[0]
+            // and verify complete original bytes (read must not mutate DB state).
+            let u = &base[0];
+            let want_u = body("m", 0);
+            let read_u = d
+                .quiet(row, || p.read(&u.source_id, 0, want_u.len() + 16))
+                .unwrap();
+            assert!(
+                read_u.done && read_u.bytes == want_u.as_bytes(),
+                "{row}: unrelated authorized source base[0] original bytes intact during torn rejection"
+            );
+            assert_eq!(
+                (read_u.start, read_u.end),
+                (0, want_u.len()),
+                "{row}: base[0] exact byte range intact"
+            );
+            // Ordered full recovery: refetch complete snapshot and verify old pair result + receipt.
+            let fresh = d.quiet(row, || p.snapshot(&all)).unwrap();
             assert_eq!(
                 keys(&fresh.members),
                 [ids(&base), keys(tx)].concat(),
                 "{row}: refetched snapshot complete and ordered"
+            );
+            let pair_receipt = d
+                .quiet(row, || p.receipt("pair"))
+                .unwrap()
+                .expect("old pair receipt present after recovery");
+            assert_eq!(
+                (
+                    pair_receipt.tx_seq,
+                    pair_receipt.event_seq,
+                    &pair_receipt.source_id
+                ),
+                (r.tx_seq, r.event_seq, &r.source_id),
+                "{row}: old pair receipt unchanged after recovery"
+            );
+            let pair_a = d.quiet(row, || p.read(&tx[0].source, 0, 64)).unwrap();
+            let pair_b = d.quiet(row, || p.read(&tx[1].source, 0, 64)).unwrap();
+            assert!(
+                pair_a.done && pair_a.bytes == b"pair a",
+                "{row}: old pair event 1 bytes intact"
+            );
+            assert!(
+                pair_b.done && pair_b.bytes == b"pair b",
+                "{row}: old pair event 2 bytes intact"
+            );
+            assert_eq!(
+                tx[0].digest,
+                sha(b"pair a"),
+                "{row}: old pair event 1 digest"
+            );
+            assert_eq!(
+                tx[1].digest,
+                sha(b"pair b"),
+                "{row}: old pair event 2 digest"
+            );
+            // Submit a fresh legitimate new command after recovery, read back its bytes,
+            // and distinguish it from earlier work (base[0] and pair).
+            let after_key = "after-partial-recovery";
+            let after_body = "fresh post-recovery payload";
+            let after = p.append(after_key, after_body, None).unwrap();
+            assert_ne!(
+                after.tx_seq, r.tx_seq,
+                "{row}: new tx_seq distinct from old pair tx"
+            );
+            assert_ne!(
+                after.event_seq, base[0].event_seq,
+                "{row}: new event_seq distinct from base[0]"
+            );
+            assert!(
+                tx.iter()
+                    .all(|m| m.event_seq != after.event_seq && m.source != after.source_id),
+                "{row}: new command distinct from old pair events"
+            );
+            let read_after = d
+                .quiet(row, || p.read(&after.source_id, 0, after_body.len() + 16))
+                .unwrap();
+            assert!(
+                read_after.done && read_after.bytes == after_body.as_bytes(),
+                "{row}: new command bytes read back intact"
+            );
+            assert_ne!(
+                read_after.bytes,
+                want_u.as_bytes(),
+                "{row}: new command bytes distinct from base[0]"
+            );
+            assert_ne!(
+                read_after.bytes, b"pair a",
+                "{row}: new command bytes distinct from pair a"
+            );
+            assert_ne!(
+                read_after.bytes, b"pair b",
+                "{row}: new command bytes distinct from pair b"
+            );
+            let tail = d
+                .quiet(row, || p.sync(&all, &fresh.watermark, BIG))
+                .unwrap();
+            assert!(
+                !tail.invalidated && tail.transactions.len() == 1,
+                "{row}: post-recovery sync emits only the new command"
+            );
+            assert_eq!(
+                keys(&tail.transactions[0]),
+                ids(std::slice::from_ref(&after)),
+                "{row}: post-recovery sync matches new receipt"
+            );
+            let final_snap = d.quiet(row, || p.snapshot(&all)).unwrap();
+            assert_eq!(
+                keys(&final_snap.members),
+                [ids(&base), keys(tx), ids(std::slice::from_ref(&after))].concat(),
+                "{row}: final snapshot ordered with base, old pair, and new command"
             );
         }
         "restore_epoch" | "takeover_id" | "principal" => {

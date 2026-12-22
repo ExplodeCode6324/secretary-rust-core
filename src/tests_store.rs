@@ -1062,12 +1062,62 @@ row! {
     // `backup::validate` reaches `missing_required_table` (after integrity, FK,
     // identity, event heads, and receipt checks pass) and returns Error::Domain.
     t01_10_format_floor_a06_open_missing_key_table_none_c_normal_wp04 => |n| {
-        let read_strict_tables = |dir: &Path| -> std::collections::BTreeSet<String> {
+        let read_strict_tables = |ws: &Path, dir: &Path| -> std::collections::BTreeSet<String> {
+            use std::os::unix::fs::MetadataExt;
+            let name = dir
+                .file_name()
+                .unwrap_or_else(|| panic!("{n}: domain dir missing name: {}", dir.display()));
+            assert_eq!(
+                dir.parent(),
+                Some(ws),
+                "{n}: domain dir {} must be direct child of workspace {}",
+                dir.display(),
+                ws.display()
+            );
+            let ws_meta = fs::symlink_metadata(ws)
+                .unwrap_or_else(|e| panic!("{n}: stat workspace {}: {e}", ws.display()));
+            assert!(
+                !ws_meta.file_type().is_symlink() && ws_meta.is_dir(),
+                "{n}: workspace {} must be a real directory (not a symlink)",
+                ws.display()
+            );
+            // Resolve only the verified test-owned workspace ancestor so macOS
+            // system aliases such as /var -> /private/var do not trigger
+            // SQLITE_OPEN_NOFOLLOW; the final domain dir and DB file are not
+            // canonicalized and remain strictly checked against symlinks.
+            let phys_ws = fs::canonicalize(ws)
+                .unwrap_or_else(|e| panic!("{n}: canonicalize workspace {}: {e}", ws.display()));
+            let phys_ws_meta = fs::symlink_metadata(&phys_ws)
+                .unwrap_or_else(|e| panic!("{n}: stat physical workspace {}: {e}", phys_ws.display()));
+            assert!(
+                !phys_ws_meta.file_type().is_symlink()
+                    && phys_ws_meta.is_dir()
+                    && (phys_ws_meta.dev(), phys_ws_meta.ino()) == (ws_meta.dev(), ws_meta.ino()),
+                "{n}: physical workspace {} mismatch with {}",
+                phys_ws.display(),
+                ws.display()
+            );
+            let phys_dir = phys_ws.join(name);
+            let dir_meta = fs::symlink_metadata(&phys_dir)
+                .unwrap_or_else(|e| panic!("{n}: stat domain dir {}: {e}", phys_dir.display()));
+            assert!(
+                !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
+                "{n}: domain dir {} must be a real directory (not a symlink)",
+                phys_dir.display()
+            );
+            let phys_db = phys_dir.join(DB);
+            let db_meta = fs::symlink_metadata(&phys_db)
+                .unwrap_or_else(|e| panic!("{n}: stat db {}: {e}", phys_db.display()));
+            assert!(
+                !db_meta.file_type().is_symlink() && db_meta.is_file(),
+                "{n}: database {} must be a regular file (not a symlink)",
+                phys_db.display()
+            );
             let ro = rusqlite::Connection::open_with_flags(
-                dir.join(DB),
+                &phys_db,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )
-            .unwrap_or_else(|e| panic!("{n}: readonly sqlite open {}: {e}", dir.display()));
+            .unwrap_or_else(|e| panic!("{n}: readonly sqlite open {}: {e}", phys_db.display()));
             ro.pragma_update(None, "trusted_schema", false).unwrap();
             ro.pragma_update(None, "query_only", true).unwrap();
             let mut stmt = ro
@@ -1106,7 +1156,7 @@ row! {
             "{n}: control initial heads"
         );
         drop(ctrl_store);
-        let ctrl_tables = read_strict_tables(&ctrl_fx.dir);
+        let ctrl_tables = read_strict_tables(ctrl_fx.ws.path(), &ctrl_fx.dir);
         assert_eq!(ctrl_tables.len(), 12, "{n}: control strict table count: {ctrl_tables:?}");
         assert_eq!(ctrl_tables, expected_required, "{n}: control strict table set");
         let ctrl_diag = inspect_start(&ctrl_fx.dir, StartMode::Reopen);
@@ -1131,7 +1181,7 @@ row! {
         probe::fail_next("omit_stream_grants");
         let (bad_store, _bad_creds) = Store::create(&bad_dir).expect("faulted create");
         drop(bad_store);
-        let bad_tables = read_strict_tables(&bad_dir);
+        let bad_tables = read_strict_tables(bad_ws.path(), &bad_dir);
         let missing_tables: Vec<String> = ctrl_tables.difference(&bad_tables).cloned().collect();
         let extra_tables: Vec<String> = bad_tables.difference(&ctrl_tables).cloned().collect();
         assert_eq!(bad_tables.len(), 11, "{n}: faulted strict table count: {bad_tables:?}");

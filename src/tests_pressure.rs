@@ -19,6 +19,8 @@
 use crate::trace::*;
 use crate::{Credentials, Error, Handle, Receipt, Recovery, Status, Store, probe};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1647,6 +1649,563 @@ fn witness_real_probe_below_h(d: &Dom, ev: &mut Ev, phase: &str) -> bool {
     ok
 }
 
+#[derive(Clone, Debug)]
+struct ObsFrame {
+    boot: String,
+    boot_idx: usize,
+    seg_seq: u64,
+    offset: u64,
+    len: usize,
+    is_pad: bool,
+    is_gap: bool,
+    detail_seq: Option<u64>,
+    stage: Option<String>,
+    operation: Option<String>,
+    tx_seq: Option<u64>,
+    event_seq: Option<u64>,
+    gap_lost: Option<u64>,
+    gap_known: Option<bool>,
+}
+
+fn scan_obs_frames(seg: &Segment, boot_idx: usize) -> Vec<ObsFrame> {
+    if seg.trusted == 0 {
+        assert_eq!(
+            seg.frames, 0,
+            "segment seq {} has frames without trusted bytes",
+            seg.seq
+        );
+        return Vec::new();
+    }
+    assert!(
+        seg.trusted >= HEADER as u64,
+        "segment seq {} trusted tail below header",
+        seg.seq
+    );
+    assert!(
+        seg.bytes <= VOLUME_LIMIT && seg.trusted <= seg.bytes,
+        "segment seq {} exceeds bounds",
+        seg.seq
+    );
+    let raw_file = std::fs::read(&seg.path)
+        .unwrap_or_else(|e| panic!("offline read-only read of segment seq {}: {e}", seg.seq));
+    assert!(
+        raw_file.len() as u64 == seg.bytes && seg.trusted <= raw_file.len() as u64,
+        "segment seq {} file length mismatch",
+        seg.seq
+    );
+    let mut out = Vec::new();
+    let mut off = HEADER as u64;
+    let mut count = 0u64;
+    while off < seg.trusted {
+        let start = off as usize;
+        assert!(
+            start + 4 <= seg.trusted as usize,
+            "truncated frame header at seq {}@{off}",
+            seg.seq
+        );
+        let len = u32::from_le_bytes(raw_file[start..start + 4].try_into().unwrap()) as usize;
+        assert!(
+            (OVERHEAD..=FRAME_LIMIT).contains(&len) && off + len as u64 <= seg.trusted,
+            "invalid frame length {len} at seq {}@{off}",
+            seg.seq
+        );
+        let frame = &raw_file[start..start + len];
+        assert!(
+            Sha256::digest(&frame[..len - 32])[..] == frame[len - 32..],
+            "frame checksum mismatch at seq {}@{off}",
+            seg.seq
+        );
+        let end = frame[4];
+        let index = u64::from_le_bytes(frame[21..29].try_into().unwrap());
+        let total = u64::from_le_bytes(frame[29..37].try_into().unwrap());
+        let digest = &frame[37..69];
+        let payload = &frame[69..len - 32];
+        assert!(
+            end == 1 && index == 0 && total == payload.len() as u64,
+            "unexpected multi-piece framing at seq {}@{off}",
+            seg.seq
+        );
+        assert!(
+            Sha256::digest(payload)[..] == *digest,
+            "payload digest mismatch at seq {}@{off}",
+            seg.seq
+        );
+        let is_pad = payload.len() >= 15
+            && &payload[..15] == br#"{"stage":"pad"}"#
+            && payload[15..].iter().all(|&b| b == b' ');
+        let val: Value = serde_json::from_slice(payload)
+            .unwrap_or_else(|e| panic!("parse frame json at seq {}@{off}: {e}", seg.seq));
+        let stage = val.get("stage").and_then(Value::as_str).map(str::to_owned);
+        let operation = val
+            .get("operation")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let is_gap = stage.as_deref() == Some("gap") || operation.as_deref() == Some("gap");
+        let detail_seq = val.get("detail_seq").and_then(Value::as_u64);
+        let tx_seq = val.get("tx_seq").and_then(Value::as_u64);
+        let event_seq = val.get("event_seq").and_then(Value::as_u64);
+        let gap_lost = if is_gap {
+            val.get("lost").and_then(Value::as_u64)
+        } else {
+            None
+        };
+        let gap_known = if is_gap {
+            val.get("known").and_then(Value::as_bool)
+        } else {
+            None
+        };
+        if !is_pad {
+            assert!(
+                detail_seq.is_some(),
+                "non-pad frame missing detail_seq at seq {}@{off}",
+                seg.seq
+            );
+        }
+        out.push(ObsFrame {
+            boot: seg.boot.clone(),
+            boot_idx,
+            seg_seq: seg.seq,
+            offset: off,
+            len,
+            is_pad,
+            is_gap,
+            detail_seq,
+            stage,
+            operation,
+            tx_seq,
+            event_seq,
+            gap_lost,
+            gap_known,
+        });
+        off += len as u64;
+        count += 1;
+    }
+    assert_eq!(
+        (off, count),
+        (seg.trusted, seg.frames),
+        "segment seq {} frame scan mismatch",
+        seg.seq
+    );
+    if seg.sealed {
+        assert_eq!(
+            seg.trusted + FOOTER as u64,
+            seg.bytes,
+            "sealed segment seq {} footer misplaced",
+            seg.seq
+        );
+        let seqs: Vec<u64> = out.iter().filter_map(|f| f.detail_seq).collect();
+        if let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) {
+            assert_eq!(
+                (seg.first, seg.last),
+                (Some(first), Some(last)),
+                "sealed segment seq {} footer sequence bounds mismatch",
+                seg.seq
+            );
+        }
+    }
+    out
+}
+
+/// Offline, read-only continuity proof over `d`'s real logs, independent of
+/// observer grants. Identifies the genuine fresh contiguous post-recovery
+/// range with explicit segment/frame/order/boot bounds and gap/unknown
+/// barriers, without extrapolating across boots or unconfirmed portions.
+#[allow(clippy::too_many_arguments)]
+fn audit_evidence_continuity(
+    ev: &mut Ev,
+    order: &str,
+    profile: Profile,
+    logs_first: bool,
+    initial_boot: &str,
+    post_boot: &str,
+    segs: &[Segment],
+    r0: &Receipt,
+    r5: &Receipt,
+) {
+    assert!(
+        !segs.is_empty(),
+        "continuity: domain has no observation segments"
+    );
+    assert_ne!(
+        initial_boot, post_boot,
+        "continuity: reopen must start a fresh boot"
+    );
+
+    let mut boot_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut next_boot_idx = 0usize;
+    let mut frames: Vec<ObsFrame> = Vec::new();
+    let mut barriers: Vec<Value> = Vec::new();
+    let mut seg_chain_ok: Vec<bool> = Vec::with_capacity(segs.len());
+    let mut prev_seg_seq: Option<u64> = None;
+    let mut prev_digest = String::new();
+    let mut prev_boot: Option<&str> = None;
+    let mut unsealed_segments = 0usize;
+    let mut prior_boot_segments = 0usize;
+
+    for seg in segs {
+        let boot_idx = *boot_map.entry(seg.boot.clone()).or_insert_with(|| {
+            let idx = next_boot_idx;
+            next_boot_idx += 1;
+            idx
+        });
+        let seq_ok = prev_seg_seq.is_none_or(|p| p.checked_add(1) == Some(seg.seq));
+        let link_ok = prev_seg_seq.is_none() || seg.previous == prev_digest;
+        let chain_ok = seq_ok && link_ok && seg.missing_before.is_none();
+        seg_chain_ok.push(chain_ok);
+        if !chain_ok {
+            barriers.push(json!({
+                "kind": "segment_chain_break",
+                "boot_idx": boot_idx,
+                "seg_seq": seg.seq,
+                "seq_contiguous": seq_ok,
+                "previous_hash_matches": link_ok,
+                "missing_before": seg.missing_before.is_some(),
+            }));
+        }
+        if let Some(pb) = prev_boot {
+            if pb != seg.boot {
+                barriers.push(json!({
+                    "kind": "boot_boundary",
+                    "from_boot_idx": boot_map[pb],
+                    "to_boot_idx": boot_idx,
+                    "seg_seq": seg.seq,
+                }));
+            }
+        }
+        if seg.boot != post_boot {
+            prior_boot_segments += 1;
+        }
+        if !seg.sealed || !seg.complete {
+            unsealed_segments += 1;
+            barriers.push(json!({
+                "kind": "unsealed_unconfirmed",
+                "boot_idx": boot_idx,
+                "seg_seq": seg.seq,
+                "sealed": seg.sealed,
+                "complete": seg.complete,
+                "trusted_bytes": seg.trusted,
+                "total_bytes": seg.bytes,
+            }));
+        }
+        let seg_frames = scan_obs_frames(seg, boot_idx);
+        for f in &seg_frames {
+            if f.is_gap {
+                barriers.push(json!({
+                    "kind": "gap_frame",
+                    "boot_idx": f.boot_idx,
+                    "seg_seq": f.seg_seq,
+                    "detail_seq": f.detail_seq,
+                    "lost": f.gap_lost,
+                    "known": f.gap_known,
+                }));
+            }
+        }
+        frames.extend(seg_frames);
+        prev_seg_seq = Some(seg.seq);
+        prev_digest = seg.digest.clone();
+        prev_boot = Some(seg.boot.as_str());
+    }
+
+    let initial_boot_idx = *boot_map
+        .get(initial_boot)
+        .expect("continuity: initial boot missing from observations");
+    let post_boot_idx = *boot_map
+        .get(post_boot)
+        .expect("continuity: post-recovery boot missing from observations");
+
+    let unsealed_in_initial = segs
+        .iter()
+        .any(|s| s.boot == initial_boot && !s.sealed && !s.complete && s.gap);
+    assert!(
+        unsealed_in_initial,
+        "continuity: initial boot must retain unsealed/unconfirmed tail"
+    );
+    let gap_frames_all: Vec<&ObsFrame> = frames.iter().filter(|f| f.is_gap).collect();
+    assert!(
+        !gap_frames_all.is_empty(),
+        "continuity: expected at least one proven gap frame"
+    );
+    assert!(
+        gap_frames_all
+            .iter()
+            .all(|f| f.detail_seq.is_some() && f.gap_lost.is_some_and(|l| l > 0)),
+        "continuity: proven gap frame must carry positive loss and detail_seq"
+    );
+
+    if logs_first {
+        assert!(
+            gap_frames_all.iter().any(|f| f.boot == initial_boot),
+            "continuity(logs_first): gap frame must appear in initial boot recovery segment"
+        );
+    } else {
+        assert!(
+            segs.iter()
+                .any(|s| s.boot == post_boot && !s.sealed && !s.complete && s.gap),
+            "continuity(business_first): post-reopen impaired segment must remain unsealed"
+        );
+        assert!(
+            gap_frames_all.iter().any(|f| f.boot == post_boot),
+            "continuity(business_first): gap frame must appear in post-boot recovery segment"
+        );
+    }
+
+    let last_bad_seg_in_post = segs
+        .iter()
+        .enumerate()
+        .filter(|(idx, s)| s.boot == post_boot && (!s.sealed || !s.complete || !seg_chain_ok[*idx]))
+        .map(|(_, s)| s.seq)
+        .max();
+    let last_gap_seq_in_post = frames
+        .iter()
+        .filter(|f| f.boot == post_boot && f.is_gap)
+        .map(|f| (f.seg_seq, f.detail_seq.expect("gap detail_seq")))
+        .max();
+
+    let mut range: Vec<&ObsFrame> = Vec::new();
+    let mut pad_frames = 0usize;
+    let mut pre_recovery_frames = 0usize;
+    for f in &frames {
+        if f.is_pad {
+            pad_frames += 1;
+            continue;
+        }
+        if f.boot != post_boot {
+            pre_recovery_frames += 1;
+            continue;
+        }
+        if last_bad_seg_in_post.is_some_and(|b| f.seg_seq <= b) {
+            pre_recovery_frames += 1;
+            continue;
+        }
+        if let Some((g_seg, g_seq)) = last_gap_seq_in_post {
+            let f_seq = f.detail_seq.expect("non-pad detail_seq");
+            if f.seg_seq < g_seg || (f.seg_seq == g_seg && f_seq <= g_seq) {
+                pre_recovery_frames += 1;
+                continue;
+            }
+        }
+        range.push(f);
+    }
+
+    assert!(
+        !range.is_empty(),
+        "continuity: fresh post-recovery contiguous range must be nonempty"
+    );
+    let first_f = range[0];
+    let last_f = *range.last().unwrap();
+    let first_seq = first_f.detail_seq.expect("first range detail_seq");
+    let last_seq = last_f.detail_seq.expect("last range detail_seq");
+
+    if logs_first {
+        assert_eq!(
+            first_seq, 1,
+            "continuity(logs_first): fresh boot must start at detail_seq 1"
+        );
+        assert_eq!(
+            (first_f.operation.as_deref(), first_f.stage.as_deref()),
+            (Some("lifecycle"), Some("startup")),
+            "continuity(logs_first): fresh range must start at startup"
+        );
+    } else {
+        let (_, g_seq) = last_gap_seq_in_post.expect("business_first gap barrier");
+        assert_eq!(
+            first_seq,
+            g_seq + 1,
+            "continuity(business_first): fresh range must begin immediately after gap barrier {g_seq}"
+        );
+        assert_eq!(
+            (first_f.operation.as_deref(), first_f.stage.as_deref()),
+            (Some("lifecycle"), Some("recovered")),
+            "continuity(business_first): fresh range must start at recovered"
+        );
+    }
+
+    for pair in range.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert_eq!(
+            a.boot, post_boot,
+            "continuity: range must not cross boot boundary"
+        );
+        assert_eq!(
+            b.boot, post_boot,
+            "continuity: range must not cross boot boundary"
+        );
+        assert!(
+            !a.is_gap && !b.is_gap && !a.is_pad && !b.is_pad,
+            "continuity: range contains barrier/pad"
+        );
+        let (sa, sb) = (a.detail_seq.unwrap(), b.detail_seq.unwrap());
+        assert_eq!(
+            sa.checked_add(1),
+            Some(sb),
+            "continuity: detail_seq break {sa} -> {sb}"
+        );
+        assert!(
+            a.seg_seq < b.seg_seq || (a.seg_seq == b.seg_seq && a.offset < b.offset),
+            "continuity: physical frame order regressed"
+        );
+    }
+
+    for (idx, seg) in segs.iter().enumerate() {
+        if seg.seq >= first_f.seg_seq && seg.seq <= last_f.seg_seq {
+            assert_eq!(
+                seg.boot, post_boot,
+                "continuity: range segment crossed boot"
+            );
+            assert!(
+                seg.sealed && seg.complete,
+                "continuity: range segment seq {} not sealed+complete",
+                seg.seq
+            );
+            assert!(
+                seg_chain_ok[idx],
+                "continuity: range segment seq {} chain broken",
+                seg.seq
+            );
+            if logs_first {
+                assert!(
+                    !seg.gap && seg.lost == 0,
+                    "continuity(logs_first): fresh segment must have zero loss"
+                );
+            }
+        }
+    }
+
+    let expected_span = last_seq
+        .checked_sub(first_seq)
+        .and_then(|d| d.checked_add(1))
+        .expect("span");
+    assert_eq!(
+        range.len() as u64,
+        expected_span,
+        "continuity: frame count {} != detail_seq span {expected_span}",
+        range.len()
+    );
+
+    let e0_in_initial = frames.iter().any(|f| {
+        f.boot == initial_boot
+            && f.operation.as_deref() == Some("append")
+            && f.tx_seq == Some(r0.tx_seq)
+            && f.event_seq == Some(r0.event_seq)
+    });
+    assert!(
+        e0_in_initial,
+        "continuity: pre-fault business commit e0 must appear in initial boot logs"
+    );
+    let e0_in_fresh = range.iter().any(|f| {
+        f.operation.as_deref() == Some("append")
+            && f.tx_seq == Some(r0.tx_seq)
+            && f.event_seq == Some(r0.event_seq)
+    });
+    assert!(
+        !e0_in_fresh,
+        "continuity: pre-fault e0 must be excluded from fresh post-recovery range"
+    );
+
+    let e5_frames: Vec<&ObsFrame> = range
+        .iter()
+        .copied()
+        .filter(|f| {
+            f.operation.as_deref() == Some("append")
+                && f.tx_seq == Some(r5.tx_seq)
+                && f.event_seq == Some(r5.event_seq)
+        })
+        .collect();
+    assert!(
+        !e5_frames.is_empty(),
+        "continuity: post-recovery commit e5 missing from fresh contiguous range"
+    );
+    let e5_first_seq = e5_frames.first().unwrap().detail_seq.unwrap();
+    let e5_last_seq = e5_frames.last().unwrap().detail_seq.unwrap();
+
+    let seg_notes: Vec<Value> = segs
+        .iter()
+        .enumerate()
+        .map(|(idx, seg)| {
+            let boot_idx = boot_map[&seg.boot];
+            let included = seg.seq >= first_f.seg_seq && seg.seq <= last_f.seg_seq;
+            let exclusion_reason = if seg.boot != post_boot {
+                Some("prior_boot")
+            } else if !seg.sealed || !seg.complete {
+                Some("unsealed_unconfirmed")
+            } else if !included {
+                Some("pre_recovery_segment")
+            } else if !logs_first && seg.gap {
+                Some("partial_gap_barrier_prefix_excluded")
+            } else {
+                None
+            };
+            json!({
+                "seg_seq": seg.seq,
+                "boot_idx": boot_idx,
+                "sealed": seg.sealed,
+                "complete": seg.complete,
+                "gap": seg.gap,
+                "lost": seg.lost,
+                "frames": seg.frames,
+                "trusted_bytes": seg.trusted,
+                "total_bytes": seg.bytes,
+                "first_detail_seq": seg.first,
+                "last_detail_seq": seg.last,
+                "chain_ok": seg_chain_ok[idx],
+                "missing_before": seg.missing_before.is_some(),
+                "included_in_fresh_range": included,
+                "exclusion_reason": exclusion_reason,
+            })
+        })
+        .collect();
+
+    ev.note(
+        "continuity",
+        json!({
+            "order": order,
+            "profile": match profile { Profile::Normal => "normal", Profile::Fixture => "fixture" },
+            "observer_grant_used": false,
+            "offline_read_only": true,
+            "initial_boot_idx": initial_boot_idx,
+            "post_boot_idx": post_boot_idx,
+            "segments_total": segs.len(),
+            "segments": seg_notes,
+            "barriers": barriers,
+            "fresh_range": {
+                "boot_idx": post_boot_idx,
+                "start_seg_seq": first_f.seg_seq,
+                "end_seg_seq": last_f.seg_seq,
+                "first_detail_seq": first_seq,
+                "last_detail_seq": last_seq,
+                "first_frame_offset": first_f.offset,
+                "last_frame_offset": last_f.offset,
+                "last_frame_len": last_f.len,
+                "frame_count": range.len(),
+                "detail_seq_span": expected_span,
+                "all_segments_sealed_complete": true,
+                "strictly_contiguous": true,
+                "crosses_boot": false,
+                "crosses_gap_or_unconfirmed": false,
+                "starts_at_stage": first_f.stage,
+            },
+            "progress": {
+                "e0_tx_seq": r0.tx_seq,
+                "e0_in_prior_boot": e0_in_initial,
+                "e0_in_fresh_range": e0_in_fresh,
+                "e5_tx_seq": r5.tx_seq,
+                "e5_event_seq": r5.event_seq,
+                "e5_in_fresh_range": true,
+                "e5_first_detail_seq": e5_first_seq,
+                "e5_last_detail_seq": e5_last_seq,
+                "e5_frame_count": e5_frames.len(),
+            },
+            "excluded_counts": {
+                "prior_boot_segments": prior_boot_segments,
+                "unsealed_segments": unsealed_segments,
+                "gap_frames": gap_frames_all.len(),
+                "pre_recovery_frames": pre_recovery_frames,
+                "pad_frames": pad_frames,
+            },
+        }),
+    );
+}
+
 /// F − W = L on the shared disk (calibrated on the exact same real `fstatvfs`
 /// batch via `Trace::witness_preflight`), then authoritative write loss
 /// overlaid, then both faults cleared in order.
@@ -1654,6 +2213,7 @@ fn evidence(name: &'static str, ev: &mut Ev) {
     let (tok, profile) = parse(name, "evidence_", &[&["logs_first", "business_first"]]);
     let logs_first = tok[0] == "logs_first";
     let mut d = Dom::new(profile);
+    let initial_boot = d.t().boot().to_string();
     let e = Dom::new(profile);
     assert_ne!(e.dir, d.dir, "healthy domain e must be distinct from d");
     let r0 = d.append("e0");
@@ -1800,10 +2360,22 @@ fn evidence(name: &'static str, ev: &mut Ev) {
         "fresh continuous log range"
     );
     observer(&d, ev);
+    let post_boot = d.t().boot().to_string();
     d.close();
     let after = catalog(&d.dir).expect("catalog");
     preserved(&before, &after, false);
     assert!(proven_gaps(&d.dir) > g0, "observation loss kept as a gap");
+    audit_evidence_continuity(
+        ev,
+        tok[0],
+        profile,
+        logs_first,
+        &initial_boot,
+        &post_boot,
+        &after,
+        &r0,
+        &r5,
+    );
     d.reopen();
     for (k, r) in [
         ("e0", r0),
