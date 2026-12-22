@@ -2,7 +2,7 @@
 
 [用例总则](index.zh-CN.md) · [English](foundation.en.md) · [首试](trial.zh-CN.md) · [续办](continuation.zh-CN.md)
 
-**WP04 仅定版[清单](decisions/WP04.zh-CN.md)列出的存储和观测部分。** 后续入口见[排期](routes.md)，产品未测。
+**已定版范围见 [WP04 存储与观测](decisions/WP04.zh-CN.md)和 [WP05 模型调用](decisions/WP05.zh-CN.md)。** 后续入口见[排期](routes.md)，产品未测。
 
 按总则逐条件展开。以下每节从合法样本开始，各行单独改变给定因素。还原使用隔离目录，所有故障只注入测试副本。
 

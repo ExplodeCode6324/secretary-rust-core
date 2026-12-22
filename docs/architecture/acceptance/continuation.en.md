@@ -1,8 +1,10 @@
-# WP03 candidate · Turn continuation and execution feedback
+# WP03 · Turn continuation and execution feedback
 
 [Case index](index.en.md) · [Architecture](../README.en.md) · [中文](continuation.zh-CN.md)
 
 Audit-derived scenarios, unexecuted. Start each row independently from its group baseline. Run each listed value, injection point and identity variant separately with other conditions fixed. Establish baseline reachability before flipping each guard. For each rejection verify absence of forbidden events, one success after repair and continued independent conversation. Replay committed commands with identical key and payload. Use a new command for changed intent and retain prior history.
+
+The [WP05 budget portions](decisions/WP05-B.en.md) of A3-16 and A3-17 are finalized. Confirm the rest by [stage](routes.md).
 
 ## A3 · Replan or end with unchanged claims
 

@@ -2,7 +2,9 @@
 
 [中文](black-box.zh-CN.md) · [Schedule](index.en.md) · [System tests](system-tests.en.md) · [Authorized projections](../contracts/fixture.en.md) · [Protocol](../contracts/client-api.en.md) · [Measurement](../contracts/measurement.en.md)
 
-Core owns production interfaces, log content, authorization and system acceptance. The independent repository `ExplodeCode6324/secretary-rust-benchmark` owns its issues, implementation, versions, execution, archives and grading. Preserve the old repository and issues for historical work. B01 and B02 here are new project keys distinct from WP01 incident IDs. Refer to actual issues by full repository and assigned number after publication.
+Core owns production interfaces, log content, authorization and system acceptance. The independent repository `ExplodeCode6324/secretary-rust-benchmark` owns its issues, implementation, versions, execution, archives and grading. Preserve the old repository and issues for historical work. B01 and B02 here are new project keys distinct from WP01 incident IDs.
+
+In the public repository [B01 #1](https://github.com/ExplodeCode6324/secretary-rust-benchmark/issues/1) owns infrastructure and [B02 #2](https://github.com/ExplodeCode6324/secretary-rust-benchmark/issues/2) depends on B01. Establish readiness from both revisions and integration records. Retain original private questions without redaction going forward. Publish only facilities, contracts and approved references. Keep questions, reference answers, logs containing questions and secrets in authorized private storage.
 
 ## Only two runner capabilities
 

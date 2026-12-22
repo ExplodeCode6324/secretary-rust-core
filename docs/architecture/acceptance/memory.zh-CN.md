@@ -2,7 +2,7 @@
 
 [用例总则](index.zh-CN.md) · [English](memory.en.md) · [观测口径](../contracts/measurement.zh-CN.md)
 
-**WP04 仅定版[清单](decisions/WP04.zh-CN.md)列出的存储和观测部分。** 后续入口见[排期](routes.md)，产品未测。
+**已定版范围见 [WP04 存储与观测](decisions/WP04.zh-CN.md)和 [WP05 模型调用](decisions/WP05.zh-CN.md)。** 后续入口见[排期](routes.md)，产品未测。
 
 ## T04 · WP12a → WP12b / M4 · N04 N14 N15 N20 N21 N22
 
