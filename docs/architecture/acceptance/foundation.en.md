@@ -2,7 +2,7 @@
 
 [Case rules](index.en.md) · [中文](foundation.zh-CN.md) · [Trial](trial.en.md) · [Continuation](continuation.en.md)
 
-**Only the storage and observation portions in the [WP04 inventory](decisions/WP04.en.md) are finalized.** Later entries follow the [schedule](routes.md). Product untested.
+**Finalized scope covers [WP04 storage and observation](decisions/WP04.en.md) and [WP05 calls](decisions/WP05.en.md).** Later entries follow the [schedule](routes.md). Product untested.
 
 Expand each condition under the common rules. Start each section with a legal sample, changing only the indicated factor per row. Restore in isolation and inject faults only into test copies.
 

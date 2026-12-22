@@ -2,7 +2,7 @@
 
 [English](fixture.en.md) · [场景总则](index.zh-CN.md) · [观测合同](../contracts/fixture.zh-CN.md) · [首试](trial.zh-CN.md)
 
-**WP04 仅定版[清单](decisions/WP04.zh-CN.md)列出的存储和观测部分。** 后续入口见[排期](routes.md)，产品未测。
+**已定版范围见 [WP04 存储与观测](decisions/WP04.zh-CN.md)和 [WP05 模型调用](decisions/WP05.zh-CN.md)。** 后续入口见[排期](routes.md)，产品未测。
 
 WP04 先验授权、日志和重开，WP05 加实际调用，WP06 三条首试随答留证。WP07 / M1 经外部最小桥接连通，M2–M4 在各模块接入时扩展。WP13 量开销和持续运行，WP14 比较时固定观测配置。
 

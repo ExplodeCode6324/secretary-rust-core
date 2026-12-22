@@ -2,7 +2,7 @@
 
 [中文](fixture.zh-CN.md) · [Case rules](index.en.md) · [Observation contract](../contracts/fixture.en.md) · [First trial](trial.en.md)
 
-**Only the storage and observation portions in the [WP04 inventory](decisions/WP04.en.md) are finalized.** Later entries follow the [schedule](routes.md). Product untested.
+**Finalized scope covers [WP04 storage and observation](decisions/WP04.en.md) and [WP05 calls](decisions/WP05.en.md).** Later entries follow the [schedule](routes.md). Product untested.
 
 WP04 starts with grants, logs and reopen. WP05 adds actual calls. Capture evidence alongside the three WP06 trials. Connect the minimal external bridge at WP07 / M1 and extend per module through M2–M4. WP13 measures overhead and sustained operation. Hold the observation profile fixed for WP14 comparisons.
 

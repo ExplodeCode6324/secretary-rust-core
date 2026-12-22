@@ -2,7 +2,9 @@
 
 [English](black-box.en.md) · [排期](index.zh-CN.md) · [系统验收](system-tests.zh-CN.md) · [授权投影](../contracts/fixture.zh-CN.md) · [协议](../contracts/client-api.zh-CN.md) · [计量](../contracts/measurement.zh-CN.md)
 
-Core 负责生产接口、日志内容、权限和本系统的验收。独立仓库 `ExplodeCode6324/secretary-rust-benchmark` 管自己的 Issue、实现、版本、运行、封存与评分。旧仓及旧单保留历史用途。本文的 B01、B02 是新仓工作代号，与 WP01 事故编号分开。实际发布后按完整仓库名和真实编号引用。
+Core 负责生产接口、日志内容、权限和本系统的验收。独立仓库 `ExplodeCode6324/secretary-rust-benchmark` 管自己的 Issue、实现、版本、运行、封存与评分。旧仓及旧单保留历史用途。本文的 B01、B02 是新仓工作代号，与 WP01 事故编号分开。
+
+公开仓的 [B01 #1](https://github.com/ExplodeCode6324/secretary-rust-benchmark/issues/1) 负责设施，[B02 #2](https://github.com/ExplodeCode6324/secretary-rust-benchmark/issues/2) 依赖 B01。以双仓版本和联验记录判断就绪。私有题库按原文私存，后续不做脱敏。公开仓仅存设施、合同和允许公开的索引，题目、参考答案、含题日志和密钥留在获权私域。
 
 ## 执行器只做两件事
 
