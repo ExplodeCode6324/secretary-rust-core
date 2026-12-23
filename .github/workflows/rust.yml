@@ -37,6 +37,10 @@ jobs:
               exit 1
             }
           done
+          grep -q '^tests_rotation::rotation_windows::.*: test$' "$RUNNER_TEMP/lib-tests" || {
+            echo "No tests registered for tests_rotation::rotation_windows (tests/unit/rotation_windows.rs)"
+            exit 1
+          }
           for file in tests/*.rs; do
             suite=$(basename "$file" .rs)
             cargo test --locked --test "$suite" -- --list > "$RUNNER_TEMP/$suite-tests"

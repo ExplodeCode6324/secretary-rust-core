@@ -29,27 +29,38 @@ ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324
 
 **Local integration snapshot.** `full-pre01` passed formatting, ordinary build, test compilation, strict all-target Clippy, [registration and grouping](../../../tests/README.md) on macOS arm64 with Rust 1.97.1. All 1,670 cases above passed, zero ignored, zero doc tests. Disposable domains only. Interruption used SIGKILL. Physical power loss and live models were untested. Evidence and initial failures were retained. The dedicated build directory was removed after checking the output manifest, SHA-256 `ed9fa6ec6699171d18d17c64dde9bbbd492429218091c8ba23c280fa78c574b8`. These results bind to the execution file manifest. The candidate commit requires separate validation.
 
-**All three timing predicates have direct witnesses.** The [dedicated tests](../../../tests/unit/rotation_windows.rs) controlled real volumes and queues with test-only synchronization. For 6741 and 6742, eleven variants each on initial and continued reads checked retry counts, targets and integrity. Failed initial proof returned no rows and reported loss. Failed continuation required resync. Subsequent observation and business writes succeeded. For 7720 both rotation and shutdown exercised successful and failed final gap writes. Only success acknowledged and sealed. Failure recorded loss and impairment without a clean seal. Recovery enabled another rotation. Reopening after shutdown verified the unconfirmed flag and a subsequent append. No transfer is needed for these three. Independent effects of count versus digest under truncation, clearing internal attempts during failed initial reads and abandonment at shutdown remain unproven.
+**All three timing predicates have direct witnesses.** The [dedicated tests](../../../tests/unit/rotation_windows.rs) controlled real volumes and queues with test-only synchronization. For 6741 and 6742, eleven variants each on initial and continued reads checked retry counts, targets and integrity. Failed initial proof returned no rows and reported loss. Failed continuation required resync. Subsequent observation and business writes succeeded. For 7720 both rotation and shutdown exercised successful and failed final gap writes. Only success acknowledged and sealed. Failure recorded loss and impairment without a clean seal. Recovery enabled another rotation. Reopening after shutdown verified the unconfirmed flag and a subsequent append. No transfer is needed for these three.
+
+**Structurally constrained, independent effects `UNKNOWN`.** These three remain with #12 WP04-C. Further checks could use read-only test probes without changing decisions or external results.
+
+- Truncation changes both frame count and digest. Observe the count mismatch short circuit. Rejection alone cannot separate their effects.
+- Clearing attempts on failed initial reads immediately precedes clearing events. Observe the empty attempts collection between those steps.
+- Abandonment after a failed shutdown gap write and writer teardown both release the active volume. Observe the abandonment call and active volume state before teardown.
 
 **Other limits.** a06 verified missing-table refusal. In-place repair of an existing store remains unproven. b25 lacks a real CAS reclamation or protection-loss trigger. WAL reclamation and cursor invalidation are adjacent controls only. b16.1 single-variable isolation remains `UNKNOWN` because withdrawal capability is checked first. These historical gaps have not transferred.
 
-**Isolated mutation checks.** The execution file manifests for `mutab01`, `mutcd01`, `muttrace01` and `mutextra01` match `full-pre01`. Each group ran one exact test name three times. The original passed, a single fault triggered a panic at the intended assertion, and the restored version passed. All 144 runs matched expectations. Groups count test–mutation pairs. One source change can exercise several entry points. Results apply only to these selected risks.
+**First candidate and required revisions.** [`5a482e9fe2347c64dab18f91569bec18e6782bc0`](https://github.com/ExplodeCode6324/secretary-rust-core/commit/5a482e9fe2347c64dab18f91569bec18e6782bc0) passed formatting, build, compilation, strict Clippy, registration and all tests in local `final01`. [Ubuntu and macOS CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51302871211) and local each passed 1,670/1,670 with zero ignored. The execution evidence in the independent review packet covered only the precommit snapshot and initial 48 mutation groups. agy recorded `PASS_PENDING_CI` independently, then verified the Claude Code advice and revised its verdict to `CHANGES_REQUIRED`.
+
+1. CI checked only the parent module, so removing the nested module could silently skip all six timing tests. The [new registration check](../../../.github/workflows/rust.yml) requires a nonempty `tests_rotation::rotation_windows::` listing. Align workflow and acceptance guidance. Case labels and comments distinguish entry points from predicates. Both entries exercise 6741 (`NotFound`) and 6742 (open-volume suffix).
+2. The seven original C groups missed merged risk classes. Nine more groups on isolated first-candidate copies all detected their faults. One f099 check covered an incompatible version. Three f105 checks covered a wrong-kind ID and uppercase digest on keyed frames and attempt mismatch on unkeyed frames. Two f113 checks covered another principal and a changed connection for the same principal. Three f121 checks via f112 and f118 covered reused or forged view IDs and spliced pages.
+
+**Isolated mutation checks.** The initial 48 groups (`mutab01`, `mutcd01`, `muttrace01`, `mutextra01`) and nine additional groups (`mutcdepth01`) match the `final01` execution file manifest. Each group ran one exact test name three times. The original passed, a single fault triggered a panic at the intended assertion, and the restored version passed. All 171 runs matched expectations. Groups count test–mutation pairs. One source change can exercise several entry points. Results apply only to these selected risks.
 
 | Scope | Detected / planned groups | Distinct source changes | Distinct full test names |
 | --- | ---: | ---: | ---: |
 | Fields A | 8/8 | 8 | 6 |
 | Fields B | 6/6 | 6 | 4 |
-| Fields C | 7/7 | 7 | 7 |
+| Fields C | 16/16 | 16 | 14 |
 | Fields D | 11/11 | 11 | 10 |
 | Trace timing | 16/16 | 10 | 6 |
-| Total | 48/48 | 42 | 33 |
+| Total | 57/57 | 51 | 40 |
 
 - Removing the inventory check let a swapped source with identical bytes through, caught by f031. Omitting visibility checks made f074 return `ResyncRequired` where `Denied` was required and let f144 reuse a watermark after withdrawal outside the filter. The host assignment check caught a call attributed to Master where Environment was required.
 - At both initial and continued reads, 6741 and 6742 caught suppressed legal retries and forbidden retries. At both rotation and shutdown, 7720 caught incorrect handling of successful and failed gap writes. Further checks detected omissions of the previous-volume link, prefix digest, success acknowledgment and missing-sequence update.
 
-Aggregate SHA-256 digests are `35683869c92bbfa6946c259eef912932488d83b7baa9bcbe3635c973fb45b058` for `mutations.tsv` and `01c3041f5bfa6e7d424ba7e7d052591d8a3c77070e2ae5f8766134f8c2b0622e` for `runs.sha256`. All mutations were confined to disposable copies.
+Aggregate SHA-256 digests are `0fd323adaedc6fbfc9a718352644571704a965c9c9b54b4ef6b96600dd688359` for `mutations.tsv` and `86cfb65fe16b887651b2c21efd2e057c456b82878ecb62e06d86c7fe275082f4` for `runs.sha256`. All mutations were confined to disposable copies.
 
-**Progress.** Local snapshot and targeted mutation checks are complete. Exact candidate retesting, independent review, both CI platforms and Master’s final review remain pending. See [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) for subsequent results.
+**Progress.** The revised commit requires local full retesting, independent delta review and both CI platforms before Master’s final review. No issues were transferred. See [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) for subsequent results.
 
 ---
 

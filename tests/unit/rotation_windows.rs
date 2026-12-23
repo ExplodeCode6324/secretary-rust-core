@@ -4,7 +4,7 @@
 //! - 6741/6742 `Proof::read`: seal and rename between listing and open. Only
 //!   `NotFound` on a listed `.open.trace` may retry the same-seq sealed name,
 //!   and the retried volume must pass every chain and prefix check. Both reader
-//!   entries are tested: initial `freeze` and `evidence_bound` continuation.
+//!   entries (`freeze`, `evidence_bound`) each exercise both 6741 and 6742.
 //! - 7720 writer finalization: a pending loss while the writer is healthy,
 //!   followed directly by rotation or shutdown. Gap written vs. gap write failed.
 //!
@@ -215,7 +215,7 @@ fn window(c: &Case, v: W, continuation: bool) {
         .t()
         .grant(&who, "s-window", "main", Capability::Observe)
         .must(c, "observe grant");
-    // 6742: the view, and the proof it pins, exist before the hook is armed.
+    // Continuation entry: the view and its pinned proof exist before arming.
     let first = continuation.then(|| d.store().evidence(&g, "", None, 1).must(c, "first page"));
     if let Some(p) = &first {
         ensure!(
@@ -283,7 +283,7 @@ fn window(c: &Case, v: W, continuation: bool) {
 
     let accepted = v == W::Ok;
     match (continuation, result) {
-        // 6741 initial freeze.
+        // Initial `freeze` entry (6741 and 6742 both apply).
         (false, Ok(p)) if accepted => ensure!(
             c,
             !p.gap && p.coverage == CoverageState::Complete && !p.rows.is_empty(),
@@ -300,7 +300,7 @@ fn window(c: &Case, v: W, continuation: bool) {
             p.coverage,
             p.rows.len()
         ),
-        // 6742 continuation.
+        // `evidence_bound` continuation entry (6741 and 6742 both apply).
         (true, Ok(p)) if accepted => {
             let f = first.as_ref().unwrap();
             ensure!(
@@ -338,7 +338,7 @@ fn trace_window_6741_6742_freeze_c_fixture_wp04() {
     let c = Case::new(
         "trace_window_6741_6742_freeze_c_fixture_wp04",
         Profile::Fixture,
-        "6741",
+        "6741_6742",
     );
     for v in WINDOW {
         window(&c, v, false);
@@ -350,7 +350,7 @@ fn trace_window_6741_6742_continuation_c_fixture_wp04() {
     let c = Case::new(
         "trace_window_6741_6742_continuation_c_fixture_wp04",
         Profile::Fixture,
-        "6742",
+        "6741_6742",
     );
     for v in WINDOW {
         window(&c, v, true);

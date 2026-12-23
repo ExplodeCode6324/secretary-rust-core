@@ -34,9 +34,9 @@ Read [Risk-based testing](../workflows/testing.md) and freeze expectations first
 
 ## 登记与运行 / Registration and execution
 
-先查名册。筛选结果为空也可能成功退出。CI 逐顶层库内测试模块和逐集成目标检查至少有一项测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
+先查名册。筛选结果为空也可能成功退出。CI 检查每个顶层库内测试模块和集成目标至少有一项测试，并单独检查嵌套模块 `tests_rotation::rotation_windows` 非空，避免父模块仍有用例时漏掉整组时序测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
 
-Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
+Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. It also checks that `tests_rotation::rotation_windows` is nonempty so other tests in its parent cannot mask the loss of the entire timing suite. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
 
 ```sh
 cargo build --locked

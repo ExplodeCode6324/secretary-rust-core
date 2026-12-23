@@ -39,7 +39,7 @@
 
 | Risk | Consequence | Minimum evidence |
 | --- | --- | --- |
-| R0 Invariant | Access, disclosure, transaction integrity, irreversible or duplicate effects, recovery consistency | Reproducible runs for each reachable critical risk. Check actual state, forbidden effects and recovery under success and failure. Include permissions, revocation and source visibility in observation. |
+| R0 Invariant | Access, disclosure, transaction integrity, irreversible or duplicate effects, recovery consistency | Reproducible runs for each reachable critical risk. Check actual state, forbidden effects and recovery under success and failure. Treat permissions, revocation and source visibility as R0 even in the observation layer. |
 | R1 Business correctness | Features, protocols, recoverable errors, model behavior | Exercise controls, key boundaries, invalid inputs, error handling and relevant system paths. Check fault isolation, subsequent progress and recovery. |
 | R2 Auxiliary | Display and telemetry with no effect on business, access or critical evidence | Inline assertions suffice. For predicates check both true and false. Record unevaluated short circuits separately. |
 
