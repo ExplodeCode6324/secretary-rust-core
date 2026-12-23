@@ -24,6 +24,7 @@ Secretary 是一位持续存在型的个人秘书。它通过唯一的主会话�
 - [#3：WP01 旧代码审计、历史故障与性能分析](https://github.com/ExplodeCode6324/secretary-rust-core/issues/3)：证据、问题与待决取舍。
 - [#4：WP02 目标架构、权威状态、状态机与不变量](https://github.com/ExplodeCode6324/secretary-rust-core/issues/4)：设计约束与架构决策。
 - [#5：WP03 实施排期、测试场景与后续 Issue 定版](https://github.com/ExplodeCode6324/secretary-rust-core/issues/5)：实现顺序、验收场景与里程碑。
+- [Rust 测试](tests/README.md)包含用例索引、登记方法和分组运行命令。
 
 README 概述产品目标；详细约束以对应工作项及其后续引用的仓库文档为准。
 
@@ -57,6 +58,7 @@ While Master is away, scheduled tasks and external state inputs can wake Secreta
 - [#3: WP01 code audit, historical failures, and performance analysis](https://github.com/ExplodeCode6324/secretary-rust-core/issues/3): evidence, findings, and pending tradeoffs.
 - [#4: WP02 architecture, state ownership, state machines, and invariants](https://github.com/ExplodeCode6324/secretary-rust-core/issues/4): design constraints and architectural decisions.
 - [#5: WP03 implementation sequencing, test scenarios, and follow-up issues](https://github.com/ExplodeCode6324/secretary-rust-core/issues/5): implementation order, acceptance scenarios, and milestones.
+- See [Rust tests](tests/README.md) for modules, registration and grouped commands.
 
 This README summarizes product goals. Detailed requirements live in the corresponding work items and the repository documents they subsequently reference.
 

@@ -4,6 +4,23 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+<a name="layout-09"></a>
+
+## 2026-12-23 · 集中管理 Rust 测试
+
+**上轮结论。** `cand08`（`0db60396d5186ac5e630389ebb9367b64003bede`）由本地 agy 独立留判后核实 Claude Code 的 10 项参考意见，结论 `PASS_PENDING_CI`。[双平台 CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51253691718) 与本机各通过 1,701/1,701。审阅范围、逐项处置和局限见 [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) 的该提交报告。第 2、7 项建议把满载淘汰和更多空白关联纳入登记集，本轮一并处理。此前 8 项公开接口补测单独计数。
+
+**[Master 的两项决定](#decisions-07)。** 字段归属由可信程序决定，尽量减少模型填写的字段名。风险分层只在 #12 试行。`cand08` 将 1,116 处列为关键路径相关，按合法对照、失败与非法输入核实际结果、禁止效果、无关进展和适用恢复。非关键遥测 11 处均见真、假，涉及诊断归并与显示 7 处、WAL 读者计时 3 处和提醒间隔 1 处。46/46 指 43 个位置上指定的 44 个关键方向与 2 个 WAL 遥测方向。全部关键位置的双值数为 806/1,116。
+
+**三处未实测条件仍属 #12 的 [WP04-C](../../architecture/acceptance/decisions/WP04-C.zh-CN.md)。** 按上轮复核第 3 项保留 `UNKNOWN`。以下是源码判断，影响观测证据的取得与连续性，不参与业务提交或授权。主复核据此接受残余风险。核对时 [#17](https://github.com/ExplodeCode6324/secretary-rust-core/issues/17) 和 [#24](https://github.com/ExplodeCode6324/secretary-rust-core/issues/24) 虽有相关联验，均无这三项的接手记录。
+
+- [6741、6742](../../../src/trace/volume.rs#L398) 同在列目录后、打开前恰好封卷改名的窗口。仅当打开报 `NotFound` 且原名以 `.open.trace` 结尾，才重试同启动、同序号的封卷文件，仍需核对链与前缀。取证失败时初读清空结果并标不连续，续读要求重新同步。
+- [7720](../../../src/trace.rs#L838) 对应待记丢帧、写者尚未受损且下一项恰为停机或轮换。补记成功才确认，失败则弃卷、记录缺失、标损，跳过正常封卷。此时序的两种结果均未直接触达。
+
+**增量计划与实施。** Master 要求仓库集中存放测试。执行代理把 19 个库内测试模块和 2 个辅助文件移至 `tests/unit/`，在 `src/lib.rs` 保留 `cfg(test)` 和模块全名。另将 Claude Code 编写的三份公开接口测试放入 [tests](../../../tests/README.md) 顶层，由 Cargo 独立发现。Claude Code 负责用例内路径与检查修订。登记与分组见 [CI](../../../.github/workflows/rust.yml)。保留历史记录中的原路径，按当时提交查阅。
+
+**预验收。** `pre01` 的三份集成文件需格式化，严格 Clippy 报分页测试常量断言。格式化后将 `usize::BITS >= 64` 移入编译期检查。私有运行器 `python3 -B "$R/layout09/run.py" pre02` 的格式、编译、全目标严格 Clippy、CI 登记脚本及文档测试均通过。库内 1,701 个全名及分组（36/1,503/157/5）不变，另登记 8 项集成测试（关联 1、分页 1、读取健康 6），共 1,709 项。定向通过 52/52，含重开 36、架构静态检查 7、字段源码自检 1、集成 8，0 忽略。下一步按测试入口在隔离域全跑，分别核对两个平台。新候选准确提交、全量验证与增量复核结论留在 PR #28。以上条件统计仅对应 `cand08`。
+
 <a name="marker-08"></a>
 
 ## 2026-12-23 · 第七个候选在调度验收时发现对象故障漏报

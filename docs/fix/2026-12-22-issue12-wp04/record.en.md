@@ -4,6 +4,23 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+<a name="layout-09"></a>
+
+## 2026-12-23 · Centralizing Rust tests
+
+**Previous review.** Local agy recorded an independent assessment of `cand08` (`0db60396d5186ac5e630389ebb9367b64003bede`) before checking all 10 Claude Code advisory points. The verdict was `PASS_PENDING_CI`. [Both CI platforms](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51253691718) and the local run each passed 1,701/1,701. The review for that commit in [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) gives scope, dispositions and limits. This revision addresses items 2 and 7 by registering capacity eviction and additional blank correlation cases. The earlier eight public API checks ran separately.
+
+**[Master’s decisions](#decisions-07).** Trusted code assigns fields and minimizes field names required from models. Risk tiers apply on trial to #12 only. For the 1,116 sites related to critical paths, `cand08` used legal controls, failures and invalid inputs to assess outcomes, prohibited effects, independent progress and applicable recovery. All 11 secondary telemetry sites showed both values. Seven concern diagnostic aggregation or display, three track WAL readers and one controls alert intervals. The 46/46 figure covers 44 selected critical directions and two WAL telemetry directions at 43 sites. Of all critical-related sites, 806/1,116 showed both values.
+
+**Three unobserved conditions remain with [WP04-C](../../architecture/acceptance/decisions/WP04-C.en.md) in #12.** Review item 3 retained `UNKNOWN`. The following source checks concern evidence availability and continuity. They do not decide business commits or authorization. The reviewer accepted that residual risk. At the time of checking, [#17](https://github.com/ExplodeCode6324/secretary-rust-core/issues/17) and [#24](https://github.com/ExplodeCode6324/secretary-rust-core/issues/24) covered related system checks but had no recorded handoff of these three sites.
+
+- [6741 and 6742](../../../src/trace/volume.rs#L398) concern a volume sealed and renamed between listing and opening. Only a `NotFound` error on a name ending in `.open.trace` permits retrying the sealed volume for the same boot and sequence. Chain and prefix checks still apply. Failed proof clears initial results and marks discontinuity, or requires resynchronization on continuation.
+- [7720](../../../src/trace.rs#L838) concerns pending loss when the writer is still unimpaired and the next task is shutdown or rotation. Success acknowledges the gap frame. Failure abandons the volume, records missing evidence and marks impairment, preventing a clean seal. Neither outcome was directly observed in that window.
+
+**Plan and execution.** Master requested one test directory. The executor moved 19 library test modules and two helpers to `tests/unit/`, keeping `cfg(test)` and full module names in `src/lib.rs`. Three Claude Code public API suites now live at the top level of [tests](../../../tests/README.md) for Cargo discovery. Claude Code handled test-side path and check changes. [CI](../../../.github/workflows/rust.yml) checks registration and groups. Historical records retain paths from their original commits.
+
+**Targeted verification.** In `pre01` the three integration files needed formatting, and strict Clippy flagged a constant pagination assertion. After formatting, `usize::BITS >= 64` became a compile-time check. The private runner `python3 -B "$R/layout09/run.py" pre02` passed formatting, compilation, strict all-target Clippy, the CI registration script and doc tests. The 1,701 library names and groups (36/1,503/157/5) were unchanged. Eight integration tests registered separately (correlation 1, pagination 1, reader health 6), for 1,709 total. The 52/52 targeted passes comprised 36 reopen, 7 static architecture checks, 1 field source check and 8 integrations, with 0 ignored. Next, run all groups in isolated domains and compare each platform. PR #28 will hold the exact candidate, full results and incremental verdict. Condition figures above apply only to `cand08`.
+
 <a name="marker-08"></a>
 
 ## 2026-12-23 · A missed object fault during acceptance of candidate seven

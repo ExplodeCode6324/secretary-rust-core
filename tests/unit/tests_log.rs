@@ -1,7 +1,7 @@
 //! WP04-B independent test-author cases: routes, dependencies, source
 //! permissions and read integrity. Rows of WP04-B.csv: b02–b06, b08–b15,
 //! b35–b36, plus a supplemental `b01 binary_fragment` check (`*_extra_wp04`,
-//! distinct from the CSV row already in `src/tests.rs`). Each CSV #[test] is
+//! distinct from the CSV row already in `tests/unit/tests.rs`). Each CSV #[test] is
 //! named from its first nine columns (lowercase, '-' → '_'); no suffixes, so
 //! the template name is the runnable name.
 //!

@@ -4010,7 +4010,7 @@ fn f3_csv_309_reconciliation_and_traceability() {
         .join("docs/architecture/acceptance/decisions/WP04-fields.csv");
     let csv = std::fs::read_to_string(&csv_path).expect("read WP04-fields.csv");
     let self_src = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tests_field_c.rs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/unit/tests_field_c.rs"),
     )
     .expect("read tests_field_c.rs");
 

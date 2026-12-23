@@ -26,27 +26,38 @@ jobs:
         run: |
           # A libtest filter matching zero tests also exits successfully.
           cargo test --locked --lib -- --list > "$RUNNER_TEMP/lib-tests"
-          for file in src/tests_pressure.rs src/tests_lockloss.rs; do
+          for file in tests/unit/tests_pressure.rs tests/unit/tests_lockloss.rs \
+                      tests/correlation.rs tests/pagination.rs tests/reader_health.rs; do
             test -s "$file" || { echo "Missing $file"; exit 1; }
           done
-          for file in src/tests.rs src/tests_*.rs; do
+          for file in tests/unit/tests.rs tests/unit/tests_*.rs; do
             module=$(basename "$file" .rs)
             grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
               echo "No tests registered for $file"
               exit 1
             }
           done
+          for file in tests/*.rs; do
+            suite=$(basename "$file" .rs)
+            cargo test --locked --test "$suite" -- --list > "$RUNNER_TEMP/$suite-tests"
+            grep -q ': test$' "$RUNNER_TEMP/$suite-tests" || {
+              echo "No tests registered for $file"
+              exit 1
+            }
+          done
       - name: Reopen before other system paths
         run: |
-          cargo test --locked -- tests:: _a22_ _a20_ _a14_ _b01_ \
+          cargo test --locked --lib -- tests:: _a22_ _a20_ _a14_ _b01_ \
             --skip tests_pressure:: --skip tests_lockloss::
       - name: Remaining tests except the two exclusive groups
         run: |
-          cargo test --locked -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
+          cargo test --locked --lib -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
             --skip tests_pressure:: --skip tests_lockloss::
+          cargo test --locked --test '*'
+          cargo test --locked --doc
       - name: Same-disk pressure
         run: |
-          cargo test --locked -- tests_pressure:: --skip tests_lockloss:: --test-threads=1
+          cargo test --locked --lib -- tests_pressure:: --skip tests_lockloss:: --test-threads=1
       - name: Writer lock loss
         run: |
-          cargo test --locked -- tests_lockloss:: --test-threads=1
+          cargo test --locked --lib -- tests_lockloss:: --test-threads=1

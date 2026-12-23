@@ -20,6 +20,7 @@ pub use application::{Handle, Store};
 pub use types::{Credentials, Error, Page, Receipt, ReceiptOutcome, Recovery, SourceId, Status};
 
 #[cfg(test)]
+#[path = "../tests/unit/probe.rs"]
 mod probe;
 // Composition root. The application and domain never import the backend.
 impl Store {
@@ -36,42 +37,61 @@ impl Store {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/tests.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "../tests/unit/tests_backup.rs"]
 mod tests_backup;
 #[cfg(test)]
+#[path = "../tests/unit/tests_cas.rs"]
 mod tests_cas;
 #[cfg(test)]
+#[path = "../tests/unit/tests_damage.rs"]
 mod tests_damage;
 #[cfg(test)]
+#[path = "../tests/unit/tests_diag.rs"]
 mod tests_diag;
 #[cfg(test)]
+#[path = "../tests/unit/tests_field_a.rs"]
 mod tests_field_a;
 #[cfg(test)]
+#[path = "../tests/unit/tests_field_b.rs"]
 mod tests_field_b;
 #[cfg(test)]
+#[path = "../tests/unit/tests_field_c.rs"]
 mod tests_field_c;
 #[cfg(test)]
+#[path = "../tests/unit/tests_field_d.rs"]
 mod tests_field_d;
 #[cfg(test)]
+#[path = "../tests/unit/tests_lockloss.rs"]
 mod tests_lockloss;
 #[cfg(test)]
+#[path = "../tests/unit/tests_log.rs"]
 mod tests_log;
 #[cfg(test)]
+#[path = "../tests/unit/tests_pages.rs"]
 mod tests_pages;
 #[cfg(test)]
+#[path = "../tests/unit/tests_pressure.rs"]
 mod tests_pressure;
 #[cfg(test)]
+#[path = "../tests/unit/tests_queue.rs"]
 mod tests_queue;
 #[cfg(test)]
+#[path = "../tests/unit/tests_rotation.rs"]
 mod tests_rotation;
 #[cfg(test)]
+#[path = "../tests/unit/tests_static.rs"]
 mod tests_static;
 #[cfg(test)]
+#[path = "../tests/unit/tests_store.rs"]
 mod tests_store;
 #[cfg(test)]
+#[path = "../tests/unit/tests_trace.rs"]
 mod tests_trace;
 #[cfg(test)]
+#[path = "../tests/unit/tests_withdraw.rs"]
 mod tests_withdraw;
 
 macro_rules! observe {

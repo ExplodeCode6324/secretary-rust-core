@@ -3,7 +3,7 @@
 //! Covers cases.en.md §1 (sample S and frozen expectations), §5 (private
 //! per-attempt evidence) and the §2/§4 SIGKILL child protocol. No production
 //! types appear here. This module has no #[test] of its own; every test lives
-//! in `src/tests.rs` and is a frozen case.
+//! in `tests/unit/tests.rs` and is a frozen case.
 //!
 //! Environment variables (all optional):
 //! - `WP04_TEST_ROOT`: an existing absolute directory for per-attempt

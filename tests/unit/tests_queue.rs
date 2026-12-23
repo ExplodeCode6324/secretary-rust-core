@@ -2,7 +2,7 @@
 //! a08 (non-lockloss), a09, d01, d02, d03 (non-lockloss), d05,
 //! plus system `stop` (graceful + forced SIGKILL) and system `pressure` (queue + WAL).
 //!
-//! Actual writer lock-loss tests live exclusively in `src/tests_lockloss.rs`.
+//! Actual writer lock-loss tests live exclusively in `tests/unit/tests_lockloss.rs`.
 #![allow(clippy::bool_assert_comparison)]
 
 use crate::diagnostics::State;
@@ -2607,7 +2607,7 @@ fn system_queue_pressure_and_wal_c_normal_wp04() {
 
     // Part 2: Parallel slow reader pinned at snapshot_read + sustained writes ->
     // Normal -> Limited -> Backoff -> release -> Normal (list quota restored).
-    // Note: full b28-b29 WAL state-machine matrix lives in `src/tests_pages.rs`.
+    // Note: full b28-b29 WAL state-machine matrix lives in `tests/unit/tests_pages.rs`.
     let (pin_tx, pin_rx) = mpsc::channel::<()>();
     let (rel_tx, rel_rx) = mpsc::channel::<()>();
     let dir_r = dom.dir.clone();
