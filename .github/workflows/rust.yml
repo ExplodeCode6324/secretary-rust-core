@@ -1,0 +1,67 @@
+name: Rust
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  correctness:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustc --version --verbose
+      - run: cargo build --locked
+      - name: Check test registration
+        run: |
+          # A libtest filter matching zero tests also exits successfully.
+          cargo test --locked --lib -- --list > "$RUNNER_TEMP/lib-tests"
+          for file in tests/unit/tests_pressure.rs tests/unit/tests_lockloss.rs \
+                      tests/correlation.rs tests/pagination.rs tests/reader_health.rs; do
+            test -s "$file" || { echo "Missing $file"; exit 1; }
+          done
+          for file in tests/unit/tests.rs tests/unit/tests_*.rs; do
+            module=$(basename "$file" .rs)
+            grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
+              echo "No tests registered for $file"
+              exit 1
+            }
+          done
+          grep -q '^tests_rotation::rotation_windows::.*: test$' "$RUNNER_TEMP/lib-tests" || {
+            echo "No tests registered for tests_rotation::rotation_windows (tests/unit/rotation_windows.rs)"
+            exit 1
+          }
+          for file in tests/*.rs; do
+            suite=$(basename "$file" .rs)
+            cargo test --locked --test "$suite" -- --list > "$RUNNER_TEMP/$suite-tests"
+            grep -q ': test$' "$RUNNER_TEMP/$suite-tests" || {
+              echo "No tests registered for $file"
+              exit 1
+            }
+          done
+      - name: Reopen before other system paths
+        run: |
+          cargo test --locked --lib -- tests:: _a22_ _a20_ _a14_ _b01_ \
+            --skip tests_pressure:: --skip tests_lockloss::
+      - name: Remaining tests except the two exclusive groups
+        run: |
+          cargo test --locked --lib -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
+            --skip tests_pressure:: --skip tests_lockloss::
+          cargo test --locked --test '*'
+          cargo test --locked --doc
+      - name: Same-disk pressure
+        run: |
+          cargo test --locked --lib -- tests_pressure:: --skip tests_lockloss:: --test-threads=1
+      - name: Writer lock loss
+        run: |
+          cargo test --locked --lib -- tests_lockloss:: --test-threads=1

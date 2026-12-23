@@ -2,7 +2,9 @@
 
 [中文](WP04-conditions.zh-CN.md) · [Pairs](WP04-conditions.csv) · [A Storage](WP04-A.en.md) · [B Log](WP04-B.en.md) · [C Observation](WP04-C.en.md) · [D Application](WP04.en.md) · [Fields](WP04-fields.en.md) · [System paths](../system-tests.en.md)
 
-Use WP02 v7 `c6eac53` and this batch's contracts. **All NOT_TESTED.** Design reproducible pairs first and check actual evaluation on the Rust candidate. Input counts cannot tell which conditions have been tested.
+**Scope.** WP04 and later packages referencing this page use [Risk-based testing](../../../../workflows/testing.md) for execution and acceptance. The original template index and targeted evidence methods follow. Apply the detailed procedure to decisions selected for independent influence checks.
+
+Use WP02 v7 `c6eac53` and this batch's contracts. **All cases were NOT_TESTED at the time of the original design.** Design reproducible pairs first and check actual evaluation on the Rust candidate. Input counts cannot tell which conditions have been tested.
 
 ## Retrieve both inputs by ID
 

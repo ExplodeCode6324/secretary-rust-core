@@ -12,9 +12,9 @@
 
 ### 主复核顺序
 
-计划、候选及每次增量复核均按以下顺序执行，直至 Master 修改流程。调度者与实施者不能担任本轮复核者。两次审阅使用同一份版本化材料。
+计划、候选及每次增量复核均按以下顺序执行，直至 Master 修改流程。调度者与实施者不能担任本轮独立复核者。参考与主复核使用同一份版本化材料。
 
-1. 先请 Claude Code 复核。只将其意见作为参考，暂存在本轮独立审阅材料之外。若调用失败、拒答或未完成，记录首错和缺失范围，能恢复时重试。仍不可用时如实交给 agy，缺失意见不算通过或阻断。
+1. 先请 Claude Code 另开只读会话提供参考。若它参与编写测试，向 agy 披露作者身份，参考意见无独立复核或放行权。只将其意见作为参考，暂存在本轮独立审阅材料之外。若调用失败、拒答或未完成，记录首错和缺失范围，能恢复时重试。仍不可用时如实交给 agy，缺失意见不算通过或阻断。
 2. 本地 agy 在独立会话核对要求、实际差异、调用方、验证证据及缺口。先保存自己的发现、证据和初步结论，再读取本轮 Claude 意见。不要提前把参考意见放进送审提交、记录或 PR 正文。复核须说明变更解决的具体问题，检查能否删减或复用，以及是否增加耦合、破坏唯一权威或妨碍恢复。
 3. agy 逐条核实参考意见，说明采纳、部分采纳或不采纳的证据与理由。拒答、警告或推测本身不能证明产品缺陷。仅 agy 的综合结论决定复核是否通过。若主复核不可用，保留进度并报 Master，不能用 Claude 结论替代。
 
@@ -22,7 +22,7 @@
 
 **处理意见。** 按轮记录独立 reviewer 实际查阅的材料、准确版本、发现、采纳或异议及依据。CHANGES_REQUIRED 需解决后回审，PASS_PENDING_CI 需补齐该候选实际要求的 CI；实施后追加提交需将对应变化重新送审。候选提交、目标分支或工作范围变化时，重新核对受影响的复核结论、验收条件和授权范围。
 
-**验证范围。** 使用当前 issue 和已批准计划规定的实际验证入口。审计、设计和计划类任务核对来源、准确版本、需求与责任域覆盖、证据与结论对应、文档链接和中英文一致性；必要测量按[常规开发](development.md)执行。没有现成文档检查命令时，记录实际完成的文档校核及结果，不为审计或文档任务增加编译、文档工具建设或模型实验前置。CI 以目标分支和本轮任务实际要求为准。
+**验证范围。** 按[分层测试](testing.md)核风险分级、类型依据的适用边界、关键失败及禁止效果、合并后的检错证据和实试缺口。使用当前 issue 和已批准计划规定的实际验证入口。审计、设计和计划类任务核对来源、准确版本、需求与责任域覆盖、证据与结论对应、文档链接和中英文一致性；必要测量按[常规开发](development.md)执行。没有现成文档检查命令时，记录实际完成的文档校核及结果，不为审计或文档任务增加编译、文档工具建设或模型实验前置。CI 以目标分支和本轮任务实际要求为准。
 
 **交付。** 在 [docs/fix](../docs/fix/README.md) 的本轮中英文记录中留下准确版本或可定位提交的 PR 链接、覆盖范围、验证证据、遗留风险与结论，核对受影响的现行中英文文档已同步，以及 `docs/fix/README.md` 状态无过时活动条目。设计文档位于 `docs/design-cn/` 与 `docs/design-en/`，工程入口与工作流可在同一文件包含对应中英文，具体规则见 [AGENTS.md](../AGENTS.md)。交 Master 的报告列出 PR、当前 SHA、实际改动、主要修订、验证结果及待决定项。
 
@@ -46,9 +46,9 @@
 
 ### Primary review sequence
 
-Apply this sequence to plans, candidates and each delta until Master changes the workflow. Reviewers must be independent of coordination and implementation for this round. Give both reviewers the same versioned materials.
+Apply this sequence to plans, candidates and each delta until Master changes the workflow. The independent reviewer must have no coordination or implementation role in this round. Give the adviser and reviewer the same versioned materials.
 
-1. Ask Claude Code for advisory review first. Keep its findings outside the independent review packet. For failed calls, refusals or incomplete responses, preserve the first failure and missing scope and retry recoverable errors. If unavailable, disclose that gap to agy. Missing advice neither passes nor blocks review.
+1. Ask Claude Code for advice in a fresh read-only session first. Disclose any test authorship to agy. Advice has no independent review or approval authority. Keep its findings outside the independent review packet. For failed calls, refusals or incomplete responses, preserve the first failure and missing scope and retry recoverable errors. If unavailable, disclose that gap to agy. Missing advice neither passes nor blocks review.
 2. Local agy independently checks requirements, actual changes, callers, evidence and gaps in a separate session. Save its own findings, evidence and preliminary verdict before disclosing this round’s Claude advice. Keep that advice out of the candidate, records and PR description until then. Identify the concrete need, opportunities for deletion or reuse, and risks of coupling, competing authorities or blocked recovery.
 3. agy verifies each advisory finding and explains acceptance, partial acceptance or rejection with evidence. A refusal, warning or conjecture alone cannot establish a product defect. Only the consolidated agy verdict controls review acceptance. If primary review is unavailable, preserve progress and notify Master. Claude cannot substitute.
 
@@ -56,7 +56,7 @@ Apply this sequence to plans, candidates and each delta until Master changes the
 
 **Handling findings.** Record each reviewer's actually inspected material, exact versions, findings, acceptance or disagreement, and rationale. Resolve CHANGES_REQUIRED findings and return them for review. For PASS_PENDING_CI, complete the CI actually required for that candidate. Send the corresponding changes for renewed review after additional implementation commits. When the candidate commit, target branch, or work scope changes, recheck affected review conclusions, acceptance criteria, and authorization scope.
 
-**Verification scope.** Use actual verification entry points required by the current issue and approved plan. For audit, design, and planning tasks, check sources, exact versions, requirement and responsibility coverage, correspondence between evidence and conclusions, document links, and Chinese/English consistency. Perform necessary measurements under [regular development](development.md). If no documentation-check command exists, record the document checks actually performed and their results; do not add compilation, documentation-tool development, or model experiments as prerequisites for audit or documentation tasks. Apply only the CI required by the target branch and current task.
+**Verification scope.** Follow [Risk-based testing](testing.md) to check risk tiers, limits of type arguments, critical failures and forbidden effects, detection after consolidation and gaps in actual trials. Use actual verification entry points required by the current issue and approved plan. For audit, design, and planning tasks, check sources, exact versions, requirement and responsibility coverage, correspondence between evidence and conclusions, document links, and Chinese/English consistency. Perform necessary measurements under [regular development](development.md). If no documentation-check command exists, record the document checks actually performed and their results; do not add compilation, documentation-tool development, or model experiments as prerequisites for audit or documentation tasks. Apply only the CI required by the target branch and current task.
 
 **Delivery.** In the round's corresponding Chinese and English records in [docs/fix](../docs/fix/README.md), preserve exact versions or a PR link identifying the commit, coverage, verification evidence, remaining risks, and conclusions. Check that affected current Chinese and English documents match and that `docs/fix/README.md` contains no obsolete active entries. Design documents belong in `docs/design-cn/` and `docs/design-en/`; engineering entry documents and workflows may contain corresponding Chinese and English sections in the same file, as specified in [AGENTS.md](../AGENTS.md). Report the PR, current SHA, actual changes, major revisions, verification results, and outstanding decisions to Master.
 

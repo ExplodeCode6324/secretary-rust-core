@@ -55,3 +55,15 @@
 | Detail | domain_id ID, restore_epoch N, takeover_id ID, boot_id ID, detail_seq Seq, schema_version Pos, module Enum, kind Enum, stage Enum, observed_at Utc, elapsed_ms N, correlation_id ID, parents [Ref], scope Ref, dependencies [SourceSpan], provenance Ref, commit Ref?, output Ref? | 事务外也要固定来源闭包或无依赖证明。证明不全禁止披露，仅保留安全的缺证状态 |
 | TraceView | view_id ID, principal Ref, grant_rev Pos, visibility_epoch ID, filter Digest, bounds Ref, position Ref, coverage Ref, identity_map Ref | 继承域、接管和恢复代。内部位置与身份映射分页保存，令牌对外不透明。换视图不得按旧键拼接 |
 | TraceIdentity | view_id ID, boot_id ID, detail_seq Seq, detail_id ID | 同一视图按启动和序号唯一映射随机身份。仅对获权行分配。内部键不出域。断线续用，映射丢失则重取视图，禁止把跨视图记录相加 |
+
+<a name="host-field-assignment"></a>
+
+## 宿主怎样分配字段
+
+后续模块和客户端接入时，宿主程序按已认证的连接、持久状态和调用位置确定字段归属。程序自行填写能确定的字段名和值，设计工具参数时尽量减少模型必须输出的字段名。模型只提供任务所需的内容、语义判断或从获权候选中作出的选择。程序校验选择并写入相应字段。即使正文含有同名字段，也不能据此设置命令键、关联标识、会话、主体、能力或范围。
+
+- 首次使用时，宿主按调用位置把文本绑定到具体类型。域内按主体分配非空的 `Command.command_id`。事件可由宿主指定非空白的 `Event.correlation_id`，省略时由程序生成。其他类型的标识即使字节相同也不影响这两个标签的分配。不得据此查找来源、建立引用或授予访问权。
+- 绑定后沿用原命令键和意图，核对原件及其关联。重放、冲突、外键和访问权限仍按各自规则验证。按关联标识筛选只返回原已获权的记录。
+- 只有受信宿主可签发 Grant。主体、会话和范围由宿主按已核验的上下文分别填写。签发时允许形状合法的同字节文本。使用时核对原连接上登记的完整授权和该操作的权限，并核对适用的主体、范围和对象绑定。签发成功不能代替使用时的检查。会话投题仍须绑定指定会话，篡改或撤销的授权不得沿用。
+
+[字段验收](../acceptance/decisions/WP04-fields.zh-CN.md)区分首次分配、已绑定值的改写和授权使用。WP05 核对编码后的模型请求，WP06 核对工具入参到命令的映射，WP07 核对客户端解码与连接绑定。各阶段检查程序可填写的字段没有转嫁给模型，伪造的元数据不能改变实际绑定。
