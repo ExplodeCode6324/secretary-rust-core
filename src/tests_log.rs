@@ -4377,6 +4377,109 @@ case!(
     }
 );
 
+// Task-wide listing authorized only through an execution grant must emit only
+// granted executions, including across the 128-row keyset scan chunk.
+case!(
+    t12_01_cardinality_b18_log_list_task_none_c_normal_exec_only_extra_wp04,
+    |r| {
+        let (_dir, store, creds) = r.domain("d");
+        let f = load(&store, &creds);
+        let ts = |t: &str, e: Option<&str>| Stream::Task {
+            task: t.into(),
+            execution: e.map(Into::into),
+        };
+        let (all, e1, e2, other) = (
+            ts("t1", None),
+            ts("t1", Some("e1")),
+            ts("t1", Some("e2")),
+            ts("t2", None),
+        );
+        let by = |s: &Stream| Filter {
+            stream: Some(s.clone()),
+            ..Default::default()
+        };
+        // Seed: 130 E2 rows first (fills a whole scan chunk), then 2 E1 rows.
+        f.g.set_stream(&e1, true).unwrap();
+        f.g.set_stream(&e2, true).unwrap();
+        f.g.set_stream(&ts("t2", Some("x")), true).unwrap();
+        let append = |s: &Stream, key: String, n: usize| {
+            let es: Vec<Entry> = (0..n)
+                .map(|i| Entry {
+                    stream: s.clone(),
+                    ..Entry::main(format!("{key}-{i}"))
+                })
+                .collect();
+            store.append_events(&creds.p, &key, &es).unwrap()
+        };
+        for b in 0..13 {
+            append(&e2, format!("e2-{b}"), 10);
+        }
+        append(&ts("t2", Some("x")), "t2x".into(), 3);
+        append(&e1, "e1-0".into(), 2);
+        f.g.set_stream(&ts("t2", Some("x")), false).unwrap();
+
+        // Collect (event_seq, stream) over every page; check no duplicates.
+        let seen = |s: &Stream, limit: usize| -> Result<Vec<(u64, Stream)>, Error> {
+            let mut out = Vec::new();
+            for page in list_all(&f.p, &by(s), limit)? {
+                out.extend(page.members.into_iter().map(|m| (m.event_seq, m.stream)));
+            }
+            let mut seqs: Vec<u64> = out.iter().map(|x| x.0).collect();
+            seqs.dedup();
+            assert_eq!(seqs.len(), out.len(), "duplicate member across pages");
+            assert!(seqs.windows(2).all(|w| w[0] < w[1]), "non-monotonic");
+            Ok(out)
+        };
+        // Control with both executions granted: everything in t1, nothing from t2.
+        let both = seen(&all, 500).unwrap();
+        assert_eq!(both.len(), 132, "control t1 count");
+        assert!(both.iter().all(|(_, s)| *s == e1 || *s == e2));
+
+        // Revoke E2: only E1 remains, for every page size crossing the chunk.
+        f.g.set_stream(&e2, false).unwrap();
+        let s0 = store.status().unwrap();
+        for limit in [1usize, 2, 7, 128, 129, 500] {
+            let got = seen(&all, limit).unwrap();
+            let streams: Vec<&Stream> = got.iter().map(|x| &x.1).collect();
+            assert_eq!(
+                streams,
+                vec![&e1, &e1],
+                "limit {limit}: unauthorized or dropped rows {got:?}"
+            );
+        }
+        // Direct E2 and an unrelated task stay denied on every read entry.
+        fails!(f.p.list(&by(&e2), 10, None), Error::Denied);
+        fails!(store.task_reader(&creds.p, &e2, &[]), Error::Denied);
+        fails!(f.p.list(&by(&other), 10, None), Error::Denied);
+        unchanged(&store, &s0, "exec-only listing and denials");
+
+        // Revoke the last execution grant: task-wide listing is denied.
+        f.g.set_stream(&e1, false).unwrap();
+        fails!(f.p.list(&by(&all), 10, None), Error::Denied);
+        fails!(f.p.list(&by(&e1), 10, None), Error::Denied);
+
+        // Unrelated progress: Main stays listable and appendable.
+        let main_before = f.p.list(&Filter::default(), 500, None).unwrap().total;
+        f.p.append("c_after", u(), None).unwrap();
+        assert_eq!(
+            f.p.list(&Filter::default(), 500, None).unwrap().total,
+            main_before + 1
+        );
+
+        // Regrant E1: same exact E1 rows return, E2 still hidden.
+        f.g.set_stream(&e1, true).unwrap();
+        let back = seen(&all, 3).unwrap();
+        assert_eq!(
+            back.iter().map(|x| &x.1).collect::<Vec<_>>(),
+            vec![&e1, &e1]
+        );
+        r.note(
+            "exec_only_task_list",
+            json!({ "variants": ["t1/e1", "t1/e2", "t2"], "e2_prefix": 130, "e1": back.len() }),
+        );
+    }
+);
+
 case!(
     t06_02_empty_progress_b03_check_progress_end_lt_start_extra_wp04,
     |r| {

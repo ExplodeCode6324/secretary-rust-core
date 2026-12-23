@@ -674,21 +674,75 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         log::verify_pages(&[blank_corr_page]).err(),
         Some(Error::ResyncRequired)
     );
-    // Heterogeneous ID probe: real SourceId passed as Entry.correlation is accepted
-    // (real product diff — NOT counted as rejected PASS), and verify_pages accepts it too.
+    // wrong_id_type (amended contract A): same-byte SourceId text is a valid opaque
+    // correlation ID; it is stored verbatim, does not alias the source, replay is
+    // idempotent, changed payload conflicts, and a bound mutation is refused.
     let pre_hetero = store.status().unwrap();
+    let hetero_ev = |text: &str| {
+        vec![Entry {
+            text: text.into(),
+            correlation: Some(r1.source_id.0.clone()),
+            ..Entry::default()
+        }]
+    };
     let r_hetero = store
-        .append_events(
-            &fx.creds.p,
-            "ev_hetero_corr",
-            &[Entry {
-                text: "hetero".into(),
+        .append_events(&fx.creds.p, "ev_hetero_corr", &hetero_ev("hetero"))
+        .expect("f054:wrong_id_type SourceId text is a valid opaque correlation ID");
+    let s_hetero = store.status().unwrap();
+    assert_eq!(s_hetero.tx_head, pre_hetero.tx_head + 1);
+    assert_eq!(
+        store
+            .append_events(&fx.creds.p, "ev_hetero_corr", &hetero_ev("hetero"))
+            .unwrap(),
+        r_hetero,
+        "f054:wrong_id_type replay"
+    );
+    assert_eq!(
+        store
+            .append_events(&fx.creds.p, "ev_hetero_corr", &hetero_ev("changed"))
+            .err(),
+        Some(Error::Conflict),
+        "f054:wrong_id_type changed payload"
+    );
+    assert_eq!(
+        store.status().unwrap(),
+        s_hetero,
+        "f054:wrong_id_type no side effect"
+    );
+    {
+        let conn = fx.db_ro();
+        let c: String = conn
+            .query_row(
+                "SELECT correlation_id FROM events WHERE event_seq = ?1",
+                [r_hetero.event_seq as i64],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(c, r1.source_id.0, "f054:wrong_id_type stored verbatim");
+    }
+    assert_ne!(
+        r_hetero.source_id, r1.source_id,
+        "f054:wrong_id_type no alias"
+    );
+    let f_het = p
+        .list(
+            &Filter {
                 correlation: Some(r1.source_id.0.clone()),
-                ..Entry::default()
-            }],
+                ..Filter::default()
+            },
+            10,
+            None,
         )
-        .expect("current product accepts SourceId string as Entry.correlation");
-    assert_eq!(store.status().unwrap().tx_head, pre_hetero.tx_head + 1);
+        .unwrap();
+    assert_eq!(
+        f_het
+            .members
+            .iter()
+            .map(|m| m.event_seq)
+            .collect::<Vec<_>>(),
+        vec![r_hetero.event_seq],
+        "f054:wrong_id_type filter selects only correlated row"
+    );
     let hetero_page = page_with_mutated_member(
         &single_page,
         |m| m.correlation = r1.source_id.0.clone(),
@@ -696,7 +750,7 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
     );
     assert!(
         log::verify_pages(&[hetero_page]).is_ok(),
-        "current product verify_pages accepts SourceId string as Member.correlation"
+        "f054:wrong_id_type verify_pages accepts SourceId text as Member.correlation"
     );
     // Bound InputRef.correlation mutated to SourceId is rejected by store.record_call.
     let _r_in_f054 = store
@@ -724,12 +778,10 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         p.receipt("ev_hetero_corr").unwrap().as_ref(),
         Some(&r_hetero)
     );
+    let pre_after = store.status().unwrap();
     let _r_after_f054 = p.append("ev_after_f054", "still-ok", None).unwrap();
-    acc.gap(
-        "f054",
-        "wrong_id_type",
-        "PRODUCT_DIFF: Entry.correlation and verify_pages accept SourceId string (only !trim().is_empty() checked in src/log/paging.rs valid_member); bound InputRef.correlation mutation is rejected by store.record_call",
-    );
+    assert_eq!(store.status().unwrap().tx_head, pre_after.tx_head + 1);
+    acc.pass("f054", "wrong_id_type");
     // Foreign correlation string in filter does not leak foreign domain rows.
     let f_for = p
         .list(

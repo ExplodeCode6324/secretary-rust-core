@@ -1466,3 +1466,276 @@ fn system_damage_direct_corrupt_repair_and_queue_to_direct_wp04() {
         }),
     );
 }
+
+// ---- Upstream byte loss: dependent hiding and link redaction (log_sql.rs:796-821) ----
+
+use crate::log::{Entry, Filter, Member, Span};
+
+const LINK_TAG: &str = "dmg-link";
+
+fn tagged(text: &str) -> Entry {
+    Entry {
+        correlation: Some(LINK_TAG.into()),
+        ..Entry::main(text)
+    }
+}
+
+/// Fresh, fully paged listing of every member correlated `LINK_TAG`.
+fn fetch_links(n: &str, h: &Handle<'_>) -> Vec<Member> {
+    let f = Filter {
+        correlation: Some(LINK_TAG.into()),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..64 {
+        let page = h
+            .list(&f, 2, cursor.as_deref())
+            .unwrap_or_else(|e| panic!("{n}: list: {e:?}"));
+        out.extend(page.members);
+        if page.done {
+            return out;
+        }
+        cursor = Some(page.next.expect("next cursor"));
+    }
+    panic!("{n}: listing does not terminate");
+}
+
+fn find(ms: &[Member], ev: u64) -> Option<&Member> {
+    ms.iter().find(|m| m.event_seq == ev)
+}
+
+/// A (root text) -> B (dependency span on A's bytes); C cites B only via
+/// causes/corrects and has no byte dependency; D is unrelated.
+fn upstream_loss_case(n: &str, variant: &str) {
+    probe::observe(|_| {});
+    probe::on_boundary(|_, _| {});
+    let (fx, store) = Fx::new();
+    let a_text = "upstream-A-bytes-0123456789";
+    let ra = store
+        .append_events(&fx.creds.p, "k-a", &[tagged(a_text)])
+        .unwrap();
+    let rb = store
+        .append_events(
+            &fx.creds.p,
+            "k-b",
+            &[Entry {
+                dependencies: vec![Span {
+                    source: ra.source_id.clone(),
+                    rev: 1,
+                    start: 0,
+                    end: 8,
+                }],
+                ..tagged("dependent-B")
+            }],
+        )
+        .unwrap();
+    let rc = store
+        .append_events(
+            &fx.creds.p,
+            "k-c",
+            &[Entry {
+                causes: vec![rb.event_seq],
+                corrects: Some(rb.event_seq),
+                ..tagged("independent-C")
+            }],
+        )
+        .unwrap();
+    let rd = fx.p(&store).append(C_U, u(), None).unwrap();
+    // Normal control: before damage every member and link is visible.
+    let pre = fetch_links(n, &fx.p(&store));
+    assert!(find(&pre, ra.event_seq).is_some(), "{n}/{variant}: A pre");
+    assert!(find(&pre, rb.event_seq).is_some(), "{n}/{variant}: B pre");
+    let c_pre = find(&pre, rc.event_seq).expect("C pre");
+    assert_eq!(
+        (c_pre.causes.clone(), c_pre.corrects),
+        (vec![rb.event_seq], Some(rb.event_seq)),
+        "{n}/{variant}: C links pre-damage"
+    );
+    let repo = fx.ws.path().join("bk_link");
+    store.backup(&repo).unwrap();
+    let bk = Backup::open(&repo).unwrap();
+    let head = store.status().unwrap().tx_head;
+    drop(store);
+
+    // Isolated controlled damage of A's CAS object only, store closed.
+    let a_obj = fx.obj(&sha(a_text.as_bytes()));
+    let want_err = match variant {
+        "missing_denied" => {
+            fs::remove_file(&a_obj).unwrap();
+            Error::MissingObject
+        }
+        "corrupt_denied" => {
+            rewrite_keep_mode(&a_obj, &flipped(a_text.as_bytes()));
+            Error::CorruptObject
+        }
+        v => panic!("unknown variant {v}"),
+    };
+
+    let store = fx.open_store();
+    let (p, g) = (fx.p(&store), fx.g(&store));
+    let post = fetch_links(n, &p);
+    // Affected original: A's own bytes report the damage kind.
+    assert_eq!(
+        p.read(&ra.source_id, 0, 64).err(),
+        Some(want_err),
+        "{n}/{variant}: A read"
+    );
+    // Forbidden: B (needs A's bytes) is hidden from listing and direct read.
+    assert!(
+        find(&post, rb.event_seq).is_none(),
+        "{n}/{variant}: B must be hidden"
+    );
+    assert_eq!(
+        p.read(&rb.source_id, 0, 64).err(),
+        Some(Error::Denied),
+        "{n}/{variant}: B read"
+    );
+    // Independent C stays listed and readable, but never names hidden B.
+    let c = find(&post, rc.event_seq).expect("C must stay listed");
+    assert!(
+        !c.causes.contains(&rb.event_seq) && c.corrects.is_none(),
+        "{n}/{variant}: C links to B must be redacted, got causes={:?} corrects={:?}",
+        c.causes,
+        c.corrects
+    );
+    assert!(
+        post.iter().all(|m| m.event_seq != rb.event_seq
+            && !m.causes.contains(&rb.event_seq)
+            && m.corrects != Some(rb.event_seq)),
+        "{n}/{variant}: no member exposes B identity"
+    );
+    assert_eq!(
+        p.read(&rc.source_id, 0, 64).unwrap().bytes,
+        b"independent-C",
+        "{n}/{variant}: C read"
+    );
+    // Unrelated progress: old source readable, new append lands at head+1.
+    assert_eq!(
+        p.read(&rd.source_id, 0, 64).unwrap().bytes,
+        u().as_bytes(),
+        "{n}/{variant}: D read"
+    );
+    let rn = p.append(C2, "unrelated-after-loss", None).unwrap();
+    assert_eq!(rn.tx_seq, head + 1, "{n}/{variant}: unrelated tx advance");
+    assert_eq!(
+        p.read(&rn.source_id, 0, 64).unwrap().bytes,
+        b"unrelated-after-loss",
+        "{n}/{variant}: unrelated read"
+    );
+
+    // Legal recovery: repair A from the pre-damage backup, then fresh fetch.
+    p.repair(&bk, &ra.source_id, false).unwrap();
+    assert_eq!(
+        g.object_health(&ra.source_id, false)
+            .unwrap()
+            .map(|o| o.health.state),
+        Some(State::Recovering),
+        "{n}/{variant}: Recovering"
+    );
+    assert_eq!(
+        p.read(&ra.source_id, 0, 64).unwrap().bytes,
+        a_text.as_bytes(),
+        "{n}/{variant}: A reread"
+    );
+    let fresh = fetch_links(n, &p);
+    assert!(
+        find(&fresh, rb.event_seq).is_some(),
+        "{n}/{variant}: B restored"
+    );
+    let c2 = find(&fresh, rc.event_seq).expect("C after repair");
+    assert_eq!(
+        (c2.causes.clone(), c2.corrects),
+        (vec![rb.event_seq], Some(rb.event_seq)),
+        "{n}/{variant}: C links restored"
+    );
+    assert_eq!(
+        p.read(&rb.source_id, 0, 64).unwrap().bytes,
+        b"dependent-B",
+        "{n}/{variant}: B reread"
+    );
+    emit_fx(
+        n,
+        "upstream_loss_redaction",
+        json!({"variant": variant, "a": ra.event_seq, "b": rb.event_seq,
+               "c": rc.event_seq, "b_hidden": true, "c_links_redacted": true,
+               "repaired_causes": c2.causes, "unrelated_tx": rn.tx_seq}),
+    );
+}
+
+#[test]
+fn t06_05_policy_each_page_b13_log_read_missing_denied_none_c_normal_wp04() {
+    upstream_loss_case(
+        "t06_05_policy_each_page_b13_log_read_missing_denied_none_c_normal_wp04",
+        "missing_denied",
+    );
+}
+
+#[test]
+fn t06_05_policy_each_page_b13_log_read_corrupt_denied_none_c_normal_wp04() {
+    upstream_loss_case(
+        "t06_05_policy_each_page_b13_log_read_corrupt_denied_none_c_normal_wp04",
+        "corrupt_denied",
+    );
+}
+
+/// log.rs:179-180: zero event references are rejected before any commit.
+#[test]
+fn system_damage_illegal_zero_reference_no_tx_advance_wp04() {
+    let n = "system_damage_illegal_zero_reference_no_tx_advance_wp04";
+    let (fx, store) = Fx::new();
+    let r0 = store
+        .append_events(&fx.creds.p, "k-0", &[tagged("base")])
+        .unwrap();
+    let head = store.status().unwrap().tx_head;
+    for (variant, e) in [
+        (
+            "corrects_zero",
+            Entry {
+                corrects: Some(0),
+                ..tagged("bad")
+            },
+        ),
+        (
+            "causes_zero",
+            Entry {
+                causes: vec![0],
+                ..tagged("bad")
+            },
+        ),
+    ] {
+        assert_eq!(
+            store
+                .append_events(&fx.creds.p, &format!("k-{variant}"), &[e])
+                .err(),
+            Some(Error::Invalid),
+            "{n}/{variant}: rejected"
+        );
+        assert_eq!(
+            store.status().unwrap().tx_head,
+            head,
+            "{n}/{variant}: no tx advance"
+        );
+    }
+    assert_eq!(
+        fetch_links(n, &fx.p(&store)).len(),
+        1,
+        "{n}: no member added"
+    );
+    // Legal control referencing a real event commits at head+1.
+    let ok = store
+        .append_events(
+            &fx.creds.p,
+            "k-ok",
+            &[Entry {
+                corrects: Some(r0.event_seq),
+                ..tagged("fix")
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        (ok.tx_seq, store.status().unwrap().tx_head),
+        (head + 1, head + 1),
+        "{n}: legal control"
+    );
+}

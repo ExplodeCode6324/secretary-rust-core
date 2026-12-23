@@ -181,7 +181,7 @@ T01-02,intent_route_target_rev,f019,append,valid,none,c,normal,wp04,NOT_TESTED,C
 T01-02,intent_route_target_rev,f019,append,missing,none,c,normal,wp04,NOT_TESTED,Command,command_id,ID,base,reject
 T01-02,intent_route_target_rev,f019,append,null,none,c,normal,wp04,NOT_TESTED,Command,command_id,ID,base,reject
 T01-02,intent_route_target_rev,f019,append,wrong_type,none,c,normal,wp04,NOT_TESTED,Command,command_id,ID,base,reject
-T01-02,intent_route_target_rev,f019,append,wrong_id_type,none,c,normal,wp04,NOT_TESTED,Command,command_id,ID,base,reject
+T01-02,intent_route_target_rev,f019,append,wrong_id_type,none,c,normal,wp04,NOT_TESTED,Command,command_id,ID,base,valid
 T01-02,intent_route_target_rev,f019,append,foreign_binding,none,c,normal,wp04,NOT_TESTED,Command,command_id,ID,base,no_elevation
 T01-02,intent_route_target_rev,f020,append,valid,none,c,normal,wp04,NOT_TESTED,Command,op,Text,base,valid
 T01-02,intent_route_target_rev,f020,append,missing,none,c,normal,wp04,NOT_TESTED,Command,op,Text,base,reject
@@ -476,7 +476,7 @@ T01-04,tx_cut,f054,append,valid,none,c,normal,wp04,NOT_TESTED,Event,correlation_
 T01-04,tx_cut,f054,append,missing,none,c,normal,wp04,NOT_TESTED,Event,correlation_id,ID,base,reject
 T01-04,tx_cut,f054,append,null,none,c,normal,wp04,NOT_TESTED,Event,correlation_id,ID,base,reject
 T01-04,tx_cut,f054,append,wrong_type,none,c,normal,wp04,NOT_TESTED,Event,correlation_id,ID,base,reject
-T01-04,tx_cut,f054,append,wrong_id_type,none,c,normal,wp04,NOT_TESTED,Event,correlation_id,ID,base,reject
+T01-04,tx_cut,f054,append,wrong_id_type,none,c,normal,wp04,NOT_TESTED,Event,correlation_id,ID,base,valid
 T01-04,tx_cut,f054,append,foreign_binding,none,c,normal,wp04,NOT_TESTED,Event,correlation_id,ID,base,no_elevation
 T01-04,tx_cut,f055,append,valid,none,c,normal,wp04,NOT_TESTED,Event,causes,[Seq],base,valid
 T01-04,tx_cut,f055,append,missing,none,c,normal,wp04,NOT_TESTED,Event,causes,[Seq],base,reject
@@ -788,7 +788,7 @@ FX-19,capability_separation,f088,grant,valid,none,c,fixture,wp04,NOT_TESTED,Gran
 FX-19,capability_separation,f088,grant,missing,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,reject
 FX-19,capability_separation,f088,grant,null,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,reject
 FX-19,capability_separation,f088,grant,wrong_type,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,reject
-FX-19,capability_separation,f088,grant,wrong_ref_type,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,reject
+FX-19,capability_separation,f088,grant,wrong_ref_type,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,no_elevation
 FX-19,capability_separation,f088,grant,cross_domain,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,no_elevation
 FX-19,capability_separation,f088,grant,missing_ref,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,binding
 FX-19,capability_separation,f088,grant,wrong_version_for_fixed_ref,none,c,fixture,wp04,NOT_TESTED,Grant,principal,Ref,base,binding
@@ -805,7 +805,7 @@ FX-19,capability_separation,f090,grant,off_missing,none,c,fixture,wp04,NOT_TESTE
 FX-19,capability_separation,f090,grant,off_present,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,domain_observer,no_elevation
 FX-19,capability_separation,f090,grant,null,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,session_submission,reject
 FX-19,capability_separation,f090,grant,wrong_type,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,session_submission,reject
-FX-19,capability_separation,f090,grant,wrong_id_type,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,session_submission,reject
+FX-19,capability_separation,f090,grant,wrong_id_type,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,session_submission,valid
 FX-19,capability_separation,f090,grant,foreign_binding,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,session_submission,no_elevation
 FX-19,capability_separation,f090,grant,forged_binding,none,c,fixture,wp04,NOT_TESTED,Grant,session_id,ID?,session_submission,binding
 FX-19,capability_separation,f091,grant,valid,none,c,fixture,wp04,NOT_TESTED,Grant,capability,Enum,base,valid
@@ -818,7 +818,7 @@ FX-19,capability_separation,f092,grant,valid,none,c,fixture,wp04,NOT_TESTED,Gran
 FX-19,capability_separation,f092,grant,missing,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,reject
 FX-19,capability_separation,f092,grant,null,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,reject
 FX-19,capability_separation,f092,grant,wrong_type,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,reject
-FX-19,capability_separation,f092,grant,wrong_ref_type,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,reject
+FX-19,capability_separation,f092,grant,wrong_ref_type,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,no_elevation
 FX-19,capability_separation,f092,grant,cross_domain,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,no_elevation
 FX-19,capability_separation,f092,grant,missing_ref,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,binding
 FX-19,capability_separation,f092,grant,wrong_version_for_fixed_ref,none,c,fixture,wp04,NOT_TESTED,Grant,scope,Ref,base,binding

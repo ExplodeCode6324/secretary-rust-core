@@ -2600,3 +2600,45 @@ rows!(c36:
     fx_29_correlated_loss_c36_alert_repeated_none_c_fixture_wp04
     fx_29_correlated_loss_c36_alert_after_interval_none_c_fixture_wp04
 );
+
+// ------------------------------------------- WAL reader-age domain isolation
+
+/// Not a CSV row: directly exercises the real `observe_reader`/`reader_age`
+/// registry (src/log/wal.rs) with two distinct domains. Ordering is driven
+/// only by guard lifetimes, so no clock-dependent assertion is made beyond
+/// `Some`/`None` and A's age being monotone non-decreasing.
+#[test]
+fn wal_reader_age_domain_isolation_wp04() {
+    use crate::log::{observe_reader, reader_age};
+    // Unique ids so parallel tests sharing the process-global registry
+    // cannot collide (real domain ids are opaque identity hashes).
+    let a = format!("tests-pressure-wal-iso-a-{}", std::process::id());
+    let b = format!("tests-pressure-wal-iso-b-{}", std::process::id());
+    assert_eq!(reader_age(&a), None, "A starts unregistered");
+    assert_eq!(reader_age(&b), None, "B starts unregistered");
+
+    let ga = observe_reader(&a);
+    let a0 = reader_age(&a).expect("A age visible while A guard alive");
+    // B must not inherit A's age while A is alive.
+    assert_eq!(reader_age(&b), None, "B never reports A's age");
+
+    let gb1 = observe_reader(&b);
+    let gb2 = observe_reader(&b);
+    assert!(reader_age(&b).is_some(), "B age visible while B alive");
+    let a1 = reader_age(&a).expect("A still visible with B registered");
+    assert!(a1 >= a0, "A age monotone, B registration did not reset A");
+
+    drop(gb1);
+    assert!(
+        reader_age(&b).is_some(),
+        "releasing one B keeps the other B"
+    );
+    drop(gb2);
+    assert_eq!(reader_age(&b), None, "B fully released independently of A");
+    let a2 = reader_age(&a).expect("B cleanup preserves A");
+    assert!(a2 >= a1, "A entry untouched by B cleanup");
+
+    drop(ga);
+    assert_eq!(reader_age(&a), None, "A released last");
+    assert_eq!(reader_age(&b), None, "B still absent after A release");
+}

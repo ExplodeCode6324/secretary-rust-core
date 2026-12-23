@@ -3309,3 +3309,343 @@ fn t13_05_wal_progress_b39_diagnose_stale_cursor_none_c_normal_wp04() {
     );
     q.stop(WAIT).unwrap();
 }
+
+// ===================================================================== negative diagnostics (#12)
+
+fn denied_incidents(q: &Queue, dom: &Domain, keys: &[&str]) {
+    for k in keys {
+        let e = q
+            .submit(Lane::Normal, &dom.creds.q, k, u(), None)
+            .unwrap()
+            .wait(WAIT);
+        assert_eq!(e.err(), Some(Error::Denied), "seed incident {k}");
+    }
+}
+
+fn write_ok(q: &Queue, dom: &Domain, key: &str, v: &str) {
+    let r = q
+        .submit(Lane::Normal, &dom.creds.p, key, u(), None)
+        .unwrap()
+        .wait(WAIT);
+    let r = r.unwrap_or_else(|e| panic!("{v}: unrelated write {key}: {e:?}"));
+    let page = q.read(&dom.creds.p, &r.source_id, 0, 64, WAIT).unwrap();
+    assert_eq!(page.bytes, u().as_bytes(), "{v}: unrelated read {key}");
+}
+
+// diagnostics.rs:336 range guard; queue.rs authorization precedes the limit check.
+#[test]
+fn t13_05_wal_progress_b34_diagnose_denied_limit_bounds_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_denied_limit_bounds_sub01_wp04";
+    let (dom, _s0) = Domain::new();
+    let q = Queue::open(&dom.dir, Config::default()).unwrap();
+    denied_incidents(&q, &dom, &["lim_1", "lim_2", "lim_3"]);
+    for (cred, limit) in [
+        (dom.creds.p.as_str(), 0),
+        (dom.creds.q.as_str(), 129),
+        ("forged", 0),
+        ("forged", 129),
+    ] {
+        assert_eq!(
+            q.diagnose(cred, None, limit).err(),
+            Some(Error::Denied),
+            "{V}: denied before limit={limit}"
+        );
+    }
+    for limit in [0usize, 129, usize::MAX] {
+        assert_eq!(
+            q.diagnose(&dom.creds.g, None, limit).err(),
+            Some(Error::Invalid),
+            "{V}: limit={limit}"
+        );
+    }
+    let p1 = q.diagnose(&dom.creds.g, None, 1).expect("limit 1");
+    assert_eq!(p1.incidents.len(), 1, "{V}: lower bound page");
+    let cur = p1.next.clone().expect("cursor");
+    // Invalid limit with a live cursor is refused without consuming or invalidating it.
+    for limit in [0usize, 129] {
+        assert_eq!(
+            q.diagnose(&dom.creds.g, Some(&cur), limit).err(),
+            Some(Error::Invalid),
+            "{V}: cursor+{limit}"
+        );
+    }
+    let p2 = q
+        .diagnose(&dom.creds.g, Some(&cur), 128)
+        .expect("cursor still valid");
+    assert_eq!(
+        p2.incidents.len(),
+        2,
+        "{V}: remaining incidents after refusals"
+    );
+    assert!(p2.next.is_none(), "{V}: upper bound drains");
+    let all = q.diagnose(&dom.creds.g, None, 128).unwrap();
+    assert_eq!(
+        all.incidents.len(),
+        3,
+        "{V}: refusals recorded no incidents"
+    );
+    write_ok(&q, &dom, "lim_ok", V);
+    q.stop(WAIT).unwrap();
+}
+
+// diagnostics.rs:340 boot binding: a cursor from a previous process is never replayed.
+#[test]
+fn t13_05_wal_progress_b39_diagnose_stale_cursor_boot_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b39_diagnose_stale_cursor_boot_sub01_wp04";
+    let (dom, _s0) = Domain::new();
+    let q1 = Queue::open(&dom.dir, Config::default()).unwrap();
+    denied_incidents(&q1, &dom, &["bt_1", "bt_2", "bt_3"]);
+    let p1 = q1.diagnose(&dom.creds.g, None, 1).unwrap();
+    let boot1 = field(&p1, "boot").value.clone();
+    let cur = p1.next.clone().expect("cursor in boot 1");
+    q1.stop(WAIT).unwrap();
+    drop(q1);
+    let q2 = Queue::open(&dom.dir, Config::default()).unwrap();
+    // Same incident count, offset and revision shape as boot 1; only the boot differs.
+    denied_incidents(&q2, &dom, &["bt_1", "bt_2", "bt_3"]);
+    assert_eq!(
+        q2.diagnose(&dom.creds.g, Some(&cur), 1).err(),
+        Some(Error::ResyncRequired),
+        "{V}: cross-boot cursor"
+    );
+    let fresh = q2.diagnose(&dom.creds.g, None, 1).expect("fresh view");
+    assert_ne!(field(&fresh, "boot").value, boot1, "{V}: new boot id");
+    assert_eq!(fresh.incidents.len(), 1, "{V}: fresh page");
+    let next = fresh.next.clone().expect("fresh cursor");
+    assert_eq!(
+        q2.diagnose(&dom.creds.g, Some(&next), 128)
+            .unwrap()
+            .incidents
+            .len(),
+        2,
+        "{V}: fresh cursor works"
+    );
+    write_ok(&q2, &dom, "bt_ok", V);
+    q2.stop(WAIT).unwrap();
+}
+
+// diagnostics.rs:158: a regressing clock neither applies the signal nor moves observed_at.
+#[test]
+fn t13_05_wal_progress_b31_supervisor_fresh_regressing_clock_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b31_supervisor_fresh_regressing_clock_sub01_wp04";
+    let key = |s: &crate::diagnostics::HealthSnapshot| {
+        (
+            s.state,
+            s.reason,
+            s.epoch,
+            s.observed_at,
+            s.valid_until,
+            s.recoveries,
+        )
+    };
+    let mut sup = Supervisor::new(false, true, 100, false);
+    let h = sup.update(50, Signal::Probe(true));
+    assert_eq!(
+        key(&h),
+        (State::Healthy, "probe_ok", 2, 50, 150, 0),
+        "{V}: baseline"
+    );
+    assert_eq!(
+        key(&sup.update(40, Signal::Hard)),
+        key(&h),
+        "{V}: late Hard ignored"
+    );
+    assert_eq!(
+        key(&sup.update(40, Signal::Retry { remaining: 0 })),
+        key(&h),
+        "{V}: late exhaustion ignored"
+    );
+    assert_eq!(
+        key(&sup.snapshot(60)),
+        (State::Healthy, "probe_ok", 2, 50, 150, 0),
+        "{V}: no hidden fault"
+    );
+    let d = sup.update(60, Signal::Hard);
+    assert_eq!(
+        key(&d),
+        (State::Degraded, "hard_failure", 3, 60, 160, 0),
+        "{V}: first error"
+    );
+    for sig in [
+        Signal::Probe(true),
+        Signal::Actual {
+            success: true,
+            backlog: false,
+            advanced: true,
+        },
+    ] {
+        assert_eq!(
+            key(&sup.update(55, sig)),
+            key(&d),
+            "{V}: late {sig:?} cannot clear first error"
+        );
+    }
+    let r = sup.update(70, Signal::Probe(true));
+    assert_eq!(
+        key(&r),
+        (State::Recovering, "verify_actual", 4, 70, 170, 0),
+        "{V}: fault retained"
+    );
+    let ok = Signal::Actual {
+        success: true,
+        backlog: false,
+        advanced: false,
+    };
+    assert_eq!(
+        key(&sup.update(65, ok)),
+        key(&r),
+        "{V}: late actual cannot recover"
+    );
+    let done = sup.update(80, ok);
+    assert_eq!(
+        key(&done),
+        (State::Healthy, "recovered", 5, 80, 170, 1),
+        "{V}: in-order recovery"
+    );
+}
+
+// diagnostics.rs:492-503, 605, 631-643: an untrusted reader.health marker at open
+// turns per-object health into an explicit gap; it never reads as healthy or leaks.
+#[test]
+fn t13_05_wal_progress_b34_diagnose_gap_unknown_reader_marker_sub01_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_gap_unknown_reader_marker_sub01_wp04";
+    const SECRET: &str = "ADVERSE-MARKER-7f3c";
+    type Variant = (&'static str, fn(&Path, &Path));
+    let variants: [Variant; 5] = [
+        ("garbage", |m, _| {
+            fs::write(m, format!("{{{SECRET}")).unwrap()
+        }),
+        ("oversized", |m, _| {
+            fs::write(m, format!("{SECRET}{}", " ".repeat(65537))).unwrap()
+        }),
+        ("foreign_domain", |m, _| {
+            fs::write(
+                m,
+                format!(r#"{{"domain":"{SECRET}","unresolved":{{}},"gap":false}}"#),
+            )
+            .unwrap()
+        }),
+        ("directory", |m, _| fs::create_dir(m).unwrap()),
+        ("symlink", |m, t| {
+            fs::write(t, format!(r#"{{"secret":"{SECRET}"}}"#)).unwrap();
+            std::os::unix::fs::symlink(t, m).unwrap();
+        }),
+    ];
+    for (id, plant) in variants {
+        let v = format!("{V}[{id}]");
+        let (dom, _s0) = Domain::new();
+        let seeded = {
+            let q = Queue::open(&dom.dir, Config::default()).unwrap();
+            let r = q
+                .submit(Lane::Normal, &dom.creds.p, C, t(), None)
+                .unwrap()
+                .wait(WAIT)
+                .unwrap();
+            q.stop(WAIT).unwrap();
+            r.source_id
+        };
+        let marker = dom.path("reader.health");
+        let target = dom.ws.path().join("outside.json");
+        assert!(
+            marker.symlink_metadata().is_err(),
+            "{v}: no marker before plant"
+        );
+        plant(&marker, &target);
+        let before = fs::read(&marker).ok();
+        let target_before = fs::read(&target).ok();
+
+        let q =
+            Queue::open(&dom.dir, Config::default()).unwrap_or_else(|e| panic!("{v}: open {e:?}"));
+        let check_gap = |q: &Queue, stage: &str| {
+            assert_eq!(
+                q.object_health(&dom.creds.g, &seeded, false).err(),
+                Some(Error::Unknown),
+                "{v}: {stage} object"
+            );
+            assert_eq!(
+                q.object_health(&dom.creds.g, &seeded, true).err(),
+                Some(Error::Unknown),
+                "{v}: {stage} attachment"
+            );
+            assert_eq!(
+                q.object_health(&dom.creds.p, &seeded, false).err(),
+                Some(Error::Denied),
+                "{v}: {stage} denied first"
+            );
+            let rep = q.diagnose(&dom.creds.g, None, 128).unwrap();
+            let dmg = field(&rep, "damaged_objects");
+            assert!(
+                dmg.value.is_none() && dmg.reason == Some("no_current_sample"),
+                "{v}: {stage} no inferred zero"
+            );
+            assert_eq!(
+                field(&rep, "damage_gap").value.as_deref(),
+                Some("true"),
+                "{v}: {stage} gap"
+            );
+            assert_eq!(
+                field(&rep, "damage_marker").value.as_deref(),
+                Some("process_only"),
+                "{v}: {stage} marker"
+            );
+            let json = serde_json::to_string(&rep).unwrap();
+            assert!(
+                !json.contains(SECRET) && !json.contains("reader.health"),
+                "{v}: {stage} leak"
+            );
+        };
+        check_gap(&q, "open");
+        // Unrelated business progress continues, and a verified read does not clear the gap.
+        assert_eq!(
+            q.read(&dom.creds.p, &seeded, 0, T_LEN, WAIT).unwrap().bytes,
+            t().as_bytes(),
+            "{v}: read"
+        );
+        write_ok(&q, &dom, "mk_ok", &v);
+        check_gap(&q, "after_progress");
+        q.stop(WAIT).unwrap();
+        drop(q);
+        assert_eq!(
+            fs::read(&marker).ok(),
+            before,
+            "{v}: untrusted marker never replaced"
+        );
+        assert_eq!(
+            fs::read(&target).ok(),
+            target_before,
+            "{v}: symlink target untouched"
+        );
+        assert!(
+            marker.symlink_metadata().is_ok(),
+            "{v}: marker kept for operator"
+        );
+
+        // Host operator removes the untrusted slot; next boot regains a known empty view.
+        match marker.symlink_metadata().unwrap().is_dir() {
+            true => fs::remove_dir(&marker).unwrap(),
+            false => fs::remove_file(&marker).unwrap(),
+        }
+        let q = Queue::open(&dom.dir, Config::default()).unwrap();
+        assert!(
+            matches!(q.object_health(&dom.creds.g, &seeded, false), Ok(None)),
+            "{v}: recovered status"
+        );
+        let rep = q.diagnose(&dom.creds.g, None, 128).unwrap();
+        assert_eq!(
+            field(&rep, "damaged_objects").value.as_deref(),
+            Some("0"),
+            "{v}: recovered count"
+        );
+        assert_eq!(
+            field(&rep, "damage_gap").value.as_deref(),
+            Some("false"),
+            "{v}: recovered gap"
+        );
+        assert_eq!(
+            field(&rep, "damage_marker").value.as_deref(),
+            Some("persistent"),
+            "{v}: recovered marker"
+        );
+        q.stop(WAIT).unwrap();
+    }
+}

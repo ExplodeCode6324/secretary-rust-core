@@ -1,6 +1,6 @@
 # WP04 方案 · 提交后进程退出，如何找回原件和回执
 
-[English](plan.en.md) · [#12][issue] · [首批用例](cases.zh-CN.md) · [实施清单][list] · [系统路径][paths]
+[English](plan.en.md) · [#12][issue] · [首批用例](cases.zh-CN.md) · [实施清单][list] · [系统路径][paths] · [本轮决定与验收补充](record.zh-CN.md#decisions-07)
 
 **请 Master 审阅首演、分工和下列两项提案。** [首批用例](cases.zh-CN.md) D0–D5 跑完立即交付，按准确 SHA、实测命令回执与证据单独复核。当前只交方案，产品全部 **NOT_TESTED**。
 

@@ -4,6 +4,59 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+<a name="decisions-07"></a>
+
+## 2026-12-23 · Master 的两项决定与本轮验收补充
+
+[#12 决定原文](https://github.com/ExplodeCode6324/secretary-rust-core/issues/12#issuecomment-7979429935)适用于下文第六个候选退修后的工作。保留此前方案、实测和失败结论。**字段归属随架构延续，测试方案只在 #12 试行。**
+
+### A · 程序负责字段归属
+
+按[宿主分配规则](../../architecture/contracts/fields-store.zh-CN.md#host-field-assignment)，程序从已认证连接、持久状态和调用位置确定作者、路由、身份、权限和可推导的值。尽量少让模型输出字段名，只索取必要内容、语义判断或获权选择，由程序核验和填入。例如 `Entry::main` 默认作者为 Master，宿主接收模型正文时必须正确设置作者。正文中伪造的同名字段不能改写归属。
+
+[字段清单](../../architecture/acceptance/decisions/WP04-fields.zh-CN.md)保留 1,228 个变体与原测试名，仅改五条首用预期。合法的宿主文本即使与来源标识同字节，也可作新命令键 f019、关联标识 f054 或授权会话 f090（`valid`）。错主体 f088 和错范围 f092 可签发但不能提升权限（`no_elevation`）。相同文本不建立引用或权限。另验已绑定值被改写、同键异意图、错域、篡改、撤权与授权使用，原拒绝规则继续有效。WP04 没有模型入口，实际请求、工具参数映射与客户端解码分别由 WP05、WP06、WP07 核验。
+
+已向以下 12 单分别登记 A 并逐条读回。各单标题、正文、状态和测试要求均保留。
+
+[WP05 #14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14#issuecomment-7979433521) · [WP06 #16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7979434532) · [WP07 #17](https://github.com/ExplodeCode6324/secretary-rust-core/issues/17#issuecomment-7979435497) · [WP08 #18](https://github.com/ExplodeCode6324/secretary-rust-core/issues/18#issuecomment-7979436517) · [WP09 #19](https://github.com/ExplodeCode6324/secretary-rust-core/issues/19#issuecomment-7979437546) · [WP10 #20](https://github.com/ExplodeCode6324/secretary-rust-core/issues/20#issuecomment-7979438707) · [WP11 #21](https://github.com/ExplodeCode6324/secretary-rust-core/issues/21#issuecomment-7979439737) · [WP12a #22](https://github.com/ExplodeCode6324/secretary-rust-core/issues/22#issuecomment-7979440593) · [WP12b #23](https://github.com/ExplodeCode6324/secretary-rust-core/issues/23#issuecomment-7979441536) · [WP13 #24](https://github.com/ExplodeCode6324/secretary-rust-core/issues/24#issuecomment-7979442748) · [WP14 #25](https://github.com/ExplodeCode6324/secretary-rust-core/issues/25#issuecomment-7979443867) · [WP15 #26](https://github.com/ExplodeCode6324/secretary-rust-core/issues/26#issuecomment-7979444845)。
+
+### 仅 #12 · 按风险核验正确性
+
+- 关键路径按故障后果选择对照。提交与重开核原件、回执、原键重入及禁止重复提交。权限、引用、分页与观测核失败和非法输入的拒绝、不得越权或泄露、业务状态是否按约变化。队列、失锁、同盘故障及诊断核首错、停写、无关进展和恢复。用合法对照确认失败确实由目标条件触发，核适用的后续操作。保留九条系统路径，进程中断用 SIGKILL，物理断电未测。
+- 非关键路径可按条件真、假覆盖。语句覆盖率和全部原子的独立翻转不设为放行门槛。分列真、假、短路、未知和已有独立影响证据。未命中项说明约束依据、最近合法对照或缺测原因。关键风险缺证时保留未决并补测，不能凭总体覆盖率或 CI 成功抵扣。
+- Master 查看本单实现和证据后另定是否推广。后续单沿用各自原验收条件。
+
+### 第六个候选的主复核与处置
+
+`cand06`（`27341cf2f5df88a0e71e11af823c9c2fa725467b` → `main`）本机和 [Ubuntu](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51207285442/job/158164858820) / [macOS](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51207285442/job/158164858317) 各通过 1,672/1,672，重开 36、常规 1,475、同盘 156、失锁 5。本机 SIGKILL 涉及 86 个不同 PID。两项旧字段合同失败和第 6–7 项验收范围未决，主复核判 **CHANGES_REQUIRED**。上列决定回应两项阻断，新候选须重新验证和复核。
+
+Claude Code 先在只读会话给参考。本地 agy 先独立留判，再逐条核对。两方使用同一份 496 件材料。agy 查增量全文、首演后差异统计、合同、CI 两端、317 条待审字段及条件、状态和系统证据，定向核读授权、存储、队列、恢复与测试。未逐行重审全部历史差异、重跑测试、复算清单或查看包外原始事件和静态检查输出。
+
+1. **标识，部分采纳。** f019、f054 当时的断言验证了程序接受，按旧合同仍判失败。另查 f088、f090、f092 首签和使用。两类类型变体共 172 项，直接执行 37、循环报告 73，余 62 已含 55 项约束声明、5 项不可用和 2 项失败。表示类型与标签归属分开。
+2. **读写重叠，部分采纳。** 九例均为先到读在两写已受理、尚未提交时读回 64 字节。FIFO 下后到读不能越过在先写，同域独占锁也排除另开直读。慢写仍可阻塞后到读。
+3. **静态检查，采纳。** CI 核构建、登记及四组测试。调度另核本机 `cargo fmt --all -- --check` 与 `cargo clippy --locked --offline --all-targets -- -D warnings`，均退出 0。PR 附脱敏后的完整 Clippy 标准错误输出。
+4. **等价性，采纳。** Git 核实相对 `cand05` 改九份测试及两份双语记录。用例名和分组保留，未改生产代码。
+5. **条件数，采纳。** 1,129 个原子中 775 个两值均见。局部影响、约束有据、独立影响缺证分别为 43、2、1,084。上轮为 31、1、1,097。1,584 个探针用例缺逐例索引。
+6. **索引，采纳。** 四个 `sys_pages_` 用例经手工核对后独立自动重建，关联 542 → 546。未改变实跑数和判定。
+7. **独立性，采纳。** 重叠读与静态检查修订也出自 Claude Code，参考会话无放行权。独立主复核由本地 agy 负责。
+
+**补充纠正。** 配对表缺 10 行（a31.1–7、b05.8/.10、b11.8）。A–D 另有 10 行未直接登记（A 7、B 3），15 行可选分块未启用。字段另有 276 项约束和 39 项不可用声明。b16.1 隔离结果仍为 UNKNOWN，a06 存量库原地修复、跨进程继承锁及解锁失败未证，全产品合法迁移总数未知。重启后遇未知命令仍须由宿主按原身份、意图和键查证，读错或拒绝不能作为未提交依据。
+
+### 本轮执行
+
+调度负责分派和验收。子代理分别核对宿主调用与风险、修订双语合同及清单、登记交接、执行集成验证和整理证据。Claude Code 单独编写测试。定向静态核对 20 份生产 Rust 文件及 `schema.sql`，本轮字段裁定无需改变现有存储实现。
+
+**定向预验收。** 两次均在隔离快照上用 `cargo test --locked` 按登记名分组核验，保留首错。
+
+- `cand07pre01`（`9ba9562874aa`）重开 36/36、常规 812/812。八个受影响模块的 813 项均在其中，含新增 20 项。全目标 Clippy 退出 101，首报 `tests_diag.rs:3513` 的 `type_complexity`，另有 `tests_log.rs:4409` 的 `needless_borrows_for_generic_args`。
+- Claude Code 修正两项并追加 WAL 读者登记的域隔离对照。`cand07pre02`（`4f9f09082e04`）保留原 1,672 项，新增 21 项。共登记 1,693 项（36、1,495、157、5）。编译、登记、格式及全目标严格 Clippy 通过。定向实跑重开 36、常规 812、单线程精确选择 `tests_pressure::wal_reader_age_domain_isolation_wp04` 一项，合计 849/849，含全部新增项。
+
+私存运行目录内执行 `python3 -B cand07prewal.py cand07pre02 --timeout 1200`，以 `python3 -B cand07pre-verify.py cand07pre02` 复核。0 失败、0 忽略。逐件复验 396 份源码、3 份运行脚本和 381 份证据的哈希。f019、f054 的同字节变体进入 `executed`，f088、f090、f092 对应测试各运行一次。
+
+**试行效果。** 新增的 12 项分页反例重算页与集合摘要后仍被拒绝，冷开可重新取页。3 项损坏与引用检查覆盖上游原件缺失或损坏时的关联隐藏、修复后复取及零号引用不提交。4 项诊断检查覆盖越界、跨启动游标、时钟倒退和坏健康记录。1 项任务列表检查在撤销执行授权后跳过 130 条不可见记录，只返回另两条获权记录。1 项 WAL 检查只验证域间读者登记隔离。既有用例还补验五项首用合同及输入回执三处整数越界，未另算新增用例。
+
+上述结果限于定向运行。全量、同盘及失锁串行验证、条件与系统路径对账、CI 和独立复核按新提交另记于 [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)。
+
 ## 2026-12-23 · 第五个候选的独立复核与整改
 
 `cand05` (`8243e6e1ffe7a7448a66f2a6a6f4fa8597ea482f` → `main`) 本机、[Ubuntu 与 macOS CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51199842840) 各通过 1,672/1,672，重开 36、常规 1,475、同盘 156、失锁 5。CI 核构建、登记与四组测试。本机另核 86 个不同 PID 的信号 9。七个局部状态投影的 39 条合法边中，33 条有同轨迹前后见证，6 条另依赖确定初态或代码约束，全产品分母未知。

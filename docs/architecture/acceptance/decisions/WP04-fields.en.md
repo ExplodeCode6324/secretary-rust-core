@@ -49,3 +49,17 @@ Use v7 line references F storage fields, [P persistence](../../system/persistenc
 - F46 C11 X44 f141/f144. Start without an old watermark. Take the consistent snapshot watermark and resume whole transactions under matching grants and filters. Optional shape alone cannot authorize continuation. Use shape_ok for explicit f141 and absent f144 until the entry behavior is fixed. A stale or foreign watermark requires resynchronization. Validate any implicit bound state or restart from a snapshot.
 - F20 P39 f030. Synchronous work may use followups=[]. On a real asynchronous path compare one valid locator with its removal while holding alternatives absent. A locator in subjects can suffice with empty followups. Keep untested until reachable.
 - F17,54–57 X15,55,62,101. Pair f007 normal and fixture with the proper opening prerequisites, reusing f008 on_valid for fixture. Reach f090 through authorization, f094–111 through real observation capture and f112–124 via evidence.list. Empty dependencies in f108 still need explicit independence proof in f109. Without proof expose only safe missing-evidence status. Actual model output for f111 awaits WP05. Reject invalid evidence without undoing committed business. Keep internal keys private.
+
+## First use and binding of identical text
+
+Under the [host assignment rules](../../contracts/fields-store.en.md#host-field-assignment), these five rows keep their variant names for traceability. Here `wrong_id_type` and `wrong_ref_type` take text from a real ID of another type for first use by the trusted host in the target slot. Keep the representation valid for that slot. Verify first use and subsequent effects separately. Rejection after tampering does not imply rejection at issuance.
+
+| Slot | First use and positive control | Required failure or prohibited effect |
+|---|---|---|
+| f019 command_id · valid | Use source or domain ID text as a fresh command key, commit and retrieve the receipt by that key | A different key cannot verify the original receipt. A changed intent under the same key conflicts and preserves the original |
+| f054 correlation_id · valid | Use source ID text as a correlation label, commit and verify the correlation on the page | Reject a blank label or a changed correlation on a bound input. Neither failure advances the transaction head |
+| f088 principal · no_elevation | Issue a grant with source ID text as a different principal | Deny access to the original principal’s receipt. A restricted empty view cannot certify completeness |
+| f090 session_id · valid | Issue with source ID text as the session and use the grant as registered | Reject a different grant whose session was changed to that text. Deny use after revocation |
+| f092 scope · no_elevation | Issue a grant with source ID text as a different scope | Deny main-session receipt and evidence reads under that scope |
+
+Use an enabled isolated domain for these grant cases. Each of the three text arguments must be nonblank and at most 256 bytes. Check issuance and use separately, keep business state unchanged and repeat a valid control. For f113 still reject a changed principal continuing an old view. Existing rules still govern incompatible `wrong_type` representations, actual foreign keys and existing identity bindings. Only the five first-use expectations change. Assess older candidates against their original inventories.

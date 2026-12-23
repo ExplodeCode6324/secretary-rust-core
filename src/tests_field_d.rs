@@ -2307,6 +2307,18 @@ fn input_call_02_single_claim_mutations_task_stream_grants_and_serde_shape() {
     m.receipt.principal = tamper(&m.receipt.principal);
     cases.push(("principal", m));
     cases.push(("foreign_domain_input", foreign_in));
+    // Out-of-range receipt sequence numbers (i64::MAX + 1): each must be
+    // refused on its own by the range guard in verify_input before any SQL bind.
+    let over = i64::MAX as u64 + 1;
+    let mut m = in1.clone();
+    m.receipt.restore_epoch = over;
+    cases.push(("restore_epoch_over_i64", m));
+    let mut m = in1.clone();
+    m.receipt.tx_seq = over;
+    cases.push(("tx_seq_over_i64", m));
+    let mut m = in1.clone();
+    m.receipt.event_seq = over;
+    cases.push(("event_seq_over_i64", m));
 
     for (idx, (label, bad_in)) in cases.into_iter().enumerate() {
         let ck = format!("ic2-bad-{idx}");

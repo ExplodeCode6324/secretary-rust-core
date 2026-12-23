@@ -359,11 +359,34 @@ fn f088_grant_principal(n: &str, variant: &str) {
             );
         }
         "wrong_ref_type" => {
-            // Supplying a SourceId as principal must never grant owner receipt or evidence access.
+            // Host labels are opaque: a SourceId-shaped principal is issued verbatim
+            // (no existence/category inference), but it is not the actor, so use
+            // never grants p's receipt or evidence rows.
             let g_src = e
                 .t()
                 .grant(&r.source_id.0, SESS, SCOPE, Capability::Speak)
-                .unwrap();
+                .expect("opaque principal issuance");
+            assert_eq!(
+                g_src.principal.as_bytes(),
+                r.source_id.0.as_bytes(),
+                "{n}: principal stored byte-equal"
+            );
+            assert!(
+                e.t().permits(&g_src, Capability::Speak),
+                "{n}: first issue is a live grant, not tamper"
+            );
+            // Post-issuance tamper of a legitimate grant to the same text is rejected.
+            let mut tampered = valid_spk.clone();
+            tampered.principal = r.source_id.0.clone();
+            assert!(
+                !e.t().permits(&tampered, Capability::Speak),
+                "{n}: tampered principal"
+            );
+            assert_eq!(
+                p.fixture_receipt(&tampered, KEY),
+                Err(Error::Denied),
+                "{n}: tampered principal receipt"
+            );
             assert_eq!(
                 p.fixture_receipt(&g_src, KEY),
                 Err(Error::Denied),
@@ -580,10 +603,89 @@ fn f090_grant_session(n: &str, variant: &str) {
             );
             assert_eq!(p.fixture_receipt(&m, KEY), Err(Error::Denied), "{n}");
         }
-        "wrong_id_type" | "foreign_binding" | "forged_binding" => {
+        "wrong_id_type" => {
+            // Fresh issuance: SourceId-shaped text is an opaque host session label.
+            let fresh = &r.source_id.0;
+            let who = e.principal(&e.creds.p);
+            let g_spk = e
+                .t()
+                .grant(&who, fresh, SCOPE, Capability::Speak)
+                .expect("opaque session issuance");
+            let g_obs = e
+                .t()
+                .grant(&who, fresh, SCOPE, Capability::Observe)
+                .expect("opaque session observe issuance");
+            assert_eq!(
+                g_spk.session.as_bytes(),
+                fresh.as_bytes(),
+                "{n}: byte-equal"
+            );
+            assert_ne!(g_spk.connection, valid.connection, "{n}: distinct issuance");
+            // Allowed consumer per policy: bound principal, main scope.
+            assert_eq!(
+                p.fixture_receipt(&g_spk, KEY),
+                Ok(Some(r.clone())),
+                "{n}: fresh session speak"
+            );
+            assert!(
+                verify_pages(&collect_view(&e.store, &g_obs, "", 32).unwrap()),
+                "{n}: fresh session observe"
+            );
+            // Session possession is not authority: another principal holding the
+            // grant, or its own grant on the same session, cannot read p's receipt.
+            assert_eq!(
+                e.q().fixture_receipt(&g_spk, KEY),
+                Err(Error::Denied),
+                "{n}: q holding p grant"
+            );
+            let gq = e.grant(&e.creds.q, fresh, SCOPE, Capability::Speak);
+            assert_eq!(
+                p.fixture_receipt(&gq, KEY),
+                Err(Error::Denied),
+                "{n}: p using q grant on same session"
+            );
+            assert_ne!(
+                e.q().fixture_receipt(&gq, KEY),
+                Ok(Some(r.clone())),
+                "{n}: q never sees p receipt"
+            );
+            // Post-issuance tamper: legitimate grant rewritten to the fresh session.
+            let mut m = valid.clone();
+            m.session = fresh.clone();
+            assert!(!e.t().permits(&m, Capability::Speak), "{n}: tamper");
+            assert_eq!(
+                p.fixture_receipt(&m, KEY),
+                Err(Error::Denied),
+                "{n}: tamper"
+            );
+            // Forged grant: same fields, never issued connection.
+            let mut forged = g_spk.clone();
+            forged.connection = tamper(&forged.connection);
+            assert!(!e.t().permits(&forged, Capability::Speak), "{n}: forged");
+            assert_eq!(
+                p.fixture_receipt(&forged, KEY),
+                Err(Error::Denied),
+                "{n}: forged"
+            );
+            let mut forged_obs = g_obs.clone();
+            forged_obs.connection = tamper(&forged_obs.connection);
+            assert_eq!(
+                e.store.evidence(&forged_obs, "", None, 16).err(),
+                Some(Error::Denied),
+                "{n}: forged observe"
+            );
+            // Unchanged legitimate use still works; retraction then denies.
+            assert_eq!(p.fixture_receipt(&g_spk, KEY), Ok(Some(r.clone())), "{n}");
+            e.t().retract(&g_spk);
+            assert_eq!(
+                p.fixture_receipt(&g_spk, KEY),
+                Err(Error::Denied),
+                "{n}: retracted"
+            );
+        }
+        "foreign_binding" | "forged_binding" => {
             let mut m = valid.clone();
             m.session = match variant {
-                "wrong_id_type" => r.source_id.0.clone(),
                 "foreign_binding" => "foreign-session-2".into(),
                 _ => tamper(&m.session),
             };
@@ -751,6 +853,21 @@ fn f092_grant_scope(n: &str, variant: &str) {
             };
             let g_spk = e.grant(&e.creds.p, SESS, bad_scope, Capability::Speak);
             let g_obs = e.grant(&e.creds.p, SESS, bad_scope, Capability::Observe);
+            // Opaque label: issued verbatim and live (first issue, not tamper);
+            // only use outside `main` is refused.
+            assert_eq!(
+                g_spk.scope.as_bytes(),
+                bad_scope.as_bytes(),
+                "{n}: verbatim"
+            );
+            assert!(e.t().permits(&g_spk, Capability::Speak), "{n}: live issue");
+            let mut tampered = valid_obs.clone();
+            tampered.scope = bad_scope.into();
+            assert_eq!(
+                e.store.evidence(&tampered, "", None, 16).err(),
+                Some(Error::Denied),
+                "{n}: post-issuance scope tamper"
+            );
             assert_eq!(
                 p.fixture_receipt(&g_spk, KEY),
                 Err(Error::Denied),

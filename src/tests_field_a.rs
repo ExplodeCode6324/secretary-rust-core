@@ -1548,18 +1548,55 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
     acc.pass("f019", "foreign_binding");
     acc.constraint("f019", "null", "Rust key:&str non-nullable");
     acc.constraint("f019", "wrong_type", "Rust key:&str typed");
-    // Heterogeneous ID probe: real SourceId and domain_id passed as first-time command_id.
-    // Current product accepts them (real product diff — NOT counted as rejected PASS),
-    // while bound verify_receipt still rejects mismatched command_id.
+    // wrong_id_type (amended contract A): same-byte SourceId/domain_id text is a valid
+    // fresh opaque command key. First use commits once, replay is idempotent, changed
+    // payload / tampered receipt / foreign authority cannot reuse the protected receipt.
     let pre_f19 = store.status().unwrap();
     let r_hetero_src = p
         .append(&r.source_id.0, "hetero-key-src", None)
-        .expect("current product accepts SourceId string as first-time command_id");
+        .expect("f019:wrong_id_type SourceId text is a valid fresh opaque command key");
     assert_eq!(store.status().unwrap().tx_head, pre_f19.tx_head + 1);
     let r_hetero_dom = p
         .append(&pb.domain_id, "hetero-key-dom", None)
-        .expect("current product accepts domain_id string as first-time command_id");
-    assert_eq!(store.status().unwrap().tx_head, pre_f19.tx_head + 2);
+        .expect("f019:wrong_id_type domain_id text is a valid fresh opaque command key");
+    let s_f19 = store.status().unwrap();
+    assert_eq!(s_f19.tx_head, pre_f19.tx_head + 2);
+    assert_eq!(r_hetero_src.command_id, r.source_id.0);
+    assert_eq!(r_hetero_dom.command_id, pb.domain_id);
+    assert_ne!(
+        r_hetero_src.source_id, r.source_id,
+        "f019:wrong_id_type no alias"
+    );
+    assert_ne!(r_hetero_src.source_id, r_hetero_dom.source_id);
+    for (k, txt, rc) in [
+        (&r.source_id.0, "hetero-key-src", &r_hetero_src),
+        (&pb.domain_id, "hetero-key-dom", &r_hetero_dom),
+    ] {
+        assert_eq!(
+            p.append(k, txt, None).unwrap(),
+            *rc,
+            "f019:wrong_id_type replay"
+        );
+        assert_eq!(
+            p.append(k, "changed-intent", None).err(),
+            Some(Error::Conflict)
+        );
+        assert_eq!(p.append(k, txt, Some(b"att")).err(), Some(Error::Conflict));
+        assert_eq!(p.verify_receipt(k, rc), Ok(()));
+        let mut t = rc.clone();
+        t.command_id = "cmd1".into();
+        assert_eq!(p.verify_receipt(k, &t).err(), Some(Error::Conflict));
+        assert_eq!(
+            other_fx.p(&other_store).receipt(k).unwrap(),
+            None,
+            "f019:wrong_id_type authority mismatch"
+        );
+        assert_eq!(
+            store.status().unwrap(),
+            s_f19,
+            "f019:wrong_id_type no side effect"
+        );
+    }
     assert_eq!(
         p.verify_receipt(&r.source_id.0, &r).err(),
         Some(Error::Conflict)
@@ -1579,11 +1616,10 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
         p.receipt(&pb.domain_id).unwrap().as_ref(),
         Some(&r_hetero_dom)
     );
-    acc.gap(
-        "f019",
-        "wrong_id_type",
-        "PRODUCT_DIFF: first-time Handle::append accepts SourceId/domain_id strings as opaque command_id:&str; bound verify_receipt rejects mismatched command_id with Error::Conflict",
-    );
+    // Unrelated progress continues after the probe.
+    p.append("cmd_f19_after", "still-ok", None).unwrap();
+    assert_eq!(store.status().unwrap().tx_head, s_f19.tx_head + 1);
+    acc.pass("f019", "wrong_id_type");
 
     // f020 op (6): typed method dispatch
     // Cross-route with same key conflicts (append vs append_events).

@@ -4836,6 +4836,151 @@ fn edge_pages_layout(row: &str, variant: &str) {
     assert_eq!(d.sigma(), before, "{row}: layout verification changed Σ");
 }
 
+rows!(edge_pages_member;
+    edge_pages_b21_member_session_not_issued_none_c_normal_wp04 = "session_not_issued",
+    edge_pages_b21_member_stream_blank_task_none_c_normal_wp04 = "stream_blank_task",
+    edge_pages_b21_member_length_zero_none_c_normal_wp04 = "length_zero",
+    edge_pages_b21_member_causes_zero_none_c_normal_wp04 = "causes_zero",
+    edge_pages_b21_member_causes_current_none_c_normal_wp04 = "causes_current",
+    edge_pages_b21_member_causes_duplicate_none_c_normal_wp04 = "causes_duplicate",
+    edge_pages_b21_member_corrects_zero_none_c_normal_wp04 = "corrects_zero",
+    edge_pages_b21_member_corrects_current_none_c_normal_wp04 = "corrects_current",
+    edge_pages_b21_member_dependency_bad_revision_none_c_normal_wp04 = "dep_bad_revision",
+    edge_pages_b21_member_dependency_empty_range_none_c_normal_wp04 = "dep_empty_range",
+    edge_pages_b21_member_dependency_self_none_c_normal_wp04 = "dep_self",
+    edge_pages_b21_member_dependency_bad_id_none_c_normal_wp04 = "dep_bad_id",
+);
+
+/// Structural member checks (paging.rs `valid_member`, `verify_layout`). Each
+/// malformed variant differs from an accepted control in exactly one field and
+/// carries freshly recomputed page and set digests, so the rejection cannot be
+/// stale-digest rejection.
+fn edge_pages_member(row: &str, variant: &str) {
+    let d = Dom::new();
+    d.texts("mv", 3);
+    let all = Filter::default();
+    let p = d.p();
+    let orig = Src::List(all.clone()).all(row, &p, PAGE).unwrap();
+    assert_eq!(orig.len(), 1, "{row}");
+    assert_eq!(orig[0].members.len(), 3, "{row}");
+    // The product digest equals the independent encoding.
+    assert_eq!(orig[0].page_digest, digest_of(&orig[0].members), "{row}");
+    assert_eq!(orig[0].set_digest, digest_of(&orig[0].members), "{row}");
+    assert_eq!(verify_pages(&orig), Ok(()), "{row}: real page valid");
+    let before = d.sigma();
+    let reseal = |pages: &mut Vec<ListPage>| {
+        pages[0].page_digest = digest_of(&pages[0].members);
+        pages[0].set_digest = digest_of(&pages[0].members);
+    };
+    let (e0, e1) = (orig[0].members[0].event_seq, orig[0].members[1].event_seq);
+    let src0 = orig[0].members[0].source.clone();
+    let mut control = orig.clone();
+    {
+        let t = &mut control[0].members[2];
+        assert!(e0 < e1 && e1 < t.event_seq, "{row}: event order");
+        t.causes = vec![e0, e1];
+        t.corrects = Some(e0);
+        t.dependencies = vec![Span {
+            source: src0.clone(),
+            rev: 1,
+            start: 0,
+            end: 1,
+        }];
+    }
+    reseal(&mut control);
+    assert_eq!(verify_pages(&control), Ok(()), "{row}: control accepted");
+
+    let mut bad = control.clone();
+    {
+        let ms = &mut bad[0].members;
+        let cur = ms[2].event_seq;
+        let t = &mut ms[2];
+        match variant {
+            "session_not_issued" => {
+                let up = t.session.to_uppercase();
+                assert_ne!(up, t.session, "{row}: mutation must change the id");
+                // Same value on every member: only issuance fails, not continuity.
+                for m in ms.iter_mut() {
+                    m.session = up.clone();
+                }
+            }
+            "stream_blank_task" => t.stream = task(" ", None),
+            "length_zero" => t.length = 0,
+            "causes_zero" => t.causes = vec![0, e1],
+            "causes_current" => t.causes = vec![e0, cur],
+            "causes_duplicate" => t.causes = vec![e0, e0],
+            "corrects_zero" => t.corrects = Some(0),
+            "corrects_current" => t.corrects = Some(cur),
+            "dep_bad_revision" => t.dependencies[0].rev = 2,
+            "dep_empty_range" => t.dependencies[0].end = t.dependencies[0].start,
+            "dep_self" => t.dependencies[0].source = t.source.clone(),
+            "dep_bad_id" => {
+                let up = SourceId(src0.0.to_uppercase());
+                assert_ne!(up, src0, "{row}: mutation must change the id");
+                t.dependencies[0].source = up;
+            }
+            other => panic!("{row}: unmapped variant {other}"),
+        }
+    }
+    reseal(&mut bad);
+    assert_ne!(
+        bad[0].members, control[0].members,
+        "{row}: {variant} mutated"
+    );
+    assert_eq!(
+        bad[0].page_digest,
+        digest_of(&bad[0].members),
+        "{row}: fresh page digest"
+    );
+    assert_eq!(
+        bad[0].set_digest,
+        digest_of(&flat(&bad)),
+        "{row}: fresh set digest"
+    );
+    assert_eq!(
+        verify_pages(&bad),
+        Err(Error::ResyncRequired),
+        "{row}: {variant} must be rejected"
+    );
+    // The control still passes after the rejection: no hidden state.
+    assert_eq!(
+        verify_pages(&control),
+        Ok(()),
+        "{row}: control after reject"
+    );
+    assert_eq!(d.sigma(), before, "{row}: rejection changed Σ");
+    drop(p);
+
+    // Fresh recovery: a cold reopen re-lists the identical set.
+    let d = d.reopen();
+    let p = d.p();
+    let again = Src::List(all.clone()).all(row, &p, PAGE).unwrap();
+    assert_eq!(verify_pages(&again), Ok(()), "{row}: recovered");
+    assert_eq!(
+        keys(&flat(&again)),
+        keys(&flat(&orig)),
+        "{row}: same members"
+    );
+    assert_eq!(
+        again[0].set_digest, orig[0].set_digest,
+        "{row}: same set digest"
+    );
+    drop(p);
+    // Unrelated progress continues.
+    let r = d.texts("mv-after", 1);
+    let p = d.p();
+    let more = Src::List(all).all(row, &p, PAGE).unwrap();
+    assert_eq!(verify_pages(&more), Ok(()), "{row}: progress verified");
+    let got = keys(&flat(&more));
+    assert_eq!(got.len(), 4, "{row}");
+    assert_eq!(got[3], ids(&r)[0], "{row}: new event listed last");
+    assert_eq!(
+        &got[..3],
+        &keys(&flat(&orig))[..],
+        "{row}: prefix unchanged"
+    );
+}
+
 rows!(edge_pages_sync_and_wal;
     edge_pages_b27_sync_visibility_changed_none_c_normal_wp04 = "sync_visibility",
     edge_pages_b27_apply_sync_scope_mismatch_none_c_normal_wp04 = "apply_scope",

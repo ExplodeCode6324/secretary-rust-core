@@ -1,6 +1,6 @@
 # WP04 plan · Recover originals and the receipt after a process exits at commit
 
-[中文](plan.zh-CN.md) · [#12][issue] · [First cases](cases.en.md) · [Inventory][list] · [System paths][paths]
+[中文](plan.zh-CN.md) · [#12][issue] · [First cases](cases.en.md) · [Inventory][list] · [System paths][paths] · [Decisions and acceptance supplement](record.en.md#decisions-07)
 
 **Master is asked to review the demonstration, assignments and two proposals below.** Deliver [first cases](cases.en.md) D0–D5 as soon as they run. Review the exact SHA, command receipts and evidence separately. This delivery covers planning only. All product checks are **NOT_TESTED**.
 

@@ -4,6 +4,59 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+<a name="decisions-07"></a>
+
+## 2026-12-23 · Master's decisions and acceptance supplement
+
+The [decisions on #12](https://github.com/ExplodeCode6324/secretary-rust-core/issues/12#issuecomment-7979429935) apply to the revision after the sixth candidate below. Preserve the earlier plans, measurements and failures. **Field ownership carries forward. The testing approach is a trial for #12 only.**
+
+### A · Code owns field assignment
+
+Under the [host assignment rules](../../architecture/contracts/fields-store.en.md#host-field-assignment), code derives authorship, routing, identity, permissions and available values from authenticated connections, durable state and the operation. Minimize field names the model must produce. Request only essential content, semantic judgments or authorized choices, then validate and map them in code. For example, `Entry::main` defaults to Master. The host must set the correct author when handling model text. Forged fields in the text cannot override ownership.
+
+The [field inventory](../../architecture/acceptance/decisions/WP04-fields.en.md) keeps all 1,228 variants and test names. Only five first-use expectations change. Valid host labels with bytes identical to a source ID may serve as a new command key f019, correlation ID f054 or grant session f090 (`valid`). Issuing a grant for a different principal f088 or scope f092 cannot confer additional access (`no_elevation`). Text equality establishes no reference or permission. Separately check changed bindings, conflicting intent, foreign domains, tampering, revocation and grant use. Existing rejection rules still apply. WP04 has no model entry. WP05, WP06 and WP07 respectively check encoded requests, tool argument mapping and client decoding.
+
+Decision A was recorded and read back on all 12 issues below. Their titles, bodies, states and testing requirements remain unchanged.
+
+[WP05 #14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14#issuecomment-7979433521) · [WP06 #16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7979434532) · [WP07 #17](https://github.com/ExplodeCode6324/secretary-rust-core/issues/17#issuecomment-7979435497) · [WP08 #18](https://github.com/ExplodeCode6324/secretary-rust-core/issues/18#issuecomment-7979436517) · [WP09 #19](https://github.com/ExplodeCode6324/secretary-rust-core/issues/19#issuecomment-7979437546) · [WP10 #20](https://github.com/ExplodeCode6324/secretary-rust-core/issues/20#issuecomment-7979438707) · [WP11 #21](https://github.com/ExplodeCode6324/secretary-rust-core/issues/21#issuecomment-7979439737) · [WP12a #22](https://github.com/ExplodeCode6324/secretary-rust-core/issues/22#issuecomment-7979440593) · [WP12b #23](https://github.com/ExplodeCode6324/secretary-rust-core/issues/23#issuecomment-7979441536) · [WP13 #24](https://github.com/ExplodeCode6324/secretary-rust-core/issues/24#issuecomment-7979442748) · [WP14 #25](https://github.com/ExplodeCode6324/secretary-rust-core/issues/25#issuecomment-7979443867) · [WP15 #26](https://github.com/ExplodeCode6324/secretary-rust-core/issues/26#issuecomment-7979444845).
+
+### #12 only · Test correctness according to risk
+
+- Select controls by the consequences of a failure. Check originals, receipts, original-key reentry and duplicate prevention at commit and reopen. For permissions, references, paging and observation, check failure and invalid input handling, denial, disclosure prevention and permitted state changes. For queues, lock loss, same-disk faults and diagnosis, check the first error, writer stop, unrelated progress and recovery. Use valid controls to isolate the target condition and check subsequent work where applicable. Retain the nine system paths. Use SIGKILL for interruption. Physical power loss remains untested.
+- Noncritical paths may use true and false condition coverage. No statement coverage threshold or universal independent-flip requirement applies. Report true, false, short circuits, unknowns and established independent effects separately. Give constraints, nearest legal controls or reasons for missing observations. Keep critical gaps open for additional checks. Aggregate coverage and green CI cannot settle them.
+- Master will decide on wider use after reviewing this implementation and evidence. Later issues retain their original acceptance criteria.
+
+### Sixth candidate, primary review and disposition
+
+`cand06` (`27341cf2f5df88a0e71e11af823c9c2fa725467b` → `main`) passed 1,672/1,672 locally and on each of [Ubuntu](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51207285442/job/158164858820) / [macOS](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51207285442/job/158164858317), with 36 reopen, 1,475 ordinary, 156 same-disk and 5 lock-loss tests. Local SIGKILL records covered 86 distinct PIDs. Two field failures under the previous contract and unresolved scope for items 6–7 led to **CHANGES_REQUIRED**. The decisions above address both blockers. The new candidate needs verification and review.
+
+Claude Code advised first in a read-only session. Local agy saved an independent verdict before checking each point. Both used the same 496 artifacts. agy read the entire increment, change statistics since the demo, contracts, both CI jobs, 317 pending field rows and condition, state and system evidence. It examined selected authorization, storage, queue, recovery and test code. It did not review the entire historical diff line by line, rerun tests, recalculate digests or inspect raw event and lint logs outside the packet.
+
+1. **Identifiers, partial.** The f019 and f054 assertions checked acceptance, which failed the previous contract. Review distinguished issuance and use for f088, f090 and f092. Of 172 variants across both type categories, 37 ran directly and 73 through loop reports. The remaining 62 include 55 constraint claims, 5 unavailable and 2 failures. Representation checks are separate from label ownership.
+2. **Overlapping reads, partial.** In all nine cases the earlier read returned 64 bytes after both writes entered and before either committed. FIFO prevents later reads bypassing earlier writes. The exclusive domain lock prevents opening another direct reader. Slow writes can still block later reads.
+3. **Lint, accepted.** CI checked the build, registration and four test groups. The coordinator verified local `cargo fmt --all -- --check` and `cargo clippy --locked --offline --all-targets -- -D warnings`. Both exited 0. The PR includes complete redacted Clippy stderr.
+4. **Equivalence, accepted.** Git confirms nine test files and two language records changed since `cand05`. Test names and groups stayed intact. Production code was unchanged.
+5. **Conditions, accepted.** Both values were seen for 775 of 1,129 atoms. Local influence, justified constraints and missing independent evidence counted 43, 2 and 1,084 respectively, previously 31, 1 and 1,097. A separate index was missing for 1,584 probe cases.
+6. **Index, accepted.** Independent automatic reconstruction after manual checks recovered four `sys_pages_` links, bringing the count from 542 to 546. Runs and verdicts were unchanged.
+7. **Independence, accepted.** Claude Code also authored the overlap and lint edits. Its advisory session could not approve the candidate. Local agy led the independent review.
+
+**Additional correction.** The 10 missing pair rows (a31.1–7, b05.8/.10, b11.8) differ from 10 unlisted A–D rows (7 A, 3 B). Another 15 optional chunking rows were disabled. Field claims included 276 constraints and 39 unavailable cases. b16.1 isolation remains UNKNOWN. In-place repair of a populated database in a06, inherited locks and unlock failures remain unverified. The global legal transition count is unknown. On restart the host must resolve unknown commands by original identity, intent and key. Read errors and denial cannot establish absence.
+
+### Execution
+
+The coordinator assigned work and checked deliveries. Subagents checked host calls and risk, revised both contract languages and the inventory, recorded handoffs, ran integration checks and compiled evidence. Claude Code wrote the tests separately. Targeted static inspection of 20 production Rust files and `schema.sql` found no storage change needed for the field decision.
+
+**Targeted verification.** Both isolated snapshots ran `cargo test --locked` by registered name and group. The first error was retained.
+
+- `cand07pre01` (`9ba9562874aa`) passed 36/36 reopen and 812/812 regular tests. These covered all 813 tests in the eight affected modules, including 20 additions. All-target Clippy exited 101, first reporting `type_complexity` at `tests_diag.rs:3513` and then `needless_borrows_for_generic_args` at `tests_log.rs:4409`.
+- Claude Code fixed both and added a WAL reader registration isolation control. `cand07pre02` (`4f9f09082e04`) retained 1,672 tests and added 21. The registry listed 1,693 tests (36, 1,495, 157, 5). Compilation, registration, formatting and strict all-target Clippy passed. The targeted run passed 849/849, covering all additions across 36 reopen, 812 regular and one exact single-threaded test, `tests_pressure::wal_reader_age_domain_isolation_wp04`.
+
+In the private run directory the executor ran `python3 -B cand07prewal.py cand07pre02 --timeout 1200` and verified the results with `python3 -B cand07pre-verify.py cand07pre02`. There were 0 failures and 0 ignored. Verification checked individual hashes for 396 source files, 3 runner files and 381 evidence files. Equal-text variants for f019 and f054 entered `executed`. The corresponding tests for f088, f090 and f092 each ran once.
+
+**What the trial showed.** The 12 new paging cases rejected malformed members despite recomputed page and set digests. Fresh retrieval succeeded after cold reopen. The 3 damage and reference tests checked hidden links after upstream loss or corruption, retrieval after repair and no commit on zero references. The 4 diagnostic tests checked invalid limits, a cursor from a prior boot, clock regression and damaged health records. In 1 task listing test, the program skipped 130 hidden records after revocation and returned only the two authorized records. The final test covered just 1 WAL property, isolation of reader registrations across domains. Existing cases also checked the five first-use rules and three overflowing input receipt counters. They contributed no additional test names.
+
+These results cover the targeted run only. Full execution, serialized same-disk and lock-loss checks, condition and system reconciliation, CI and independent review belong to the new commit in [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28).
+
 ## 2026-12-23 · Fifth candidate, independent review and follow-up
 
 `cand05` (`8243e6e1ffe7a7448a66f2a6a6f4fa8597ea482f` → `main`) passed 1,672/1,672 locally and on both [Ubuntu and macOS CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51199842840). CI checked the build, registration and four groups of tests (36 reopen, 1,475 ordinary, 156 same-disk, 5 lock-loss). Local evidence separately confirmed signal 9 for 86 distinct PIDs. Of 39 legal edges across seven local state projections, 33 had before and after witnesses in one trace and 6 also relied on deterministic setup or a code invariant. The product-wide total is unknown.
