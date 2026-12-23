@@ -15,8 +15,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const DECODER:&[u8]=b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length FROM events e JOIN object_refs r USING(source_id) ORDER BY e.event_seq,r.role;";
-const FORMAT:&[u8]=b"WP04 v1. Open core.sqlite3 read-only. decoder.sql lists historical references. Each objects/<sha256> is one immutable binary or UTF-8 object. No activation, clock or network authority. Read content only with live authorization. Continuation signing keys are rotated in this copy.";
+const DECODER:&[u8]=b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length FROM events e JOIN object_refs r USING(source_id) WHERE e.kind!='Call' UNION ALL SELECT c.event_seq,c.tx_seq,'Call',c.source_id,r.role,r.digest,r.length FROM call_receipts c JOIN call_refs r USING(tx_seq) ORDER BY 1,5;";
+const FORMAT:&[u8]=b"WP05 v2. Open core.sqlite3 read-only. decoder.sql lists historical references. Each objects/<sha256> is one immutable binary or UTF-8 object. No activation, clock or network authority. Read content only with live authorization. Protocol frames are restricted and are not log attachments. Continuation signing keys are rotated in this copy.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -275,7 +275,7 @@ fn verify_metadata(db: &Connection, tx: u64, actor: &str, raw: &[u8]) -> Result<
 pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let integrity: String = db.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
-    if version != 1
+    if version != 2
         || integrity != "ok"
         || db.prepare("PRAGMA foreign_key_check")?.exists([])?
         || identity(db)? != *expected
@@ -287,26 +287,28 @@ pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
     if events != event_head || high != event_head || transactions != tx_head || last != tx_head {
         return Err(Error::Domain);
     }
-    let (count,unique):(u64,u64)=db.query_row("SELECT count(*),count(DISTINCT tx_seq) FROM (SELECT tx_seq FROM receipts UNION ALL SELECT tx_seq FROM withdraw_receipts)",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    if count != tx_head || unique != tx_head {
-        return Err(Error::Domain);
-    }
     let required:i64=db.query_row(
         "SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type='table' AND strict
          AND name IN ('domain','principals','events','sources','object_refs','read_grants','receipts',
-           'event_causes','source_dependencies','stream_grants','withdraw_grants','withdraw_receipts')",
+           'event_causes','source_dependencies','stream_grants','withdraw_grants','withdraw_receipts',
+           'call_receipts','call_refs','call_sources')",
         [], |r| r.get(0))?;
     #[cfg(test)]
-    if required != 12 {
+    if required != 15 {
         crate::probe::emit("missing_required_table");
     }
-    if required != 12
+    if required != 15
         || db
             .prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')")?
             .exists([])?
     {
         return Err(Error::Domain);
     }
+    let (count,unique):(u64,u64)=db.query_row("SELECT count(*),count(DISTINCT tx_seq) FROM (SELECT tx_seq FROM receipts UNION ALL SELECT tx_seq FROM withdraw_receipts UNION ALL SELECT tx_seq FROM call_receipts)",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if count != tx_head || unique != tx_head {
+        return Err(Error::Domain);
+    }
+    crate::sqlite::verify_calls(db, expected)?;
     crate::sqlite::verify_withdrawals(db)?;
     let session: String = db.query_row("SELECT main_session FROM domain", [], |r| r.get(0))?;
     if !issued_id(&expected.domain_id) || !issued_id(&expected.takeover_id) || !issued_id(&session)
@@ -401,7 +403,19 @@ fn backup_object(r: &rusqlite::Row<'_>) -> rusqlite::Result<BackupObject> {
         version: r.get(5)?,
     })
 }
+// Until the restricted call backup and repair path is installed, never
+// present a partial closure as complete, or sweep any of its objects.
+fn require_log_only(db: &Connection) -> Result<()> {
+    if db
+        .prepare("SELECT 1 FROM call_receipts LIMIT 1")?
+        .exists([])?
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
 fn inventory(db: &Connection) -> Result<Vec<BackupObject>> {
+    require_log_only(db)?;
     let mut stmt=db.prepare("SELECT source_id,role,digest,length,format,version FROM object_refs ORDER BY source_id,role")?;
     Ok(stmt
         .query_map([], backup_object)?
@@ -435,9 +449,9 @@ impl Backup {
         let m: Manifest = serde_json::from_slice(&content(&snapshot.join("manifest.json"))?)
             .map_err(|_| Error::Domain)?;
         if snapshot.file_name() != Some(m.snapshot_id.as_ref())
-            || m.schema_version != 1
-            || m.decoder_version != 1
-            || m.format != "whole-v1"
+            || m.schema_version != 2
+            || m.decoder_version != 2
+            || m.format != "whole-v2"
             || m.settings != "normal/WAL/FULL/FK"
             || !valid_digest(&m.database_digest)
             || m.complete != m.missing.is_empty()
@@ -629,6 +643,7 @@ fn prepare_private(path: &Path) -> Result<()> {
 }
 pub(crate) fn capture(dir: &Directory, repository: &Path) -> Result<Backup> {
     dir.require_owned()?;
+    require_log_only(&offline(&dir.database())?)?;
     crate::stage!("collector_not_paused");
     let root = if repository.try_exists()? {
         repository.canonicalize()?
@@ -695,13 +710,13 @@ pub(crate) fn capture(dir: &Directory, repository: &Path) -> Result<Backup> {
         domain_id: id.domain_id,
         restore_epoch: id.restore_epoch,
         takeover_id: id.takeover_id,
-        schema_version: 1,
+        schema_version: 2,
         tx_head,
         event_head,
         database_digest: hash(&path)?,
         objects: refs,
-        format: "whole-v1".into(),
-        decoder_version: 1,
+        format: "whole-v2".into(),
+        decoder_version: 2,
         settings: "normal/WAL/FULL/FK".into(),
         missing: vec![],
         complete: true,

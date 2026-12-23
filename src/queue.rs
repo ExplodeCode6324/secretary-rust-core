@@ -169,6 +169,13 @@ enum Operation {
     List,
     Checkpoint,
 }
+/// The call host chooses which work can use the reserved receipt seats.
+pub(crate) enum CallJob {
+    Prepare,
+    Begin,
+    Finish,
+    Read,
+}
 struct Item {
     operation: Operation,
     enqueued: Instant,
@@ -515,19 +522,21 @@ impl Queue {
             receipts,
         })
     }
+}
 
+impl Shared {
     fn admission(&self, lane: Lane) -> Result<(MutexGuard<'_, State>, usize)> {
-        let held = self.shared.lease.current();
-        let mut state = self.shared.lock();
+        let held = self.lease.current();
+        let mut state = self.lock();
         if state.phase != Phase::Ready {
             return Err(Error::Stopped);
         }
         if !held {
-            state.fail(Error::Domain, self.shared.now());
-            self.shared.changed.notify_all();
+            state.fail(Error::Domain, self.now());
+            self.changed.notify_all();
             return Err(Error::Stopped);
         }
-        let slot = state.slot(self.shared.limits, lane)?;
+        let slot = state.slot(self.limits, lane)?;
         Ok((state, slot))
     }
     fn enqueue<T: Send + 'static>(
@@ -560,8 +569,70 @@ impl Queue {
             object,
             dispatch,
         });
-        self.shared.changed.notify_one();
+        self.changed.notify_one();
         Ok(rx)
+    }
+
+    fn call<T: Send + 'static>(
+        &self,
+        job: CallJob,
+        key: &str,
+        bytes: usize,
+        work: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (lane, op) = match job {
+            CallJob::Prepare | CallJob::Begin => (Lane::Normal, Operation::Mutation),
+            CallJob::Finish => (Lane::Receipt, Operation::Mutation),
+            CallJob::Read => (Lane::Receipt, Operation::Read),
+        };
+        // Dropping a timed-out reply never cancels a write or reissues a permit.
+        self.enqueue(lane, op, key, bytes, work)?
+            .recv_timeout(self.config.ttl)
+            .map_err(|_| Error::Unknown)?
+    }
+}
+
+impl Queue {
+    pub(crate) fn call_job<T: Send + 'static>(
+        &self,
+        job: CallJob,
+        key: &str,
+        bytes: usize,
+        work: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.shared.call(job, key, bytes, work)
+    }
+
+    /// A pending permit does not own the writer, its lease or a Store.
+    /// Recheck the live connection on its owning thread before transport.
+    pub(crate) fn call_guard(
+        &self,
+        check: impl Fn(&Store) -> Result<bool> + Send + Sync + 'static,
+    ) -> Box<dyn Fn() -> bool + Send> {
+        let writer = Arc::downgrade(&self.shared);
+        let check = Arc::new(check);
+        Box::new(move || {
+            writer.upgrade().is_some_and(|shared| {
+                let check = Arc::clone(&check);
+                shared.call(CallJob::Read, "call_guard", 0, move |store| {
+                    store.require_ready()?;
+                    check(store)
+                }) == Ok(true)
+                    && shared.lease.current()
+                    && shared.lock().phase == Phase::Ready
+            })
+        })
+    }
+
+    fn enqueue<T: Send + 'static>(
+        &self,
+        lane: Lane,
+        operation: Operation,
+        key: &str,
+        bytes: usize,
+        work: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<Receiver<Result<T>>> {
+        self.shared.enqueue(lane, operation, key, bytes, work)
     }
 
     pub fn submit(
@@ -587,7 +658,7 @@ impl Queue {
         key: &str,
         prepare: impl FnOnce() -> Result<(String, Option<Vec<u8>>)>,
     ) -> Result<Ticket> {
-        drop(self.admission(lane)?);
+        drop(self.shared.admission(lane)?);
         #[cfg(test)]
         self.shared.config.observe("before_prepare");
         let (text, attachment) = prepare()?;
@@ -608,7 +679,7 @@ impl Queue {
     /// exactly the same writer as withdrawals. Authorization, references
     /// and dependencies are rechecked at installation by the Log port.
     pub fn append_events(&self, credential: &str, key: &str, entries: &[Entry]) -> Result<Ticket> {
-        drop(self.admission(Lane::Normal)?);
+        drop(self.shared.admission(Lane::Normal)?);
         #[cfg(test)]
         self.shared.config.observe("before_prepare");
         let bytes = credential.len()
@@ -635,7 +706,7 @@ impl Queue {
         expected_rev: u64,
         reason: &str,
     ) -> Result<Ticket> {
-        drop(self.admission(Lane::Normal)?);
+        drop(self.shared.admission(Lane::Normal)?);
         #[cfg(test)]
         self.shared.config.observe("before_prepare");
         let bytes = credential.len() + key.len() + source.0.len() + reason.len();

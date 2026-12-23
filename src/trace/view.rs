@@ -114,7 +114,7 @@ impl Trace {
             output: false,
             scope: "main".into(),
             operations: OPERATIONS.iter().map(|s| s.to_string()).collect(),
-            modules: vec!["store".into(), "log".into(), "grant".into()],
+            modules: vec!["store".into(), "log".into(), "grant".into(), "call".into()],
         }
     }
     pub fn grant(
@@ -375,6 +375,12 @@ pub(super) struct View {
     dropped: u64,
 }
 const OPERATIONS: &[&str] = &[
+    "call_prepare",
+    "call_begin",
+    "call_finish",
+    "call_snapshot",
+    "call_output",
+    "call_reconcile",
     "append",
     "receipt",
     "read",
@@ -450,6 +456,12 @@ pub(super) fn stage_known(stage: &str) -> bool {
             | "before_publish"
             | "boundary"
             | "capacity"
+            | "call_prepare_before_commit"
+            | "call_prepare_after_commit"
+            | "call_begin_before_commit"
+            | "call_begin_after_commit"
+            | "call_save_before_commit"
+            | "call_save_after_commit"
             | "collector_not_paused"
             | "commit_unknown"
             | "committed"
@@ -529,7 +541,8 @@ impl Trace {
         // attempt identity, so a different well-formed UUID is still invalid.
         let correlation_ok = match e.operation.as_str() {
             "append" | "append_events" | "receipt" | "recover" | "withdraw"
-            | "withdraw_receipt" => valid_digest(&e.correlation_id),
+            | "withdraw_receipt" | "call_prepare" | "call_begin" | "call_finish"
+            | "call_reconcile" => valid_digest(&e.correlation_id),
             _ => e.correlation_id == e.attempt_id,
         };
         if !provenance

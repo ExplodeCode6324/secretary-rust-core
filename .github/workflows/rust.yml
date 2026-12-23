@@ -27,6 +27,8 @@ jobs:
           # A libtest filter matching zero tests also exits successfully.
           cargo test --locked --lib -- --list > "$RUNNER_TEMP/lib-tests"
           for file in tests/unit/tests_pressure.rs tests/unit/tests_lockloss.rs \
+                      tests/unit/tests_call.rs tests/unit/tests_call_wire.rs tests/unit/tests_call_stream.rs \
+                      tests/unit/tests_call_catalog.rs tests/unit/tests_call_live.rs \
                       tests/correlation.rs tests/pagination.rs tests/reader_health.rs; do
             test -s "$file" || { echo "Missing $file"; exit 1; }
           done
@@ -37,10 +39,18 @@ jobs:
               exit 1
             }
           done
-          grep -q '^tests_rotation::rotation_windows::.*: test$' "$RUNNER_TEMP/lib-tests" || {
-            echo "No tests registered for tests_rotation::rotation_windows (tests/unit/rotation_windows.rs)"
-            exit 1
-          }
+          for module in tests_rotation::rotation_windows tests_call::recover; do
+            grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
+              echo "No tests registered for $module"
+              exit 1
+            }
+          done
+          # List only. The real API call must be manual and the rehearsal must run offline.
+          live=tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05
+          rehearsal=tests_call_live::t02_02_send_save_cut_a01_save_rehearsal_after_save_c_normal_wp05
+          grep -Fxq "$rehearsal: test" "$RUNNER_TEMP/lib-tests"
+          cargo test --locked --lib -- --ignored --list tests_call_live:: > "$RUNNER_TEMP/live-ignored"
+          test "$(grep '^tests_call_live::.*: test$' "$RUNNER_TEMP/live-ignored")" = "$live: test"
           for file in tests/*.rs; do
             suite=$(basename "$file" .rs)
             cargo test --locked --test "$suite" -- --list > "$RUNNER_TEMP/$suite-tests"

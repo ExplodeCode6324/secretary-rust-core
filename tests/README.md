@@ -6,6 +6,8 @@ Run from the repository root. Tests use disposable domains. Fault tests can kill
 
 [WP04 验收清单](../docs/architecture/acceptance/decisions/WP04.zh-CN.md) · [WP04 acceptance](../docs/architecture/acceptance/decisions/WP04.en.md) · [CI](../.github/workflows/rust.yml)
 
+[WP05 验收清单](../docs/architecture/acceptance/decisions/WP05.zh-CN.md) · [WP05 acceptance](../docs/architecture/acceptance/decisions/WP05.en.md)
+
 先读[分层测试](../workflows/testing.md)并冻结预期。改名或合并时核对下方分组、CI 与子进程精确名称。
 
 Read [Risk-based testing](../workflows/testing.md) and freeze expectations first. Check the groups below, CI and exact child process names when renaming or consolidating.
@@ -28,15 +30,20 @@ Read [Risk-based testing](../workflows/testing.md) and freeze expectations first
 | 存储、原件、损坏与备份 / Storage, originals, damage and backup | [store](unit/tests_store.rs) · [cas](unit/tests_cas.rs) · [damage](unit/tests_damage.rs) · [backup](unit/tests_backup.rs) |
 | 日志、分页与撤回 / Logs, paging and withdrawal | [log](unit/tests_log.rs) · [pages](unit/tests_pages.rs) · [withdraw](unit/tests_withdraw.rs) |
 | 队列、诊断与观测 / Queue, diagnostics and observation | [queue](unit/tests_queue.rs) · [diag](unit/tests_diag.rs) · [trace](unit/tests_trace.rs) · [rotation](unit/tests_rotation.rs) · [分卷与收尾时序 / Rotation and shutdown](unit/rotation_windows.rs) |
+| 模型调用与恢复 / Provider calls and recovery | [受控对端与故障 / Controlled receiver and faults](unit/tests_call.rs) · [编码与预算 / Encoding and budget](unit/tests_call_wire.rs) · [能力查询 / Capability lookup](unit/tests_call_catalog.rs) · [流与计量 / Streaming and usage](unit/tests_call_stream.rs) · [首演 / Live trial](unit/tests_call_live.rs) |
 | 字段与架构约束 / Fields and architecture | [A](unit/tests_field_a.rs) · [B](unit/tests_field_b.rs) · [C](unit/tests_field_c.rs) · [D](unit/tests_field_d.rs) · [static](unit/tests_static.rs) |
 | 串行故障组 / Serialized fault groups | [pressure](unit/tests_pressure.rs) · [lockloss](unit/tests_lockloss.rs) |
 | 公开接口回归 / Public API regressions | [correlation](correlation.rs) · [pagination](pagination.rs) · [reader_health](reader_health.rs) |
 
 ## 登记与运行 / Registration and execution
 
-先查名册。筛选结果为空也可能成功退出。CI 检查每个顶层库内测试模块和集成目标至少有一项测试，并单独检查嵌套模块 `tests_rotation::rotation_windows` 非空，避免父模块仍有用例时漏掉整组时序测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
+WP05 受控测试与首演预演仅使用本机回环。默认测试和 CI 运行预演，核对真实首演的登记与忽略状态。真实首演需要单独授权。不要批量运行被忽略的测试。
 
-Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. It also checks that `tests_rotation::rotation_windows` is nonempty so other tests in its parent cannot mask the loss of the entire timing suite. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
+WP05 controlled tests and the rehearsal use loopback only. The default suite and CI run the rehearsal. CI also checks that the live trial is registered and ignored. The live trial requires separate authorization. Do not run ignored tests in bulk.
+
+先查名册。筛选结果为空也可能成功退出。CI 检查每个顶层库内测试模块和集成目标至少有一项测试，并单独检查嵌套模块 `tests_rotation::rotation_windows` 和 `tests_call::recover` 非空，避免父模块仍有用例时漏掉整组时序测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
+
+Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. It also checks that `tests_rotation::rotation_windows` and `tests_call::recover` are nonempty so other tests in their parents cannot mask the loss of a timing suite. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
 
 ```sh
 cargo build --locked

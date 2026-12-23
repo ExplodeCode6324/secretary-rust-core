@@ -1,5 +1,6 @@
 //! SQLite installation and reads. Single-threaded by construction: a host
 //! owns one connection and there is no SQL or CAS capability on a handle.
+mod call;
 #[path = "log_sql.rs"]
 mod log_sql;
 use crate::application::{Store, UnitOfWork};
@@ -7,6 +8,7 @@ use crate::diagnostics::{Category, ReaderHealth};
 use crate::domain::{self, ChangeSet, Object, Role};
 use crate::files::Directory;
 use crate::types::*;
+pub(crate) use call::verify_calls;
 pub(crate) use log_sql::verify_input;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -30,6 +32,7 @@ struct Local {
     db: Connection,
     dir: Directory,
     identity: Identity,
+    boot: String,
     stopped: Cell<bool>,
     readers: Arc<ReaderHealth>,
 }
@@ -88,6 +91,15 @@ pub(crate) fn create(path: &Path) -> Result<(Store, Credentials)> {
     } else {
         schema
     };
+    #[cfg(test)]
+    let schema = if crate::probe::inject("omit_call_tables").is_err() {
+        schema
+            .split_once("CREATE TABLE call_receipts (")
+            .ok_or(Error::Domain)?
+            .0
+    } else {
+        schema
+    };
     tx.execute_batch(schema)?;
     let identity = Identity {
         domain_id: random_id(),
@@ -127,6 +139,7 @@ pub(crate) fn create(path: &Path) -> Result<(Store, Credentials)> {
         db,
         dir,
         identity,
+        boot: random_id(),
         stopped: Cell::new(false),
     };
     Ok((
@@ -145,6 +158,7 @@ pub(crate) fn open(path: &Path) -> Result<Store> {
         db,
         dir,
         identity,
+        boot: random_id(),
         stopped: Cell::new(false),
     };
     local.check()?;
@@ -544,6 +558,9 @@ impl UnitOfWork for Local {
 
     fn lookup(&self, actor: &Principal, key: CommandId<'_>) -> Result<Option<Receipt>> {
         self.require(actor, "owner")?;
+        if self.call_key_used(actor, key)? {
+            return Err(Error::Conflict);
+        }
         // No visibility filter on this lookup: an inaccessible hit must
         // never become an apparent miss and trigger an automatic retry.
         let hit = self.db.query_row(
@@ -690,7 +707,8 @@ fn counters(db: &Connection) -> Result<Status> {
     Ok(db.query_row(
             "SELECT domain_id,restore_epoch,takeover_id,tx_head,event_head,grant_revision,
                 (SELECT count(*) FROM events), (SELECT count(*) FROM sources),
-                (SELECT count(*) FROM receipts)+(SELECT count(*) FROM withdraw_receipts), (SELECT count(*) FROM object_refs),visibility_epoch
+                (SELECT count(*) FROM receipts)+(SELECT count(*) FROM withdraw_receipts)+(SELECT count(*) FROM call_receipts),
+                (SELECT count(*) FROM object_refs)+(SELECT count(*) FROM call_refs),visibility_epoch
              FROM domain WHERE singleton=1",
             [],
             |r| {
@@ -790,6 +808,12 @@ impl Store {
         WHERE p.credential_hash=?1 AND p.capability='owner' AND d.domain_id=?2 AND d.restore_epoch=?3 AND d.takeover_id=?4",
         params![credential_hash,identity.domain_id,identity.restore_epoch,identity.takeover_id],|r|r.get(0)
     ).optional()?.ok_or(Error::Denied)?;
+        if tx
+            .prepare("SELECT 1 FROM call_receipts WHERE principal=?1 AND command_id=?2")?
+            .exists(params![owner, key.as_str()])?
+        {
+            return Err(Error::Conflict);
+        }
         let hit=tx.query_row(
         "SELECT coalesce(r.domain_id=?3 AND r.restore_epoch=?4 AND r.takeover_id=?5
             AND r.outcome='Committed' AND e.kind='Append' AND e.stream='Main'

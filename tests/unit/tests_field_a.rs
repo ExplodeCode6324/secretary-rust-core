@@ -21,6 +21,9 @@
 //!
 //! These hold while the listed entries take Rust values. Reassess if a wire
 //! decoder, optional field or public raw constructor is added.
+//! WP05 storage v2 (T01-10, cases E15): marker and backup version rows f004,
+//! f010–f012 and f040 use the v2 constants below; out-of-range values are
+//! `supported + 1`. Object and Command versions stay 1 (f014, f034).
 //! Unavailable in WP04 (not covered here): Isolation has no domain field
 //! (f008 cross_domain); Receipt has no result object (f029, only rejection of
 //! an injected `result` key is tested); no async command acceptance (f030).
@@ -50,6 +53,17 @@ const I64_MAX_U64: u64 = i64::MAX as u64;
 const I64_OVERFLOW_U64: u64 = (i64::MAX as u64) + 1;
 const U64_OVERFLOW_DEC: &str = "18446744073709551616";
 const RAW_SENTINEL: &str = "__WP04_RAW_JSON_TOKEN__";
+/// WP05 single writable storage format (plan, cases E15). Former `1` controls
+/// use these values; former out-of-range values use `supported + 1`.
+const SCHEMA: u32 = 2;
+const FLOOR: u32 = 2;
+const OBJECT: u32 = 1;
+const CHECKPOINT: u32 = 2;
+const BK_SCHEMA: u32 = 2;
+/// Floor one below the v2 writer, other fields at v2. E15 freezes a single
+/// writable combination; WP04-A a04 says only a higher floor refuses. Open
+/// with the coordinator; keep in step with tests_store.rs.
+const FLOOR_BELOW_WRITABLE: bool = false;
 
 // ------------------------------------------------------------------ JSON helpers
 
@@ -516,24 +530,30 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
             set_field(m, "schema_version", val)
         });
     }
+    // WP05: min (1) is now the v1 value inside a v2 marker; min_plus_one is
+    // the supported v2 value; incompatible_binding is supported + 1.
     for (variant, ver) in [
         ("min", 1u32),
         ("min_plus_one", 2u32),
         ("interior", 42u32),
         ("max_minus_one", u32::MAX - 1),
         ("max", u32::MAX),
-        ("incompatible_binding", 3u32),
+        ("incompatible_binding", SCHEMA + 1),
     ] {
         let insp = ctl.in_range(
             &format!("f004:{variant}"),
-            ver == 1,
+            ver == SCHEMA,
             |m| {
                 m.insert("schema_version".into(), json!(ver));
             },
             |s| assert_eq!(s.status().unwrap().domain_id, s1.domain_id),
         );
         assert_eq!(insp.schema_version, ver, "f004:{variant}");
-        assert_eq!(insp.writable_format, ver == 1, "f004:{variant} writable");
+        assert_eq!(
+            insp.writable_format,
+            ver == SCHEMA,
+            "f004:{variant} writable"
+        );
     }
 
     // f005 Domain.tx_head & f006 Domain.event_head: derived heads advance by
@@ -799,8 +819,15 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
         });
     }
 
-    // f010 writer_floor & f011 schema_version
-    for (row, field) in [("f010", "writer_floor"), ("f011", "schema_version")] {
+    // f010 writer_floor & f011 schema_version. WP05: writable only at the v2
+    // value of each field (see FLOOR_BELOW_WRITABLE for floor 1);
+    // incompatible_binding is supported + 1.
+    for (row, field, supported) in [
+        ("f010", "writer_floor", FLOOR),
+        ("f011", "schema_version", SCHEMA),
+    ] {
+        let below_ok = field == "writer_floor" && FLOOR_BELOW_WRITABLE;
+        let writable = |v: u32| v == supported || (below_ok && v == FLOOR - 1);
         for (variant, val) in [
             ("missing", None),
             ("null", Some(Value::Null)),
@@ -820,17 +847,17 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
             ("interior", 42u32),
             ("max_minus_one", u32::MAX - 1),
             ("max", u32::MAX),
-            ("incompatible_binding", 5u32),
+            ("incompatible_binding", supported + 1),
         ] {
             let i = ctl.in_range(
                 &format!("{row}:{variant}"),
-                v == 1,
+                writable(v),
                 |m| {
                     m.insert(field.into(), json!(v));
                 },
                 |s| assert!(s.status().is_ok()),
             );
-            assert_eq!(i.writable_format, v == 1, "{row}:{variant}");
+            assert_eq!(i.writable_format, writable(v), "{row}:{variant}");
         }
     }
 
@@ -846,19 +873,25 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
             Some(json!("v1")),
             false,
         ),
-        ("cross_domain", "object_version", Some(json!(2)), true),
+        // WP05: supported + 1 for object (1 -> 2) and checkpoint (2 -> 3).
+        (
+            "cross_domain",
+            "object_version",
+            Some(json!(OBJECT + 1)),
+            true,
+        ),
         ("missing_ref", "object_version", Some(json!(0)), false),
         (
             "wrong_version_for_fixed_ref",
             "checkpoint_version",
-            Some(json!(2)),
+            Some(json!(CHECKPOINT + 1)),
             true,
         ),
     ] {
         let insp = ctl.reject(&format!("f012:{variant}"), inspect_ok, |m| {
             set_field(m, field, val);
             if variant == "cross_domain" {
-                m.insert("checkpoint_version".into(), json!(2));
+                m.insert("checkpoint_version".into(), json!(CHECKPOINT + 1));
             }
         });
         if let Some(i) = insp {
@@ -1716,7 +1749,7 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
             "f040",
             "schema_version",
             "incompatible_binding",
-            Some(json!(2)),
+            Some(json!(BK_SCHEMA + 1)),
         ),
     ] {
         let res = manifest_set(ws, &repo, &format!("{row}-{variant}"), field, val);
@@ -1767,7 +1800,7 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
             "schema_version",
             Some(json!(v)),
         );
-        assert_eq!(res.is_ok(), v == 1, "f040:{variant}");
+        assert_eq!(res.is_ok(), v == BK_SCHEMA, "f040:{variant}");
     }
 
     // f041 database_digest

@@ -20,6 +20,8 @@ pub enum Error {
     Denied,
     #[error("key already used with another intent")]
     Conflict,
+    #[error("unsupported provider capability")]
+    Unsupported,
     #[error("invalid input")]
     Invalid,
     #[error("invalid byte offset")]

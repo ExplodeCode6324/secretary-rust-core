@@ -1,9 +1,11 @@
-//! WP04 test support, independent of the product API.
+//! WP04 test support, independent of the product API, shared by WP05 lane `c`.
 //!
-//! Covers cases.en.md §1 (sample S and frozen expectations), §5 (private
+//! Covers WP04 cases.en.md §1 (sample S and frozen expectations), §5 (private
 //! per-attempt evidence) and the §2/§4 SIGKILL child protocol. No production
 //! types appear here. This module has no #[test] of its own; every test lives
-//! in `tests/unit/tests.rs` and is a frozen case.
+//! in `tests/unit/tests.rs` and is a frozen case. WP05 cases (`wp05_*` paths,
+//! `_wp05` names) get `"wp": "WP05"` and the WP05 cases §2 expectations; the
+//! environment variable names and SIGKILL protocol stay shared.
 //!
 //! Environment variables (all optional):
 //! - `WP04_TEST_ROOT`: an existing absolute directory for per-attempt
@@ -188,6 +190,99 @@ pub fn frozen_expectations() -> Value {
     Value::Object(m)
 }
 
+// ------------------------------------------------- work package of an attempt
+
+/// The work package that owns an attempt. Read from `Meta::path`: WP05 cases
+/// use `wp05_*` paths (`tests_call.rs` `wp05_k0`, `call_controlled/recover.rs`
+/// `wp05_path2`). Every other path is a WP04 case, and its index and
+/// expectations stay byte-for-byte as before.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Package {
+    Wp04,
+    Wp05,
+}
+
+impl Package {
+    /// Fails if the path and the `_wp05` test-name suffix disagree, so a
+    /// WP05 case can never be filed as WP04 (and the reverse).
+    fn of(meta: &Meta, test_name: &str) -> Package {
+        let pkg = if meta.path.starts_with("wp05_") {
+            Package::Wp05
+        } else {
+            Package::Wp04
+        };
+        assert_eq!(
+            pkg == Package::Wp05,
+            test_name.ends_with("_wp05"),
+            "{test_name}: path {:?} and the _wp05 name suffix disagree on the work package",
+            meta.path
+        );
+        pkg
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Package::Wp04 => "WP04",
+            Package::Wp05 => "WP05",
+        }
+    }
+
+    fn expectations(self) -> Value {
+        match self {
+            Package::Wp04 => frozen_expectations(),
+            Package::Wp05 => wp05_expectations(),
+        }
+    }
+}
+
+/// WP05 lane `c` frozen values (docs/fix/2026-12-23-issue14-wp05/cases.zh-CN.md
+/// §2 at 76b9bc4). Texts are those in `call_controlled/fixture.rs` and
+/// `receiver.rs`, recorded as length and SHA-256 only. Sample S does not apply.
+/// The controlled credential is never recorded.
+const WP05_TEXTS: [(&str, &str); 9] = [
+    ("history_0", "history question one"),
+    ("history_1", "history answer one"),
+    ("history_2", "history question two"),
+    ("history_3", "history answer two"),
+    ("current", "current short question"),
+    ("current_u", "independent work question"),
+    ("rules", "Answer in one short sentence."),
+    ("trusted", "Host state: controlled trial, no tools."),
+    ("output", "MK-OUT-1 controlled answer"),
+];
+const WP05_MODEL: &str = "deepseek-v4.1-flash";
+const WP05_T0_MS: u64 = 1_900_000_000_000;
+
+/// Each WP05 attempt stores this in `expectations.json` before running.
+pub fn wp05_expectations() -> Value {
+    // cases §2 budget: W=16384, I=14000, O=2048, R=0, G=S=512.
+    let (w, i, o, r, g, s) = (16_384u64, 14_000u64, 2_048u64, 0u64, 512u64, 512u64);
+    let u = i.min(w - o - r) - g - s;
+    assert_eq!(u, 12_976, "cases §2 usable input U");
+    let mut texts = serde_json::Map::new();
+    for (k, v) in WP05_TEXTS {
+        texts.insert(
+            k.into(),
+            json!({ "len": v.len(), "sha256": sha256_hex(v.as_bytes()) }),
+        );
+    }
+    json!({
+        "source": "docs/fix/2026-12-23-issue14-wp05/cases.zh-CN.md §2 @ 76b9bc4",
+        "lane": "c",
+        "endpoint": "loopback",
+        "model": WP05_MODEL,
+        "texts": texts,
+        "clock_ms": {
+            "t0": WP05_T0_MS,
+            "deadline": WP05_T0_MS + 1_000,
+            "capability_valid_until": WP05_T0_MS + 3_600_000,
+        },
+        "attempts": { "retry_limit": 1, "max_sends": 2, "credit": 2, "timeout_ms": 1_000 },
+        "budget": { "W": w, "I": i, "O": o, "R": r, "G": g, "S": s, "U": u },
+        "credential": "excluded",
+    })
+}
+
 // ------------------------------------------------------------ pure checks
 
 /// Byte equality. The error reports lengths and digests, never raw content.
@@ -301,6 +396,7 @@ pub struct Attempt {
     number: u32,
     evidence: PathBuf,
     meta: Meta,
+    package: Package,
     cutoff: Duration,
     seq: Cell<u32>,
     stopped_unknown: Cell<bool>,
@@ -315,6 +411,7 @@ impl Attempt {
             std::env::var_os(ENV_CHILD_TEST).is_none(),
             "Attempt::new inside a SIGKILL child"
         );
+        let package = Package::of(&meta, test_name);
         let root = match env_abs(ENV_TEST_ROOT) {
             Some(p) => {
                 assert!(p.is_dir(), "{ENV_TEST_ROOT} must be an existing directory");
@@ -358,6 +455,7 @@ impl Attempt {
             number,
             evidence,
             meta,
+            package,
             cutoff,
             seq: Cell::new(0),
             stopped_unknown: Cell::new(false),
@@ -366,7 +464,7 @@ impl Attempt {
             workspace,
         };
         att.record_json("start.json", &att.header());
-        att.record_json("expectations.json", &frozen_expectations());
+        att.record_json("expectations.json", &package.expectations());
         att
     }
 
@@ -465,7 +563,7 @@ impl Attempt {
                 .map(|f| f.to_string_lossy().into_owned())
         });
         json!({
-            "wp": "WP04",
+            "wp": self.package.label(),
             "path": self.meta.path,
             "variant": self.meta.variant,
             "profile": self.meta.profile,

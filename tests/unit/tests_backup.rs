@@ -18,6 +18,17 @@
 //! - a39 `attempted_write` / `attempted_timer` / `attempted_dispatch`: `Backup`
 //!   exposes no write, timer, or dispatch API (static absence), paired with
 //!   runtime proof that `Store::open` refuses the backup directory.
+//!
+//! WP05 T01-10 / cases E15: only v2 backups open (`Manifest.schema_version`,
+//! `decoder_version`, `format`, inner SQLite user_version = the v2 constants).
+//! Former v1 controls use those constants; former `2`/`whole-v2`
+//! counterexamples use `supported + 1`. `e15` rows refuse v1, mixed and
+//! supported+1 packages on disposable copies, keep the refused copy byte-for-
+//! byte, and reverify the pristine repository. Every domain here has no Call
+//! records; Call-bearing transition backups are owned by another package.
+//! v2 `decoder.sql` and `FORMAT.txt` bytes are product-owned, so only their
+//! exact-match refusal and the WP04 v1 bytes are pinned here. A package
+//! written by the WP04 binary itself is not available (joint verification).
 
 use crate::diagnostics::{StartMode, inspect_start};
 use crate::log::{Entry, Span};
@@ -45,6 +56,15 @@ const DB: &str = "core.sqlite3";
 const ACTIVE: &str = "active";
 const T_LEN: usize = 600;
 const ONE_TEXT: [i128; 6] = [1, 1, 1, 1, 1, 1];
+/// WP05 single readable backup format (plan, cases E15).
+const BK_SCHEMA: u32 = 2;
+const BK_DECODER: u32 = 2;
+const BK_FORMAT: &str = "whole-v2";
+const BK_FORMAT_NEXT: &str = "whole-v3";
+const USER_VERSION: u32 = 2;
+/// Exact WP04 v1 package artifacts (`src/backup.rs` at be9e327).
+const V1_DECODER:&[u8]=b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length FROM events e JOIN object_refs r USING(source_id) ORDER BY e.event_seq,r.role;";
+const V1_FORMAT:&[u8]=b"WP04 v1. Open core.sqlite3 read-only. decoder.sql lists historical references. Each objects/<sha256> is one immutable binary or UTF-8 object. No activation, clock or network authority. Read content only with live authorization. Continuation signing keys are rotated in this copy.";
 
 macro_rules! row {
     ($($(#[$m:meta])* $name:ident => $body:expr;)*) => {$(
@@ -1099,7 +1119,7 @@ row! {
             let uv: i64 = ro
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-            assert_eq!(uv, 1, "{n}: read-only pre-check user_version");
+            assert_eq!(uv, i64::from(USER_VERSION), "{n}: read-only pre-check user_version");
             let chk: String = ro
                 .pragma_query_value(None, "integrity_check", |row| row.get(0))
                 .unwrap();
@@ -1315,10 +1335,14 @@ row! {
         let (_fx, _, _, repo) = setup_backup_repo();
         let bk = Backup::open(&repo).unwrap();
         let m = bk.manifest();
-        assert_eq!((m.schema_version, m.decoder_version), (1, 1), "{n}: versions");
-        assert_eq!(m.format, "whole-v1", "{n}: format");
+        assert_eq!((m.schema_version, m.decoder_version), (BK_SCHEMA, BK_DECODER), "{n}: versions");
+        assert_eq!(m.format, BK_FORMAT, "{n}: format");
         assert_eq!(m.settings, "normal/WAL/FULL/FK", "{n}: settings");
         assert!(m.complete && m.missing.is_empty(), "{n}: complete");
+        let snap_dir = repo.join(&m.snapshot_id);
+        assert_ne!(fs::read(snap_dir.join("FORMAT.txt")).unwrap(), V1_FORMAT, "{n}: FORMAT.txt still describes v1");
+        let db = fs::read(snap_dir.join(DB)).unwrap();
+        assert_eq!(u32::from_be_bytes(db[60..64].try_into().unwrap()), USER_VERSION, "{n}: inner user_version");
     };
     t01_07_concurrent_manifest_a37_backup_database_digest_missing_none_c_normal_wp04 =>
         |n| a37_mutate_manifest(n, Error::Domain, |m| { m.remove("database_digest"); });
@@ -1380,6 +1404,131 @@ row! {
         fs::remove_file(snap_dir.join("FORMAT.txt")).unwrap();
         assert!(matches!(Backup::open(&detached).err(), Some(Error::MissingObject | Error::Domain)), "{n}");
     };
+}
+
+// ------------------------------------------- WP05 E15 backup v2 boundaries
+
+/// Every file below `root` with its digest, by relative path.
+fn tree_digests(root: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = vec![];
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if fs::symlink_metadata(&p).unwrap().is_dir() {
+                dirs.push(p);
+            } else {
+                out.push((p.strip_prefix(root).unwrap().to_path_buf(), sha_file(&p)));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn edit_manifest(snap: &Path, f: impl FnOnce(&mut Map<String, Value>)) {
+    let mp = snap.join("manifest.json");
+    let mut m: Map<String, Value> = serde_json::from_slice(&fs::read(&mp).unwrap()).unwrap();
+    f(&mut m);
+    rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
+}
+
+/// Set the inner SQLite header user_version and re-declare the database
+/// digest, so only the version decision can refuse the package.
+fn set_inner_user_version(snap: &Path, v: u32) {
+    let path = snap.join(DB);
+    let mut db = fs::read(&path).unwrap();
+    db[60..64].copy_from_slice(&v.to_be_bytes());
+    rewrite_keep_mode(&path, &db);
+    let d = sha(&db);
+    edit_manifest(snap, |m| {
+        m.insert("database_digest".into(), json!(d));
+    });
+}
+
+fn set_v1_manifest(m: &mut Map<String, Value>) {
+    m.insert("schema_version".into(), json!(1));
+    m.insert("decoder_version".into(), json!(1));
+    m.insert("format".into(), json!("whole-v1"));
+}
+
+/// E15: edit a disposable copy of a v2 package from a domain without Call
+/// records. `Backup::open` refuses with `want`, the copy gets no runtime
+/// authority, the refusal leaves the copy byte-for-byte as edited, and the
+/// pristine repository still verifies to the same manifest.
+fn e15_refused(n: &str, want: Error, edit: impl FnOnce(&Path)) {
+    let (fx, _, r, repo) = setup_backup_repo();
+    let pristine = Backup::open(&repo).unwrap().manifest().clone();
+    assert_eq!(
+        (
+            pristine.schema_version,
+            pristine.decoder_version,
+            pristine.format.as_str()
+        ),
+        (BK_SCHEMA, BK_DECODER, BK_FORMAT),
+        "{n}: v2 control"
+    );
+    let pristine_files = tree_digests(&repo.join(&pristine.snapshot_id));
+    let detached = fx.ws.path().join("detached_e15");
+    let (snap_dir, _) = clone_repo(&repo, &detached);
+    edit(&snap_dir);
+    let edited = tree_digests(&snap_dir);
+    assert_ne!(edited, pristine_files, "{n}: the edit changed no byte");
+    assert_eq!(Backup::open(&detached).err(), Some(want), "{n}: refused");
+    let as_store = Store::open(&detached).err();
+    assert_eq!(
+        as_store,
+        Some(Error::Domain),
+        "{n}: copy has no runtime authority"
+    );
+    assert_eq!(
+        tree_digests(&snap_dir),
+        edited,
+        "{n}: refusal converted or rewrote the copy"
+    );
+    let pristine_now = tree_digests(&repo.join(&pristine.snapshot_id));
+    assert_eq!(pristine_now, pristine_files, "{n}: pristine bytes");
+    let again = Backup::open(&repo).unwrap_or_else(|e| panic!("{n}: pristine reopen {e:?}"));
+    assert_eq!(again.manifest(), &pristine, "{n}: pristine manifest");
+    let store = fx.open();
+    let body = fx
+        .p(&store)
+        .read_backup(&again, &r.source_id, true)
+        .unwrap();
+    assert!(body == x(), "{n}: pristine readback");
+}
+
+row! {
+    // Old or mixed manifest fields on otherwise v2 bytes. supported + 1 for
+    // decoder_version and format is in `a37_backup_pointer_and_manifest_fields`
+    // and for schema_version in tests_field_a f040.
+    t01_07_concurrent_manifest_e15_backup_schema_v1_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| edit_manifest(s, |m| { m.insert("schema_version".into(), json!(1)); }));
+    t01_07_concurrent_manifest_e15_backup_decoder_v1_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| edit_manifest(s, |m| { m.insert("decoder_version".into(), json!(1)); }));
+    t01_07_concurrent_manifest_e15_backup_format_v1_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| edit_manifest(s, |m| { m.insert("format".into(), json!("whole-v1")); }));
+    t01_07_concurrent_manifest_e15_backup_v1_manifest_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| edit_manifest(s, set_v1_manifest));
+    // Exact WP04 v1 artifacts inside a v2 package.
+    t01_07_concurrent_manifest_e15_backup_v1_format_notes_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| rewrite_keep_mode(&s.join("FORMAT.txt"), V1_FORMAT));
+    t01_07_concurrent_manifest_e15_backup_v1_decoder_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| rewrite_keep_mode(&s.join("decoder.sql"), V1_DECODER));
+    // Inner database version with a consistent declared digest.
+    t01_07_concurrent_manifest_e15_backup_user_version_plus_one_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| set_inner_user_version(s, USER_VERSION + 1));
+    t01_07_concurrent_manifest_e15_backup_user_version_v1_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| set_inner_user_version(s, 1));
+    // A whole v1 package opened as v2: manifest, artifacts and header all v1.
+    // Synthesized from a v2 table set; not a package written by WP04.
+    t01_07_concurrent_manifest_e15_backup_v1_package_none_c_normal_wp05 =>
+        |n| e15_refused(n, Error::Domain, |s| {
+            rewrite_keep_mode(&s.join("FORMAT.txt"), V1_FORMAT);
+            rewrite_keep_mode(&s.join("decoder.sql"), V1_DECODER);
+            set_inner_user_version(s, 1);
+            edit_manifest(s, set_v1_manifest);
+        });
 }
 
 // --------------------------------------------------- a38 backup publish cuts
@@ -1733,11 +1882,13 @@ row! {
         // High writer_floor check on restored DB.
         fs::rename(&db_saved, fx.path(DB)).unwrap();
         let orig_active = fs::read(fx.path(ACTIVE)).unwrap();
+        // WP05: the v2 writer floor is 2; `supported + 1` stays incompatible.
         let mut am: Map<String, Value> = serde_json::from_slice(&orig_active).unwrap();
-        am.insert("writer_floor".into(), json!(2));
+        assert_eq!(am["writer_floor"], json!(2), "{n}: v2 writer_floor control");
+        am.insert("writer_floor".into(), json!(3));
         rewrite_keep_mode(&fx.path(ACTIVE), &serde_json::to_vec(&am).unwrap());
         let insp = Store::inspect(&fx.dir).unwrap();
-        assert!(!insp.writable_format && insp.writer_floor == 2, "{n}: high floor decodable read-only");
+        assert!(!insp.writable_format && insp.writer_floor == 3, "{n}: high floor decodable read-only");
         assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: high floor refused");
         // Unrelated healthy domain e continues writing and reading specifically during writer-floor refusal.
         const E_FLOOR_KEY: &str = "c_e_during_high_floor";
@@ -1954,20 +2105,20 @@ row! {
         rewrite_keep_mode(&detached.join("current"), snap_id.as_bytes());
         assert!(Backup::open(&detached).is_ok(), "{n}: restored current");
 
-        // Bad decoder_version.
+        // Bad decoder_version (WP05: supported + 1).
         let mp = snap_dir.join("manifest.json");
         let orig_m = fs::read(&mp).unwrap();
         let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
-        m.insert("decoder_version".into(), json!(2));
+        m.insert("decoder_version".into(), json!(BK_DECODER + 1));
         rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
-        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: decoder_version != 1");
+        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: decoder_version != {BK_DECODER}");
         rewrite_keep_mode(&mp, &orig_m);
 
-        // Bad format string.
+        // Bad format string (WP05: the next whole format).
         let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
-        m.insert("format".into(), json!("whole-v2"));
+        m.insert("format".into(), json!(BK_FORMAT_NEXT));
         rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());
-        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: format != whole-v1");
+        assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: format != {BK_FORMAT}");
         rewrite_keep_mode(&mp, &orig_m);
 
         // Tampered FORMAT.txt contents.

@@ -156,10 +156,26 @@ pub fn safe_metadata(slot: &str, value: &str) -> Option<String> {
 
 fn module(operation: &str) -> &'static str {
     match operation {
+        "call_prepare" | "call_begin" | "call_finish" | "call_snapshot" | "call_output"
+        | "call_reconcile" => "call",
         "issue_withdrawer" | "set_read" | "set_withdraw" | "set_stream" => "grant",
         "lifecycle" | "append" | "receipt" | "read" | "attachment" | "recover" => "store",
         _ => "log",
     }
+}
+
+// No provider-supplied strings, original references, hidden data or wire
+// payloads. Unknown usage is distinct from known zero even after a reopen.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallFacts {
+    state: crate::call::CallState,
+    request: Option<String>,
+    attempt: Option<String>,
+    attempts: Option<u32>,
+    debits: Option<u64>,
+    stop: Option<crate::call::Stop>,
+    usage: Option<crate::call::Usage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -206,6 +222,8 @@ pub(crate) struct Event {
     tx_seq: Option<u64>,
     event_seq: Option<u64>,
     decision: Option<Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<CallFacts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -438,6 +456,35 @@ pub(crate) fn actor(principal: &str) {
         if ctx.base.fixture {
             ctx.base.subject = Some(digest(principal.as_bytes()))
         }
+    });
+}
+pub(crate) fn call_intent(attempt: &str) {
+    update(|ctx| {
+        ctx.base.call = Some(CallFacts {
+            state: crate::call::CallState::Sending,
+            request: None,
+            attempt: Some(digest(attempt.as_bytes())),
+            attempts: None,
+            debits: None,
+            stop: None,
+            usage: None,
+        });
+    });
+}
+pub(crate) fn call_state(snapshot: &crate::call::Snapshot) {
+    update(|ctx| {
+        ctx.base.call = Some(CallFacts {
+            state: snapshot.state,
+            request: Some(digest(snapshot.request_id.as_bytes())),
+            attempt: snapshot
+                .current_attempt
+                .as_ref()
+                .map(|s| digest(s.as_bytes())),
+            attempts: Some(snapshot.attempts),
+            debits: Some(snapshot.debits),
+            stop: snapshot.saved.as_ref().map(|s| s.stop),
+            usage: snapshot.saved.as_ref().map(|s| s.usage.clone()),
+        });
     });
 }
 pub(crate) fn expected_revision(rev: u64) {
@@ -731,6 +778,7 @@ impl Trace {
             tx_seq: None,
             event_seq: None,
             decision: None,
+            call: None,
         }
     }
     pub(crate) fn operation(
