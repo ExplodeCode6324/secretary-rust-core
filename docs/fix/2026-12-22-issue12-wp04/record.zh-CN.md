@@ -4,6 +4,36 @@
 
 ExplodeCode6324/secretary-rust-core，[PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28)，`codex/issue12-wp04-demo` → `main`，基线 `42c46173ceddddb5a496101472add7c4731b9b63`。
 
+<a name="marker-08"></a>
+
+## 2026-12-23 · 第七个候选在调度验收时发现对象故障漏报
+
+**调度拦截，未获独立复核通过。** `cand07`（`cc4876c748e028f8fc0200b7b5723a714e5e6a75` → `main`）的登记测试全部通过。按[本单试行方案](#decisions-07)继续检查未触达的失败路径，发现一条真实损坏记录经局部改写后，管理员可能查不到该对象的故障。
+
+### 实跑与覆盖边界
+
+- 本机干净构建和 [Ubuntu](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51248912856/job/158303205572) / [macOS](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51248912856/job/158303205145) 各通过 1,693/1,693（重开 36、常规 1,495、同盘 157、失锁 5）。保留 1,672 项，新增 21 项。格式与全目标严格 Clippy 在本机通过。86 个不同 PID 收到 SIGKILL，未测物理断电。五条首用预期均实跑，修订清单内未见产品差异。仍有 276 项约束声明、39 项不可用声明，b16.1 隔离实验仍为 UNKNOWN。
+- LLVM 与语法探针分别通过 1,693/1,693。生产行 7,836/8,074，语法子集语句入口 3,185/3,313，分支边 2,917/3,992。按同一位置对比，真值方向增 41 至 1,933/2,258，无旧值丢失。双值位置增 34 至 809/1,129。非关键遥测 11/11 两值均见。可能影响提交、授权、读取、恢复或证据可信性的 1,118 处中，798 双值、77 仅真、238 仅假、5 均未见。位置数不能代表失败场景数。1,605 个探针用例缺逐例索引。
+- **两次对账首错。** b13.7 与 b13.8 的短名在两个模块重复。按全名保留 `tests_log` 为原合同，`tests_damage` 另计上游损坏时隐藏依赖和关联、修复后复读。未重跑或重复计分。两端实跑的配对从 555 校正为 557/567，目标从 470 校正为 472/482。CI 名单摘要不一致另因 a07 完整刷盘支持随平台变化。两端共有 1,692 项，新增项一致。
+
+### 从缺证到复现
+
+优先核查的 46 个条件方向中，探针观察到 36 个。剩余 10 个涉及分页 6 个、健康标记 4 个。Claude Code 编写外部用例，执行代理在隔离域调用该候选未插桩的生产库。以下补测单列，不回填探针、CI 或登记数。
+
+1. **分页。** 仅重算摘要仍可能先被范围不符挡住。连同覆盖区间、缺口一起重建后，5 个新域各测 20 个非法变体，均返回 `ResyncRequired`，合法对照和重新取页通过。覆盖长度、跨度、投影、重复来源及存储签发的身份格式。
+2. **f054 夹具。** 另验 8 种空白关联的单条、混批和重试，均拒绝且无新回执，状态和页面不变。两版业务断言各 5/5 通过。先删除临时目录时 5 次均报告观测降级，仅调整析构顺序让 Store 先关闭后 5 次均正常关闭。未定位具体系统调用。
+3. **健康记录，生产缺陷。** `health07-try1` 首轮 5/6，退出 101。`marker_uppercase_same_key_must_not_conceal` 先用真实缺件读取生成 `reader.health`，只把一条未决键改成大写。冷开后 Store 与 Queue 的 `object_health` 均返回 `Ok(None)`，全局仍报 `damaged_objects=1`、`damage_gap=false`。5 次整组和 3 次单测均复现。仅证对象级漏报。未见正常写入器自行生成大写键，也未证业务丢失、越权或显式报告健康。另验 256 项边界、257 项超限、短键、非十六进制及满载后修复再用。
+
+### 修复与回归
+
+执行代理在 `src/diagnostics.rs` 的 `Faults::read` 复用 `src/types.rs` 的 `valid_digest`。旧读取器接受大写，查找时却精确匹配小写键。现在要求内部摘要恰为 64 个小写十六进制字符，避免折叠大小写合并冲突项。宿主标签规则不变。任一坏键使整个标记不可信，保留原件，未追踪对象返回 `Err(Unknown)`，队列标记缺口并隐藏计数。同一文件中其他历史详情也暂不可用，格式校验无法发现换成另一合法摘要的情况。
+
+Claude Code 将回归加入 `tests_diag.rs`，并加强 `tests_pages.rs` 的范围重建与 `tests_field_b.rs` 的空白关联、整批拒绝及真实页检查。`cand08red01` 在父提交 396 份文件中只替换 `src/tests_diag.rs`。精确运行 `t13_05_wal_progress_b34_diagnose_gap_unknown_marker_key_canonical_sub02_wp04`，旧实现于 `upper` 的直查返回 `got.err() = None`，期望 `Some(Unknown)`，退出 101。
+
+**修复后定向验证。** `cand08pre01` 重开 36/36、诊断、字段 B 和分页三模块常规 310/310，整轮因 Clippy 的 `type_complexity` 和 `cloned_ref_to_slice_refs` 退出 101。Claude Code 修正测试后，`cand08red02` 在旧实现仍复现，`cand08pre02` 在新实现重开 36/36、常规 310/310，编译、登记、格式、全目标严格 Clippy 均通过。两次使用相同诊断测试文件（SHA-256 `e7befa3f9cc87e13b99342edb804df3dd7b429da5a8e81c4187a3116e8c9c571`）。新增 1 项健康记录和 7 项分页测试，共登记 1,701 项（36、1,503、157、5）。全量重跑、CI 与独立复核按新提交在 [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) 分列。
+
+私存运行目录依次执行 `python3 -B cand08pre.py cand08red02 --old`、`python3 -B cand08pre.py cand08pre02` 和 `python3 -B cand08pre-verify.py 02`。修复后 346/346 通过，0 忽略，含全部 8 个新增用例和 f054 循环。旧、新快照各核 396 份源码和 3 份脚本，另核新快照的 215 份证据。
+
 <a name="decisions-07"></a>
 
 ## 2026-12-23 · Master 的两项决定与本轮验收补充

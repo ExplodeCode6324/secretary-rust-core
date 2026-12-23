@@ -3649,3 +3649,234 @@ fn t13_05_wal_progress_b34_diagnose_gap_unknown_reader_marker_sub01_wp04() {
         q.stop(WAIT).unwrap();
     }
 }
+
+// diagnostics.rs:496-503: a genuine reader.health marker admits only canonical
+// 64-char lowercase-hex internal digest keys. A rewritten key must turn into a
+// process-only gap (Unknown), never a silent Ok(None) beside damaged_objects=1.
+#[test]
+fn t13_05_wal_progress_b34_diagnose_gap_unknown_marker_key_canonical_sub02_wp04() {
+    const V: &str = "t13_05_wal_progress_b34_diagnose_gap_unknown_marker_key_canonical_sub02_wp04";
+    fn extra(n: usize) -> impl Iterator<Item = String> {
+        (0..n).map(|i| sha_hex(format!("extra-{i}").as_bytes()))
+    }
+    fn with(key: String, n: usize) -> Vec<String> {
+        std::iter::once(key).chain(extra(n)).collect()
+    }
+    // (id, admissible, key set derived from the genuine key)
+    type KeyVariant = (&'static str, bool, fn(&str) -> Vec<String>);
+    let variants: [KeyVariant; 7] = [
+        ("control", true, |k| vec![k.into()]),
+        ("upper", false, |k| vec![k.to_ascii_uppercase()]),
+        ("mixed", false, |k| {
+            let mut up = false;
+            vec![
+                k.chars()
+                    .map(|c| {
+                        if c.is_ascii_alphabetic() {
+                            up = !up;
+                            if up { c.to_ascii_uppercase() } else { c }
+                        } else {
+                            c
+                        }
+                    })
+                    .collect(),
+            ]
+        }),
+        ("short", false, |k| vec![k[..63].into()]),
+        ("nonhex", false, |k| vec![format!("{}g", &k[..63])]),
+        ("entries_256", true, |k| with(k.into(), 255)),
+        ("entries_257", false, |k| with(k.into(), 256)),
+    ];
+    for (id, admissible, keys) in variants {
+        let v = format!("{V}[{id}]");
+        let (dom, _s0) = Domain::new();
+        let (r_s, r_u) = {
+            let store = Store::open(&dom.dir).unwrap();
+            let p = store.authenticate(&dom.creds.p).unwrap();
+            (
+                p.append(C, t(), None).unwrap(),
+                p.append(C_U, u(), None).unwrap(),
+            )
+        };
+        // Genuine marker: real MissingObject read through the product path.
+        let digest_t = sha_hex(t().as_bytes());
+        let nested = dom.path("objects").join(&digest_t[..2]).join(&digest_t);
+        let obj = if nested.exists() {
+            nested
+        } else {
+            dom.path("objects").join(&digest_t)
+        };
+        fs::remove_file(&obj).unwrap();
+        let first_obj = {
+            let q = Queue::open(&dom.dir, Config::default()).unwrap();
+            assert_eq!(
+                q.read(&dom.creds.p, &r_s.source_id, 0, 256, WAIT).err(),
+                Some(Error::MissingObject),
+                "{v}: genuine fault"
+            );
+            let oh = q
+                .object_health(&dom.creds.g, &r_s.source_id, false)
+                .unwrap()
+                .expect("tracked");
+            q.stop(WAIT).unwrap();
+            oh.object
+        };
+        let marker = dom.path("reader.health");
+        let genuine = fs::read(&marker).unwrap_or_else(|e| panic!("{v}: marker {e:?}"));
+        let mut doc: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+        let unresolved = doc["unresolved"].as_object().unwrap().clone();
+        assert_eq!(unresolved.len(), 1, "{v}: one genuine key");
+        let (key, entry) = unresolved.into_iter().next().unwrap();
+        assert!(
+            key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "{v}: genuine key canonical"
+        );
+        let new_keys = keys(&key);
+        assert_eq!(
+            new_keys[0] == key,
+            id == "control" || id.starts_with("entries"),
+            "{v}: mutation applied"
+        );
+        doc["unresolved"] = new_keys
+            .iter()
+            .map(|k| (k.clone(), entry.clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        let planted = serde_json::to_vec(&doc).unwrap();
+        rewrite_keep_mode(&marker, &planted);
+        let planted_key = new_keys[0].clone();
+
+        // Direct Store route.
+        {
+            let store = Store::open(&dom.dir).unwrap();
+            let g = store.authenticate(&dom.creds.g).unwrap();
+            let got = g.object_health(&r_s.source_id, false);
+            if admissible {
+                let oh = got
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{v}: direct reconstructed"));
+                assert_eq!(
+                    (oh.object, oh.cause, oh.health.state),
+                    (first_obj.clone(), "missing_object", State::Unknown),
+                    "{v}: direct identity"
+                );
+            } else {
+                assert_eq!(
+                    got.err(),
+                    Some(Error::Unknown),
+                    "{v}: direct unknown, not Ok(None)"
+                );
+                assert_eq!(
+                    g.object_health(&r_u.source_id, false).err(),
+                    Some(Error::Unknown),
+                    "{v}: direct no reliable clean"
+                );
+            }
+        }
+        // Queue route + diagnose + unrelated progress.
+        let q = Queue::open(&dom.dir, Config::default()).unwrap();
+        let check = |q: &Queue, stage: &str| {
+            assert_eq!(
+                q.object_health(&dom.creds.p, &r_s.source_id, false).err(),
+                Some(Error::Denied),
+                "{v}: {stage} denied"
+            );
+            let got = q.object_health(&dom.creds.g, &r_s.source_id, false);
+            let rep = q.diagnose(&dom.creds.g, None, 128).unwrap();
+            let (dmg, gap, mk) = (
+                field(&rep, "damaged_objects"),
+                field(&rep, "damage_gap"),
+                field(&rep, "damage_marker"),
+            );
+            let json = serde_json::to_string(&rep).unwrap();
+            assert!(
+                !json.contains(&planted_key) && !json.contains("reader.health"),
+                "{v}: {stage} leak"
+            );
+            if admissible {
+                let oh = got
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{v}: {stage} queue reconstructed"));
+                assert_eq!(
+                    (oh.object, oh.cause, oh.attachment),
+                    (first_obj.clone(), "missing_object", false),
+                    "{v}: {stage} identity"
+                );
+                let n = new_keys.len().to_string();
+                assert_eq!(
+                    (
+                        dmg.value.as_deref(),
+                        gap.value.as_deref(),
+                        mk.value.as_deref()
+                    ),
+                    (Some(n.as_str()), Some("false"), Some("persistent")),
+                    "{v}: {stage} counts"
+                );
+            } else {
+                assert_eq!(
+                    got.err(),
+                    Some(Error::Unknown),
+                    "{v}: {stage} queue unknown, not Ok(None)"
+                );
+                assert_eq!(
+                    q.object_health(&dom.creds.g, &r_s.source_id, true).err(),
+                    Some(Error::Unknown),
+                    "{v}: {stage} attachment unknown"
+                );
+                assert!(
+                    dmg.value.is_none(),
+                    "{v}: {stage} no reliable count, got {:?}",
+                    dmg.value
+                );
+                assert_eq!(
+                    (gap.value.as_deref(), mk.value.as_deref()),
+                    (Some("true"), Some("process_only")),
+                    "{v}: {stage} gap"
+                );
+            }
+        };
+        check(&q, "open");
+        write_ok(&q, &dom, "mk_ok", &v);
+        assert_eq!(
+            q.read(&dom.creds.p, &r_u.source_id, 0, 64, WAIT)
+                .unwrap()
+                .bytes,
+            u().as_bytes(),
+            "{v}: unaffected read"
+        );
+        check(&q, "after_progress");
+        q.stop(WAIT).unwrap();
+        drop(q);
+        if admissible {
+            continue;
+        }
+        assert_eq!(
+            fs::read(&marker).unwrap(),
+            planted,
+            "{v}: invalid marker preserved"
+        );
+
+        // Operator restores the genuine marker; valid control reopens with exact identity.
+        rewrite_keep_mode(&marker, &genuine);
+        let q = Queue::open(&dom.dir, Config::default()).unwrap();
+        let oh = q
+            .object_health(&dom.creds.g, &r_s.source_id, false)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{v}: restored"));
+        assert_eq!(
+            (oh.object, oh.cause, oh.health.state),
+            (first_obj, "missing_object", State::Unknown),
+            "{v}: restored identity"
+        );
+        let rep = q.diagnose(&dom.creds.g, None, 128).unwrap();
+        assert_eq!(
+            (
+                field(&rep, "damaged_objects").value.as_deref(),
+                field(&rep, "damage_gap").value.as_deref()
+            ),
+            (Some("1"), Some("false")),
+            "{v}: restored counts"
+        );
+        q.stop(WAIT).unwrap();
+    }
+}

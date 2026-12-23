@@ -4,6 +4,36 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+<a name="marker-08"></a>
+
+## 2026-12-23 · A missed object fault during acceptance of candidate seven
+
+**The coordinator blocked this candidate before independent approval.** All registered tests passed on `cand07` (`cc4876c748e028f8fc0200b7b5723a714e5e6a75` → `main`). Following the [trial for this issue](#decisions-07), checks of unobserved failure paths showed how a local change to a genuine damage record could hide that object's fault from administrators.
+
+### Runs and coverage limits
+
+- A clean local build and [Ubuntu](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51248912856/job/158303205572) / [macOS](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51248912856/job/158303205145) each passed 1,693/1,693 (36 reopen, 1,495 regular, 157 same-disk, 5 lock-loss). The suite retained 1,672 tests and added 21. Local formatting and strict all-target Clippy passed. SIGKILL records covered 86 distinct PIDs. Physical power loss was untested. All five revised first-use cases ran. The revised inventory showed no product differences. There were still 276 constraint claims and 39 unavailable claims. The b16.1 isolation check remained UNKNOWN.
+- LLVM and the syntax probe each passed 1,693/1,693. Results covered 7,836/8,074 production lines, 3,185/3,313 statement entries and 2,917/3,992 edges in the syntax subset. At matching sites, 41 new truth outcomes brought the total to 1,933/2,258 with none lost. Both outcomes appeared at 34 additional sites, reaching 809/1,129. All 11/11 secondary telemetry sites reached both. Of 1,118 sites potentially affecting commits, authorization, reads, recovery or evidence integrity, 798 reached both, 77 true only, 238 false only and 5 neither. Sites do not count failure scenarios. Individual indexes were missing for 1,605 probe tests.
+- **Two reconciliation errors.** Two modules shared short names for b13.7 and b13.8. Full names kept `tests_log` as the original contract cases. Separate `tests_damage` cases checked hidden dependents and links during upstream damage and reads after repair. There were no reruns or duplicate credits. Pairs with both ends run rose from 555 to 557/567 and targets from 470 to 472/482 after correction. CI roster digests differed because a07 full-flush support varies by platform. Both platforms shared 1,692 tests and all additions.
+
+### From missing evidence to reproduction
+
+The probe observed 36 of 46 priority outcomes. The 10 missing outcomes covered paging (6) and health markers (4). Claude Code wrote external tests. Executors used the uninstrumented production library in isolated domains. These results are separate from probe counts, CI and the registered suite.
+
+1. **Paging.** Recalculating digests alone could leave a range mismatch that rejected the page first. After rebuilding coverage and gaps too, 20 invalid variants in each of 5 new domains returned `ResyncRequired`. Valid controls and fresh retrieval passed. Checks covered length, spans, projections, duplicate sources and store-issued ID format.
+2. **f054 fixture.** Single entries, mixed batches and retries with 8 blank correlation forms were rejected with no new receipt or change to status or pages. Both fixtures passed business assertions 5/5. Removing the directory first led to 5 degraded observation reports. Changing only drop order to close Store first gave 5 normal shutdowns. The exact failing system call remains unknown.
+3. **Production defect in health records.** The first `health07-try1` run passed 5/6 and exited 101. In `marker_uppercase_same_key_must_not_conceal`, a real missing-object read produced `reader.health`. Only one unresolved key was changed to uppercase. After cold reopen both Store and Queue returned `Ok(None)` from `object_health`, while diagnostics showed `damaged_objects=1` and `damage_gap=false`. All 5 suite runs and 3 isolated runs reproduced the missed per-object fault. No evidence showed the normal writer generating uppercase keys, loss of business data, unauthorized access or an explicit healthy verdict. Other cases covered 256 entries, overflow at 257, short and nonhex keys, and reuse after repair at capacity.
+
+### Repair and regression
+
+The executor reused `valid_digest` from `src/types.rs` in `Faults::read` in `src/diagnostics.rs`. The previous loader accepted uppercase but looked up exact lowercase keys. Internal digests must now be exactly 64 lowercase hexadecimal characters. This avoids merging conflicting entries by folding case. Host labels are unchanged. A bad key invalidates the entire marker. The file is preserved, untracked lookups return `Err(Unknown)` and the queue reports a gap and withholds the count. Other historical details in that file are temporarily unavailable too. Format checks cannot detect substitution with another valid digest.
+
+Claude Code added a regression in `tests_diag.rs`, strengthened range reconstruction in `tests_pages.rs` and checked blank correlations, batch rejection and actual pages in `tests_field_b.rs`. Of 396 parent files, `cand08red01` replaced only `src/tests_diag.rs`. An exact run of `t13_05_wal_progress_b34_diagnose_gap_unknown_marker_key_canonical_sub02_wp04` on the old implementation failed at the direct lookup in `upper`. It saw `got.err() = None` where `Some(Unknown)` was expected, exit 101.
+
+**Targeted verification after repair.** `cand08pre01` passed 36/36 reopen and 310/310 regular tests across diagnostics, field B and paging. Clippy reported `type_complexity` and `cloned_ref_to_slice_refs`, giving the run exit 101. After Claude Code corrected the tests, `cand08red02` reproduced the fault on the old implementation. On the repaired version `cand08pre02` passed 36/36 reopen and 310/310 regular tests, compilation, registration, formatting and strict all-target Clippy. Both used the same diagnostic test file (SHA-256 `e7befa3f9cc87e13b99342edb804df3dd7b429da5a8e81c4187a3116e8c9c571`). The registry added 1 health marker and 7 paging tests for a total of 1,701 (36, 1,503, 157, 5). Full runs, CI and independent review are tracked separately by commit in [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28).
+
+The executor ran `python3 -B cand08pre.py cand08red02 --old`, `python3 -B cand08pre.py cand08pre02` and `python3 -B cand08pre-verify.py 02` in the private run directory. The repaired version passed 346/346 with 0 ignored, including all 8 additions and the f054 loop. Verification checked 396 source files and 3 runner files for each snapshot, plus 215 evidence files from the repaired run.
+
 <a name="decisions-07"></a>
 
 ## 2026-12-23 · Master's decisions and acceptance supplement

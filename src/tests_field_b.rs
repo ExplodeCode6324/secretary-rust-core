@@ -623,20 +623,45 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
     // f054 correlation_id (6)
     acc.pass("f054", "valid");
     // Blank correlation rejected Invalid; preserved on withdrawal event row in SQL.
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "ev_blank_corr",
-                &[Entry {
-                    text: "x".into(),
-                    correlation: Some("   ".into()),
-                    ..Entry::default()
-                }],
+    let blank_receipt = |cmd: &str| -> bool {
+        fx.db_ro()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM receipts WHERE command_id = ?1)",
+                [cmd],
+                |row| row.get(0),
             )
-            .err(),
-        Some(Error::Invalid)
-    );
+            .unwrap()
+    };
+    let pre_blank = store.status().unwrap();
+    let blank_entry = || Entry {
+        text: "x".into(),
+        correlation: Some("   ".into()),
+        ..Entry::default()
+    };
+    for (cmd, batch) in [
+        ("ev_blank_corr", vec![blank_entry()]),
+        (
+            "ev_blank_corr_mixed",
+            vec![
+                Entry {
+                    text: "valid-sibling".into(),
+                    correlation: Some("corr-ok".into()),
+                    ..Entry::default()
+                },
+                blank_entry(),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            store.append_events(&fx.creds.p, cmd, &batch).err(),
+            Some(Error::Invalid),
+            "f054:{cmd} blank correlation"
+        );
+        let post = store.status().unwrap();
+        assert_eq!(post, pre_blank, "f054:{cmd} full status unchanged");
+        assert_eq!(post.tx_head, pre_blank.tx_head, "f054:{cmd} tx_head");
+        assert!(!blank_receipt(cmd), "f054:{cmd} no receipt");
+    }
     {
         let conn = fx.db_ro();
         let c_wd: String = conn
@@ -742,6 +767,37 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
             .collect::<Vec<_>>(),
         vec![r_hetero.event_seq],
         "f054:wrong_id_type filter selects only correlated row"
+    );
+    {
+        let src_bytes = r1.source_id.0.as_bytes().to_vec();
+        assert_eq!(
+            f_het.members[0].correlation.as_bytes(),
+            &src_bytes[..],
+            "f054:wrong_id_type Member.correlation equals original source bytes"
+        );
+        let conn = fx.db_ro();
+        let (db_corr, db_src): (Vec<u8>, Vec<u8>) = conn
+            .query_row(
+                "SELECT e.correlation_id, s.source_id FROM events e, sources s
+                 WHERE e.event_seq = ?1 AND s.source_id = ?2",
+                rusqlite::params![r_hetero.event_seq as i64, r1.source_id.0],
+                |row| {
+                    Ok((
+                        row.get_ref(0)?.as_bytes().unwrap().to_vec(),
+                        row.get_ref(1)?.as_bytes().unwrap().to_vec(),
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(db_src, src_bytes, "f054:wrong_id_type stored source bytes");
+        assert_eq!(
+            db_corr, db_src,
+            "f054:wrong_id_type correlation == source bytes"
+        );
+    }
+    assert!(
+        log::verify_pages(std::slice::from_ref(&f_het)).is_ok(),
+        "f054:wrong_id_type fresh f_het page verifies"
     );
     let hetero_page = page_with_mutated_member(
         &single_page,

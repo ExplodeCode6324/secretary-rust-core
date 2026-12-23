@@ -4849,7 +4849,34 @@ rows!(edge_pages_member;
     edge_pages_b21_member_dependency_empty_range_none_c_normal_wp04 = "dep_empty_range",
     edge_pages_b21_member_dependency_self_none_c_normal_wp04 = "dep_self",
     edge_pages_b21_member_dependency_bad_id_none_c_normal_wp04 = "dep_bad_id",
+    edge_pages_b21_member_length_over_max_none_c_normal_wp04 = "length_over_max",
+    edge_pages_b21_member_dependency_end_over_max_none_c_normal_wp04 = "dep_end_over_max",
+    edge_pages_b21_member_projection_blank_group_none_c_normal_wp04 = "proj_blank_group",
+    edge_pages_b21_member_projection_blank_reason_none_c_normal_wp04 = "proj_blank_reason",
+    edge_pages_b21_member_dependency_noncanonical_v4_none_c_normal_wp04 = "dep_noncanonical",
+    edge_pages_b21_member_dependency_non_v4_none_c_normal_wp04 = "dep_non_v4",
+    edge_pages_b21_member_source_duplicate_none_c_normal_wp04 = "source_duplicate",
 );
+
+/// Independent replica of paging.rs `page_ranges`: gap/unavailable members
+/// become explicit gaps, every other member covers `[0, length)` at rev 1.
+fn ranges_of(ms: &[Member]) -> (Vec<Span>, Vec<SourceId>) {
+    let (mut cov, mut gaps) = (Vec::new(), Vec::new());
+    for m in ms {
+        match m.projection.as_ref().map(|p| &p.state) {
+            Some(ProjectionState::Gap | ProjectionState::Unavailable(_)) => {
+                gaps.push(m.source.clone())
+            }
+            _ => cov.push(Span {
+                source: m.source.clone(),
+                rev: 1,
+                start: 0,
+                end: m.length,
+            }),
+        }
+    }
+    (cov, gaps)
+}
 
 /// Structural member checks (paging.rs `valid_member`, `verify_layout`). Each
 /// malformed variant differs from an accepted control in exactly one field and
@@ -4867,8 +4894,17 @@ fn edge_pages_member(row: &str, variant: &str) {
     assert_eq!(orig[0].page_digest, digest_of(&orig[0].members), "{row}");
     assert_eq!(orig[0].set_digest, digest_of(&orig[0].members), "{row}");
     assert_eq!(verify_pages(&orig), Ok(()), "{row}: real page valid");
+    // The replica agrees with the product on the real page.
+    assert_eq!(
+        (orig[0].coverage.clone(), orig[0].gaps.clone()),
+        ranges_of(&orig[0].members),
+        "{row}: ranges replica"
+    );
     let before = d.sigma();
+    // Coverage and gaps first (they depend on length/projection), then digests,
+    // so only the mutated member field can cause rejection.
     let reseal = |pages: &mut Vec<ListPage>| {
+        (pages[0].coverage, pages[0].gaps) = ranges_of(&pages[0].members);
         pages[0].page_digest = digest_of(&pages[0].members);
         pages[0].set_digest = digest_of(&pages[0].members);
     };
@@ -4919,6 +4955,42 @@ fn edge_pages_member(row: &str, variant: &str) {
                 assert_ne!(up, src0, "{row}: mutation must change the id");
                 t.dependencies[0].source = up;
             }
+            "length_over_max" => t.length = i64::MAX as usize + 1,
+            "dep_end_over_max" => t.dependencies[0].end = i64::MAX as usize + 1,
+            "proj_blank_group" => {
+                t.projection = Some(Projection {
+                    group: " ".into(),
+                    state: ProjectionState::Present,
+                })
+            }
+            "proj_blank_reason" => {
+                t.projection = Some(Projection {
+                    group: "g".into(),
+                    state: ProjectionState::Forced(" ".into()),
+                })
+            }
+            // Same UUID, valid v4, but the simple (unhyphenated) form.
+            "dep_noncanonical" => {
+                let simple: String = src0.0.chars().filter(|c| *c != '-').collect();
+                assert_eq!(src0.0.as_bytes()[14], b'4', "{row}: control is v4");
+                assert_eq!(simple.len(), 32, "{row}: simple form");
+                t.dependencies[0].source = SourceId(simple);
+            }
+            // Canonical lowercase shape, version nibble 1 instead of 4.
+            "dep_non_v4" => {
+                let mut s = src0.0.clone().into_bytes();
+                assert_eq!(s[14], b'4', "{row}: control is v4");
+                s[14] = b'1';
+                t.dependencies[0].source = SourceId(String::from_utf8(s).unwrap());
+            }
+            // Duplicate source across members; the dependency moves to another
+            // member so dep_self cannot be the reason. Event seq stays unique.
+            "source_duplicate" => {
+                let (s0, s1) = (ms[0].source.clone(), ms[1].source.clone());
+                let t = &mut ms[2];
+                t.source = s0;
+                t.dependencies[0].source = s1;
+            }
             other => panic!("{row}: unmapped variant {other}"),
         }
     }
@@ -4937,6 +5009,19 @@ fn edge_pages_member(row: &str, variant: &str) {
         digest_of(&flat(&bad)),
         "{row}: fresh set digest"
     );
+    assert_eq!(
+        (bad[0].coverage.clone(), bad[0].gaps.clone()),
+        ranges_of(&bad[0].members),
+        "{row}: fresh coverage and gaps"
+    );
+    // Only member 2 differs (session_not_issued deliberately touches all).
+    if variant != "session_not_issued" {
+        assert_eq!(
+            bad[0].members[..2],
+            control[0].members[..2],
+            "{row}: scoped"
+        );
+    }
     assert_eq!(
         verify_pages(&bad),
         Err(Error::ResyncRequired),

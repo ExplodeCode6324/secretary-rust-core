@@ -1,6 +1,6 @@
 //! Independent health and diagnostics. None of these records authorizes a
 //! write, acknowledges an input or establishes a command's outcome.
-use crate::types::{Identity, Result, digest, random_id};
+use crate::types::{Identity, Result, digest, random_id, valid_digest};
 use crate::{Error, Status, Store};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -495,10 +495,7 @@ impl Faults {
         let saved: Self = serde_json::from_reader(file.take(65537)).map_err(|_| Error::Domain)?;
         if saved.domain != domain
             || saved.unresolved.len() > DAMAGE_LIMIT
-            || saved
-                .unresolved
-                .keys()
-                .any(|key| key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()))
+            || saved.unresolved.keys().any(|key| !valid_digest(key))
         {
             return Err(Error::Domain);
         }
