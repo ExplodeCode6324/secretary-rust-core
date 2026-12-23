@@ -1,21 +1,37 @@
 //! WP04-fields F1 (f001–f047: Domain, Active_directory, Command, Receipt,
 //! ObjectRef, Backup) plus cross-cutting Input/Call storage identities.
 //!
-//! Compact data-driven matrix driving production decoders and entries
+//! Data-driven checks through production decoders and entries
 //! (`Store::inspect`, `Store::open`, `Handle::append_bound`, `Handle::verify_receipt`,
 //! `Handle::withdraw`, `Backup::open`, `Handle::read_backup`, `Trace::configure`,
 //! `Store::record_input`, `Store::record_call`, `Handle::input/call`,
 //! `Handle::input_original/call_original`).
 //! No business-table SQL writes, no mirror validator, no weakening of oracles.
-//! Type-proven constraints and unavailable WP04 branches are accounted
-//! separately and never marked PASS as executed runtime checks.
+//!
+//! Type arguments (not runtime checks, one per property):
+//! - Command version (f014) is a positional literal `1` inside `canonical_append`,
+//!   `canonical_batch` and `Withdrawal::digest`; callers cannot supply it. The
+//!   canonical digest below pins the value.
+//! - Operation (f020) is chosen by the Rust method (`append`, `append_events`,
+//!   `withdraw`); there is no wire op string. Cross-route key reuse is tested.
+//! - Command key, text, target and expected revision (f019, f021–f023) are
+//!   `&str`, `&SourceId` and `u64` parameters, so null/missing/wrong JSON type
+//!   cannot reach them. Empty and out-of-range values are tested.
+//! - `Trace::configure(Option<Isolation>)` (f008) takes a typed struct.
+//!
+//! These hold while the listed entries take Rust values. Reassess if a wire
+//! decoder, optional field or public raw constructor is added.
+//! Unavailable in WP04 (not covered here): Isolation has no domain field
+//! (f008 cross_domain); Receipt has no result object (f029, only rejection of
+//! an injected `result` key is tested); no async command acceptance (f030).
 
 use crate::log::{Author, CallId, Entry, Filter, InputId, Span, Stream};
 use crate::trace::Isolation;
 use crate::{
     Backup, BackupObject, Binding, Credentials, Error, Handle, Inspection, Manifest, Receipt,
-    ReceiptOutcome, SourceId, Status, Store, probe,
+    ReceiptOutcome, SourceId, Store, probe,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -35,98 +51,31 @@ const I64_OVERFLOW_U64: u64 = (i64::MAX as u64) + 1;
 const U64_OVERFLOW_DEC: &str = "18446744073709551616";
 const RAW_SENTINEL: &str = "__WP04_RAW_JSON_TOKEN__";
 
-// ------------------------------------------------------------------ accounting
+// ------------------------------------------------------------------ JSON helpers
 
-#[derive(Default)]
-struct Account {
-    seen: std::collections::BTreeSet<(String, String)>,
-    executed: Vec<String>,
-    constrained: Vec<String>,
-    unavailable: Vec<String>,
+fn set_field(m: &mut Map<String, Value>, field: &str, val: Option<Value>) {
+    match val {
+        None => {
+            m.remove(field);
+        }
+        Some(v) => {
+            m.insert(field.into(), v);
+        }
+    }
 }
 
-impl Account {
-    fn record_key(&mut self, row: &str, variant: &str) {
-        assert!(
-            self.seen.insert((row.to_string(), variant.to_string())),
-            "duplicate accounting for {row}:{variant}"
-        );
-    }
-    fn pass(&mut self, row: &str, variant: &str) {
-        self.record_key(row, variant);
-        self.executed.push(format!("{row}:{variant}"));
-    }
-    fn constraint(&mut self, row: &str, variant: &str, proof: &str) {
-        self.record_key(row, variant);
-        self.constrained.push(format!("{row}:{variant}({proof})"));
-    }
-    fn gap(&mut self, row: &str, variant: &str, reason: &str) {
-        self.record_key(row, variant);
-        self.unavailable.push(format!("{row}:{variant}({reason})"));
-    }
-    fn finish(&self, suite: &str, row_start: u32, row_end: u32, expected_total: usize) {
-        let total = self.executed.len() + self.constrained.len() + self.unavailable.len();
-        eprintln!(
-            "{}",
-            json!({
-                "suite": suite,
-                "row_range": format!("f{row_start:03}..=f{row_end:03}"),
-                "executed_count": self.executed.len(),
-                "constrained_count": self.constrained.len(),
-                "unavailable_count": self.unavailable.len(),
-                "total": total,
-                "executed": self.executed,
-                "constrained": self.constrained,
-                "unavailable": self.unavailable,
-            })
-        );
-        assert_eq!(
-            total, expected_total,
-            "{suite}: accounted {total} != expected {expected_total}"
-        );
-        assert_eq!(
-            self.seen.len(),
-            expected_total,
-            "{suite}: unique (row, variant) count {} != expected {expected_total}",
-            self.seen.len()
-        );
-        let csv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/architecture/acceptance/decisions/WP04-fields.csv");
-        let csv = fs::read_to_string(&csv_path).expect("read WP04-fields.csv");
-        let mut expected_set = std::collections::BTreeSet::new();
-        for line in csv.lines().skip(1) {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let cols: Vec<&str> = line.split(',').collect();
-            if cols.len() < 5 {
-                continue;
-            }
-            let row = cols[2].trim();
-            let Ok(num) = row.strip_prefix('f').unwrap_or("").parse::<u32>() else {
-                continue;
-            };
-            if (row_start..=row_end).contains(&num) {
-                assert!(
-                    expected_set.insert((row.to_string(), cols[4].trim().to_string())),
-                    "{suite}: duplicate CSV entry {row}:{}",
-                    cols[4].trim()
-                );
-            }
-        }
-        assert_eq!(
-            expected_set.len(),
-            expected_total,
-            "{suite}: CSV count {} != expected {expected_total}",
-            expected_set.len()
-        );
-        let missing: Vec<_> = expected_set.difference(&self.seen).collect();
-        let extra: Vec<_> = self.seen.difference(&expected_set).collect();
-        assert!(
-            missing.is_empty() && extra.is_empty(),
-            "{suite}: CSV mismatch missing={missing:?} extra={extra:?}"
-        );
-    }
+fn with_field(base: &Value, field: &str, val: Option<Value>) -> Value {
+    let mut obj = base.as_object().unwrap().clone();
+    set_field(&mut obj, field, val);
+    Value::Object(obj)
+}
+
+fn rejects<T: DeserializeOwned>(base: &Value, field: &str, val: Option<Value>) -> bool {
+    serde_json::from_value::<T>(with_field(base, field, val)).is_err()
+}
+
+fn decoded<T: DeserializeOwned>(base: &Value, field: &str, val: Value) -> T {
+    serde_json::from_value(with_field(base, field, Some(val))).unwrap()
 }
 
 fn inject_raw_json_token(v: &Value, raw_token: &str) -> Vec<u8> {
@@ -138,6 +87,15 @@ fn inject_raw_json_token(v: &Value, raw_token: &str) -> Vec<u8> {
         "raw sentinel must appear exactly once"
     );
     s.replacen(&quoted, raw_token, 1).into_bytes()
+}
+
+/// `field` = 2^64 written as a raw JSON number must fail to decode.
+fn rejects_u64_overflow<T: DeserializeOwned>(base: &Value, field: &str) -> bool {
+    let raw = inject_raw_json_token(
+        &with_field(base, field, Some(json!(RAW_SENTINEL))),
+        U64_OVERFLOW_DEC,
+    );
+    serde_json::from_slice::<T>(&raw).is_err()
 }
 
 // ------------------------------------------------------------------ helpers
@@ -247,6 +205,13 @@ fn marker_proof(m: &Map<String, Value>) -> String {
     sha(&bytes)
 }
 
+/// Recompute `completion` so the edited marker passes its own proof and only
+/// the binding to the domain database can refuse it.
+fn resign(m: &mut Map<String, Value>) {
+    let c = marker_proof(m);
+    m.insert("completion".into(), json!(c));
+}
+
 fn edit_marker(orig: &[u8], f: impl FnOnce(&mut Map<String, Value>)) -> Vec<u8> {
     let mut m: Map<String, Value> = serde_json::from_slice(orig).unwrap();
     f(&mut m);
@@ -264,13 +229,15 @@ fn iso(revision: u64, until_ms: u64) -> Isolation {
     }
 }
 
-/// Clone a backup repository to a fresh disposable directory and apply a
-/// mutation to `manifest.json` (and optionally to the snapshot directory),
-/// returning the `Backup::open` result.
+/// Copy a backup repository to a fresh disposable directory, apply `mutate`
+/// to the current snapshot's `manifest.json` (and optionally its files),
+/// optionally replace the single `RAW_SENTINEL` string by a raw JSON token,
+/// and return `Backup::open` of the copy.
 fn mutate_backup_manifest(
     ws: &Path,
     repo: &Path,
     tag: &str,
+    raw_token: Option<&str>,
     mutate: impl FnOnce(&mut Map<String, Value>, &Path),
 ) -> Result<Backup, Error> {
     let dst = ws.join(format!("bk-{tag}"));
@@ -280,150 +247,203 @@ fn mutate_backup_manifest(
     let mpath = snap_dir.join("manifest.json");
     let mut obj: Map<String, Value> = serde_json::from_slice(&fs::read(&mpath).unwrap()).unwrap();
     mutate(&mut obj, &snap_dir);
-    rewrite(&mpath, &serde_json::to_vec(&obj).unwrap());
+    let bytes = match raw_token {
+        Some(token) => inject_raw_json_token(&Value::Object(obj), token),
+        None => serde_json::to_vec(&obj).unwrap(),
+    };
+    rewrite(&mpath, &bytes);
     Backup::open(&dst)
 }
 
-fn mutate_backup_manifest_raw(
+fn manifest_set(
     ws: &Path,
     repo: &Path,
     tag: &str,
-    raw_token: &str,
-    mutate: impl FnOnce(&mut Map<String, Value>, &Path),
+    field: &str,
+    val: Option<Value>,
 ) -> Result<Backup, Error> {
-    let dst = ws.join(format!("bk-{tag}"));
-    copy_tree(repo, &dst);
-    let snap_name = fs::read_to_string(dst.join("current")).unwrap();
-    let snap_dir = dst.join(snap_name.trim());
-    let mpath = snap_dir.join("manifest.json");
-    let mut obj: Map<String, Value> = serde_json::from_slice(&fs::read(&mpath).unwrap()).unwrap();
-    mutate(&mut obj, &snap_dir);
-    let raw = inject_raw_json_token(&Value::Object(obj), raw_token);
-    rewrite(&mpath, &raw);
-    Backup::open(&dst)
+    mutate_backup_manifest(ws, repo, tag, None, |m, _| set_field(m, field, val))
 }
 
-fn check_active_control(fx: &Fx, orig: &[u8], key: &str, want: &Receipt) {
-    rewrite(&fx.path(ACTIVE), orig);
-    let i = Store::inspect(&fx.dir).expect("control inspect");
-    assert!(i.writable_format);
-    let s = fx.open();
-    assert_eq!(fx.p(&s).receipt(key).unwrap().as_ref(), Some(want));
+/// Manifest head field (`tx_head`/`event_head`): bad shapes and a u64
+/// overflow fail decoding with `Domain`; in-range values decode, but
+/// `Backup::open` accepts only the head recovered from the snapshot database.
+/// The original repository must still open afterwards.
+fn check_manifest_head(ws: &Path, repo: &Path, row: &str, field: &str, actual: u64) {
+    let base =
+        serde_json::to_value(Backup::open(repo).expect("control backup").manifest()).unwrap();
+    for (variant, val) in [
+        ("missing", None),
+        ("null", Some(Value::Null)),
+        ("wrong_type", Some(json!("1"))),
+        ("below_min", Some(json!(-1))),
+        ("fraction", Some(json!(1.5))),
+    ] {
+        let res = manifest_set(ws, repo, &format!("{row}-{variant}"), field, val);
+        assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
+    }
+    let res = mutate_backup_manifest(
+        ws,
+        repo,
+        &format!("{row}-overflow"),
+        Some(U64_OVERFLOW_DEC),
+        |m, _| {
+            m.insert(field.into(), json!(RAW_SENTINEL));
+        },
+    );
+    assert_eq!(res.err(), Some(Error::Domain), "{row}:overflow");
+    for (variant, n) in [
+        ("min", 0u64),
+        ("min_plus_one", 1u64),
+        ("interior", 42u64),
+        ("max_minus_one", I64_MAX_U64 - 1),
+        ("max", I64_MAX_U64),
+        ("actual", actual),
+    ] {
+        let dec: Manifest = decoded(&base, field, json!(n));
+        let got = if field == "tx_head" {
+            dec.tx_head
+        } else {
+            dec.event_head
+        };
+        assert_eq!(got, n, "{row}:{variant} decode");
+        let res = manifest_set(ws, repo, &format!("{row}-{variant}"), field, Some(json!(n)));
+        let want = if n == actual {
+            None
+        } else {
+            Some(Error::Domain)
+        };
+        assert_eq!(res.err(), want, "{row}:{variant} vs snapshot DB");
+    }
+    assert!(Backup::open(repo).is_ok(), "{row}: original repo untouched");
 }
 
-// ------------------------------------------------ f001–f007 Domain (70 rows)
+/// Active-marker edits with the original restored and re-proven after each.
+struct MarkerCtl<'a> {
+    fx: &'a Fx,
+    orig: Vec<u8>,
+    key: &'a str,
+    want: &'a Receipt,
+}
+
+impl MarkerCtl<'_> {
+    /// Restore the original marker: inspect is writable, the domain opens and
+    /// the control receipt is still readable.
+    fn restore(&self) {
+        rewrite(&self.fx.path(ACTIVE), &self.orig);
+        let i = Store::inspect(&self.fx.dir).expect("control inspect");
+        assert!(i.writable_format);
+        let s = self.fx.open();
+        assert_eq!(
+            self.fx.p(&s).receipt(self.key).unwrap().as_ref(),
+            Some(self.want)
+        );
+    }
+
+    /// Publish an edited marker that must never open. `inspect_ok` says
+    /// whether the format decoder alone accepts it; otherwise inspect fails
+    /// with `Domain`. Returns the inspection when accepted.
+    fn reject(
+        &self,
+        label: &str,
+        inspect_ok: bool,
+        edit: impl FnOnce(&mut Map<String, Value>),
+    ) -> Option<Inspection> {
+        rewrite(&self.fx.path(ACTIVE), &edit_marker(&self.orig, edit));
+        let insp = Store::inspect(&self.fx.dir);
+        if inspect_ok {
+            assert!(insp.is_ok(), "{label} inspect {insp:?}");
+        } else {
+            assert_eq!(insp.as_ref().err(), Some(&Error::Domain), "{label} inspect");
+        }
+        assert_eq!(
+            Store::open(&self.fx.dir).err(),
+            Some(Error::Domain),
+            "{label} open"
+        );
+        self.restore();
+        insp.ok()
+    }
+
+    /// Publish a resigned in-range value. Inspect must decode it. When
+    /// `opens`, the domain opens and `check` runs on it; otherwise open fails
+    /// with `Domain`.
+    fn in_range(
+        &self,
+        label: &str,
+        opens: bool,
+        edit: impl FnOnce(&mut Map<String, Value>),
+        check: impl FnOnce(&Store),
+    ) -> Inspection {
+        rewrite(
+            &self.fx.path(ACTIVE),
+            &edit_marker(&self.orig, |m| {
+                edit(m);
+                resign(m);
+            }),
+        );
+        let insp = Store::inspect(&self.fx.dir).unwrap_or_else(|e| panic!("{label} inspect {e:?}"));
+        if opens {
+            check(&Store::open(&self.fx.dir).unwrap_or_else(|e| panic!("{label} open {e:?}")));
+        } else {
+            assert_eq!(
+                Store::open(&self.fx.dir).err(),
+                Some(Error::Domain),
+                "{label} open"
+            );
+        }
+        self.restore();
+        insp
+    }
+}
+
+// ------------------------------------------------ f001–f007 Domain
 
 #[test]
 fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
-    let (other_fx, other_store) = Fx::new();
+    let (_other_fx, other_store) = Fx::new();
     let other_status = other_store.status().unwrap();
     let r = fx.p(&store).append("k1", "alpha", Some(b"bin")).unwrap();
     let s1 = store.status().unwrap();
     drop(store);
-    let orig = fs::read(fx.path(ACTIVE)).unwrap();
+    let ctl = MarkerCtl {
+        fx: &fx,
+        orig: fs::read(fx.path(ACTIVE)).unwrap(),
+        key: "k1",
+        want: &r,
+    };
+    ctl.restore();
 
-    // f001 Domain.domain_id (7 variants)
-    type F001Case = (&'static str, fn(&mut Map<String, Value>, &Status), bool);
-    let f001_cases: &[F001Case] = &[
-        (
-            "missing",
-            |m, _| {
-                m.remove("domain_id");
-            },
-            false,
-        ),
-        (
-            "null",
-            |m, _| {
-                m.insert("domain_id".into(), Value::Null);
-            },
-            false,
-        ),
-        (
-            "wrong_type",
-            |m, _| {
-                m.insert("domain_id".into(), json!(12345));
-            },
-            false,
-        ),
-        (
-            "wrong_id_type",
-            |m, _| {
-                m.insert("domain_id".into(), json!("not-a-uuid"));
-            },
-            false,
-        ),
-        (
-            "foreign_binding",
-            |m, o| {
-                m.insert("domain_id".into(), json!(o.domain_id));
-                m.insert("directory_id".into(), json!(o.domain_id));
-                let c = marker_proof(m);
-                m.insert("completion".into(), json!(c));
-            },
-            true,
-        ),
+    // f001 domain_id. Signed variants pass the marker proof (directory_id kept
+    // equal) and must still be refused against the domain database.
+    for (variant, val, signed) in [
+        ("missing", None, false),
+        ("null", Some(Value::Null), false),
+        ("wrong_type", Some(json!(12345)), false),
+        ("wrong_id_type", Some(json!("not-a-uuid")), false),
+        ("foreign_binding", Some(json!(other_status.domain_id)), true),
         (
             "forged_binding",
-            |m, _| {
-                let f = flip_last(m["domain_id"].as_str().unwrap());
-                m.insert("domain_id".into(), json!(f));
-                m.insert("directory_id".into(), json!(f));
-                let c = marker_proof(m);
-                m.insert("completion".into(), json!(c));
-            },
+            Some(json!(flip_last(&s1.domain_id))),
             true,
         ),
-    ];
-    check_active_control(&fx, &orig, "k1", &r);
-    acc.pass("f001", "valid");
-    for &(variant, f, inspect_ok) in f001_cases {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| f(m, &other_status)),
-        );
-        assert_eq!(
-            Store::inspect(&fx.dir).is_ok(),
-            inspect_ok,
-            "f001:{variant} inspect"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f001:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k1", &r);
-        if variant == "wrong_id_type" {
-            for cross_id in [&r.source_id.0, &s1.takeover_id] {
-                rewrite(
-                    &fx.path(ACTIVE),
-                    &edit_marker(&orig, |m| {
-                        m.insert("domain_id".into(), json!(cross_id));
-                        m.insert("directory_id".into(), json!(cross_id));
-                        let c = marker_proof(m);
-                        m.insert("completion".into(), json!(c));
-                    }),
-                );
-                assert!(
-                    Store::inspect(&fx.dir).is_ok(),
-                    "f001:wrong_id_type cross inspect"
-                );
-                assert_eq!(
-                    Store::open(&fx.dir).err(),
-                    Some(Error::Domain),
-                    "f001:wrong_id_type cross open"
-                );
-                check_active_control(&fx, &orig, "k1", &r);
+        ("wrong_id_type_source", Some(json!(r.source_id.0)), true),
+        ("wrong_id_type_takeover", Some(json!(s1.takeover_id)), true),
+    ] {
+        ctl.reject(&format!("f001:{variant}"), signed, |m| {
+            if signed {
+                m.insert("directory_id".into(), val.clone().unwrap());
             }
-        }
-        acc.pass("f001", variant);
+            set_field(m, "domain_id", val);
+            if signed {
+                resign(m);
+            }
+        });
     }
 
-    // f002 Domain.restore_epoch (13 variants)
+    // f002 restore_epoch
     assert_eq!(s1.restore_epoch, 0);
-    acc.pass("f002", "valid");
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -432,29 +452,9 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
         ("overflow", Some(json!(I64_OVERFLOW_U64))),
         ("fraction", Some(json!(1.5))),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| match val {
-                None => {
-                    m.remove("restore_epoch");
-                }
-                Some(v) => {
-                    m.insert("restore_epoch".into(), v);
-                }
-            }),
-        );
-        assert_eq!(
-            Store::inspect(&fx.dir).err(),
-            Some(Error::Domain),
-            "f002:{variant} inspect"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f002:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k1", &r);
-        acc.pass("f002", variant);
+        ctl.reject(&format!("f002:{variant}"), false, |m| {
+            set_field(m, "restore_epoch", val)
+        });
     }
     for (variant, epoch) in [
         ("min", 0u64),
@@ -464,34 +464,19 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
         ("max", I64_MAX_U64),
         ("incompatible_binding", 7u64),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| {
+        let insp = ctl.in_range(
+            &format!("f002:{variant}"),
+            epoch == 0,
+            |m| {
                 m.insert("restore_epoch".into(), json!(epoch));
-                let c = marker_proof(m);
-                m.insert("completion".into(), json!(c));
-            }),
+            },
+            |s| assert_eq!(s.status().unwrap().restore_epoch, 0),
         );
-        let insp =
-            Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("f002:{variant} inspect {e:?}"));
         assert!(insp.writable_format, "f002:{variant} marker shape_ok");
-        if epoch == 0 {
-            let s = fx.open();
-            assert_eq!(s.status().unwrap().restore_epoch, 0);
-        } else {
-            assert_eq!(
-                Store::open(&fx.dir).err(),
-                Some(Error::Domain),
-                "f002:{variant} db mismatch"
-            );
-        }
-        check_active_control(&fx, &orig, "k1", &r);
-        acc.pass("f002", variant);
     }
 
-    // f003 Domain.takeover_id (7 variants)
-    acc.pass("f003", "valid");
-    for (variant, val, resign) in [
+    // f003 takeover_id
+    for (variant, val, signed) in [
         ("missing", None, false),
         ("null", Some(Value::Null), false),
         ("wrong_type", Some(json!(99)), false),
@@ -506,62 +491,18 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
             Some(json!(flip_last(&s1.takeover_id))),
             true,
         ),
+        ("wrong_id_type_source", Some(json!(r.source_id.0)), true),
+        ("wrong_id_type_domain", Some(json!(s1.domain_id)), true),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| {
-                match val {
-                    None => {
-                        m.remove("takeover_id");
-                    }
-                    Some(v) => {
-                        m.insert("takeover_id".into(), v);
-                    }
-                }
-                if resign {
-                    let c = marker_proof(m);
-                    m.insert("completion".into(), json!(c));
-                }
-            }),
-        );
-        assert_eq!(
-            Store::inspect(&fx.dir).is_ok(),
-            resign,
-            "f003:{variant} inspect"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f003:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k1", &r);
-        if variant == "wrong_id_type" {
-            for cross_id in [&r.source_id.0, &s1.domain_id] {
-                rewrite(
-                    &fx.path(ACTIVE),
-                    &edit_marker(&orig, |m| {
-                        m.insert("takeover_id".into(), json!(cross_id));
-                        let c = marker_proof(m);
-                        m.insert("completion".into(), json!(c));
-                    }),
-                );
-                assert!(
-                    Store::inspect(&fx.dir).is_ok(),
-                    "f003:wrong_id_type cross inspect"
-                );
-                assert_eq!(
-                    Store::open(&fx.dir).err(),
-                    Some(Error::Domain),
-                    "f003:wrong_id_type cross open"
-                );
-                check_active_control(&fx, &orig, "k1", &r);
+        ctl.reject(&format!("f003:{variant}"), signed, |m| {
+            set_field(m, "takeover_id", val);
+            if signed {
+                resign(m);
             }
-        }
-        acc.pass("f003", variant);
+        });
     }
 
-    // f004 Domain.schema_version (14 variants)
-    acc.pass("f004", "valid");
+    // f004 schema_version
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -571,29 +512,9 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
         ("fraction", Some(json!(1.5))),
         ("negative", Some(json!(-1))),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| match val {
-                None => {
-                    m.remove("schema_version");
-                }
-                Some(v) => {
-                    m.insert("schema_version".into(), v);
-                }
-            }),
-        );
-        assert_eq!(
-            Store::inspect(&fx.dir).err(),
-            Some(Error::Domain),
-            "f004:{variant}"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f004:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k1", &r);
-        acc.pass("f004", variant);
+        ctl.reject(&format!("f004:{variant}"), false, |m| {
+            set_field(m, "schema_version", val)
+        });
     }
     for (variant, ver) in [
         ("min", 1u32),
@@ -603,34 +524,22 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
         ("max", u32::MAX),
         ("incompatible_binding", 3u32),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| {
+        let insp = ctl.in_range(
+            &format!("f004:{variant}"),
+            ver == 1,
+            |m| {
                 m.insert("schema_version".into(), json!(ver));
-                let c = marker_proof(m);
-                m.insert("completion".into(), json!(c));
-            }),
+            },
+            |s| assert_eq!(s.status().unwrap().domain_id, s1.domain_id),
         );
-        let insp = Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("f004:{variant} {e:?}"));
         assert_eq!(insp.schema_version, ver, "f004:{variant}");
         assert_eq!(insp.writable_format, ver == 1, "f004:{variant} writable");
-        if ver == 1 {
-            let s = fx.open();
-            assert_eq!(s.status().unwrap().domain_id, s1.domain_id);
-        } else {
-            assert_eq!(
-                Store::open(&fx.dir).err(),
-                Some(Error::Domain),
-                "f004:{variant} open"
-            );
-        }
-        check_active_control(&fx, &orig, "k1", &r);
-        acc.pass("f004", variant);
     }
 
-    // f005 Domain.tx_head (12 variants) & f006 Domain.event_head (12 variants)
-    // Derived heads in Status (u64); verify multi-event batch (+1 tx_head, +2 event_head)
-    // and withdrawal (+1 tx_head, +1 event_head), plus Manifest decoder shape/bounds.
+    // f005 Domain.tx_head & f006 Domain.event_head: derived heads advance by
+    // transaction and by event (2-event batch, withdrawal), match the backup
+    // manifest and survive cold reopen. The manifest copy of each head is
+    // checked against the snapshot database.
     {
         let store = fx.open();
         let before = store.status().unwrap();
@@ -690,164 +599,64 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
         assert_eq!(bk.manifest().event_head, after_w.event_head);
         drop(bk);
         drop(store);
-        acc.pass("f005", "valid");
-        acc.pass("f006", "valid");
-        for (row, field) in [("f005", "tx_head"), ("f006", "event_head")] {
-            for (variant, val) in [
-                ("missing", None),
-                ("null", Some(Value::Null)),
-                ("wrong_type", Some(json!("1"))),
-                ("below_min", Some(json!(-1))),
-                ("fraction", Some(json!(1.5))),
-            ] {
-                let res = mutate_backup_manifest(
-                    fx.ws.path(),
-                    &repo,
-                    &format!("{row}-{variant}"),
-                    |m, _| match val {
-                        None => {
-                            m.remove(field);
-                        }
-                        Some(v) => {
-                            m.insert(field.into(), v);
-                        }
-                    },
-                );
-                assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
-                acc.pass(row, variant);
-            }
-            {
-                let res = mutate_backup_manifest_raw(
-                    fx.ws.path(),
-                    &repo,
-                    &format!("{row}-overflow"),
-                    U64_OVERFLOW_DEC,
-                    |m, _| {
-                        m.insert(field.into(), json!(RAW_SENTINEL));
-                    },
-                );
-                assert_eq!(res.err(), Some(Error::Domain), "{row}:overflow");
-                acc.pass(row, "overflow");
-            }
-            for (variant, n) in [
-                ("min", 0u64),
-                ("min_plus_one", 1u64),
-                ("interior", 42u64),
-                ("max_minus_one", I64_MAX_U64 - 1),
-                ("max", I64_MAX_U64),
-            ] {
-                // Manifest serde accepts u64 shape; Backup::open rejects mismatch vs recovered DB.
-                let res = mutate_backup_manifest(
-                    fx.ws.path(),
-                    &repo,
-                    &format!("{row}-{variant}"),
-                    |m, _| {
-                        m.insert(field.into(), json!(n));
-                    },
-                );
-                assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant} vs real DB");
-                acc.constraint(
-                    row,
-                    variant,
-                    "Status.tx_head/event_head:u64 derived from SQLite",
-                );
-            }
-        }
-        // Cold reopen confirms heads persisted identically.
+        check_manifest_head(fx.ws.path(), &repo, "f005", "tx_head", after_w.tx_head);
+        check_manifest_head(
+            fx.ws.path(),
+            &repo,
+            "f006",
+            "event_head",
+            after_w.event_head,
+        );
         let s_re = fx.open();
         assert_eq!(s_re.status().unwrap().tx_head, after_w.tx_head);
         assert_eq!(s_re.status().unwrap().event_head, after_w.event_head);
     }
 
-    // f007 Domain.profile (5 variants)
-    acc.pass("f007", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("unknown_enum", Some(json!("staging"))),
+    // f007 profile. A persisted, correctly signed "fixture" profile is
+    // refused too; fixture mode is host-activated only.
+    for (variant, val, signed) in [
+        ("missing", None, false),
+        ("null", Some(Value::Null), false),
+        ("wrong_type", Some(json!(1)), false),
+        ("unknown_enum", Some(json!("staging")), false),
+        ("persistent_fixture", Some(json!("fixture")), true),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| match val {
-                None => {
-                    m.remove("profile");
-                }
-                Some(v) => {
-                    m.insert("profile".into(), v);
-                }
-            }),
-        );
-        assert_eq!(
-            Store::inspect(&fx.dir).err(),
-            Some(Error::Domain),
-            "f007:{variant}"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f007:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k1", &r);
-        acc.pass("f007", variant);
+        ctl.reject(&format!("f007:{variant}"), false, |m| {
+            set_field(m, "profile", val);
+            if signed {
+                resign(m);
+            }
+        });
     }
-    // Persistent fixture-profile marker is rejected; fixture is host-activated only.
-    rewrite(
-        &fx.path(ACTIVE),
-        &edit_marker(&orig, |m| {
-            m.insert("profile".into(), json!("fixture"));
-            let c = marker_proof(m);
-            m.insert("completion".into(), json!(c));
-        }),
-    );
-    assert_eq!(
-        Store::open(&fx.dir).err(),
-        Some(Error::Domain),
-        "f007 persistent fixture marker"
-    );
-    check_active_control(&fx, &orig, "k1", &r);
     {
         let store = fx.open();
         assert!(!store.trace().ready().fixture);
         store.trace().configure(Some(iso(1, u64::MAX))).unwrap();
         assert!(store.trace().ready().fixture);
     }
-    let _ = other_fx;
-    acc.finish("f001_f007_domain", 1, 7, 70);
 }
 
-// ------------------------------------------------ f008 Isolation (10 rows)
+// ------------------------------------------------ f008 Isolation
 
 #[test]
 fn fx_01_profile_isolation_f008_open_isolation_proof_c_fixture_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let t = store.trace();
 
     // off_missing: normal domain starts with fixture disabled.
     assert!(!t.ready().fixture);
-    acc.pass("f008", "off_missing");
 
     // on_valid: valid Isolation activates fixture.
     t.configure(Some(iso(1, u64::MAX))).unwrap();
     assert!(t.ready().fixture);
     assert_eq!(t.ready().config, 1);
-    acc.pass("f008", "on_valid");
 
-    // on_missing: configuring None revokes fixture.
+    // on_missing / null: configuring None revokes fixture.
     t.configure(None).unwrap();
     assert!(!t.ready().fixture);
-    acc.pass("f008", "on_missing");
-
-    // null: Option::None disables fixture (no activation).
     t.configure(Some(iso(2, u64::MAX))).unwrap();
     t.configure(None).unwrap();
     assert!(!t.ready().fixture);
-    acc.constraint(
-        "f008",
-        "null",
-        "configure(Option<Isolation>) None revokes fixture",
-    );
 
     // Invalid proofs fail Denied and revoke any previously active fixture.
     t.configure(Some(iso(3, u64::MAX))).unwrap();
@@ -859,16 +668,14 @@ fn fx_01_profile_isolation_f008_open_isolation_proof_c_fixture_wp04() {
         !t.ready().fixture,
         "failed configure must revoke active fixture"
     );
-    acc.pass("f008", "missing_ref");
 
-    let mut expired = iso(5, 1);
-    expired.until_ms = 1;
-    assert_eq!(t.configure(Some(expired)).err(), Some(Error::Denied));
+    // wrong_version_for_fixed_ref: expired proof and revision 0.
+    assert_eq!(t.configure(Some(iso(5, 1))).err(), Some(Error::Denied));
     assert!(!t.ready().fixture);
-    let mut rev_zero = iso(0, u64::MAX);
-    rev_zero.revision = 0;
-    assert_eq!(t.configure(Some(rev_zero)).err(), Some(Error::Denied));
-    acc.pass("f008", "wrong_version_for_fixed_ref");
+    assert_eq!(
+        t.configure(Some(iso(0, u64::MAX))).err(),
+        Some(Error::Denied)
+    );
 
     // off_present: configuring valid proof does not elevate normal business grants (q still denied).
     t.configure(Some(iso(6, u64::MAX))).unwrap();
@@ -877,7 +684,6 @@ fn fx_01_profile_isolation_f008_open_isolation_proof_c_fixture_wp04() {
         fx.q(&store).read(&r.source_id, 0, 16).err(),
         Some(Error::Denied)
     );
-    acc.pass("f008", "off_present");
 
     // Cold reopen never inherits fixture activation.
     drop(store);
@@ -950,100 +756,51 @@ fn fx_01_profile_isolation_f008_open_isolation_proof_c_fixture_wp04() {
             .trace()
             .permits(&own_spk, crate::trace::Capability::Speak)
     );
-
-    // Rust typed Option<Isolation> prevents wrong_type/wrong_ref_type; cross_domain has no external ref ID.
-    acc.constraint(
-        "f008",
-        "wrong_type",
-        "Rust Option<Isolation> typed parameter",
-    );
-    acc.constraint(
-        "f008",
-        "wrong_ref_type",
-        "Rust Isolation struct, no raw Ref string",
-    );
-    acc.gap(
-        "f008",
-        "cross_domain",
-        "Isolation proof has no domain_id field; bound to host Trace instance",
-    );
-
-    acc.finish("f008_isolation", 8, 8, 10);
 }
 
-// ------------------------------------------------ f009–f013 Active_directory (50 rows)
+// ------------------------------------------------ f009–f013 Active_directory
 
 #[test]
 fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let other_status = other_store.status().unwrap();
     let r = fx.p(&store).append("k_ad", "active-dir", None).unwrap();
     drop(store);
     drop(other_store);
-    let orig = fs::read(fx.path(ACTIVE)).unwrap();
-    let other_orig = fs::read(other_fx.path(ACTIVE)).unwrap();
-    let other_map: Map<String, Value> = serde_json::from_slice(&other_orig).unwrap();
+    let ctl = MarkerCtl {
+        fx: &fx,
+        orig: fs::read(fx.path(ACTIVE)).unwrap(),
+        key: "k_ad",
+        want: &r,
+    };
+    ctl.restore();
+    let other_map: Map<String, Value> =
+        serde_json::from_slice(&fs::read(other_fx.path(ACTIVE)).unwrap()).unwrap();
 
-    // f009 directory_id (6 variants)
-    acc.pass("f009", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(42))),
-        ("wrong_id_type", Some(json!("not-uuid"))),
-        ("foreign_binding", Some(json!(other_status.domain_id))),
+    // f009 directory_id: any value other than domain_id is refused, even resigned.
+    for (variant, val, signed) in [
+        ("missing", None, false),
+        ("null", Some(Value::Null), false),
+        ("wrong_type", Some(json!(42)), false),
+        ("wrong_id_type", Some(json!("not-uuid")), false),
+        (
+            "foreign_binding",
+            Some(json!(other_status.domain_id)),
+            false,
+        ),
+        ("wrong_id_type_source", Some(json!(r.source_id.0)), true),
     ] {
-        rewrite(
-            &fx.path(ACTIVE),
-            &edit_marker(&orig, |m| match val {
-                None => {
-                    m.remove("directory_id");
-                }
-                Some(v) => {
-                    m.insert("directory_id".into(), v);
-                }
-            }),
-        );
-        assert_eq!(
-            Store::inspect(&fx.dir).err(),
-            Some(Error::Domain),
-            "f009:{variant}"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f009:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k_ad", &r);
-        if variant == "wrong_id_type" {
-            rewrite(
-                &fx.path(ACTIVE),
-                &edit_marker(&orig, |m| {
-                    m.insert("directory_id".into(), json!(r.source_id.0));
-                    let c = marker_proof(m);
-                    m.insert("completion".into(), json!(c));
-                }),
-            );
-            assert_eq!(
-                Store::inspect(&fx.dir).err(),
-                Some(Error::Domain),
-                "f009:wrong_id_type cross inspect"
-            );
-            assert_eq!(
-                Store::open(&fx.dir).err(),
-                Some(Error::Domain),
-                "f009:wrong_id_type cross open"
-            );
-            check_active_control(&fx, &orig, "k_ad", &r);
-        }
-        acc.pass("f009", variant);
+        ctl.reject(&format!("f009:{variant}"), false, |m| {
+            set_field(m, "directory_id", val);
+            if signed {
+                resign(m);
+            }
+        });
     }
 
-    // f010 writer_floor (14 variants) & f011 schema_version (14 variants)
+    // f010 writer_floor & f011 schema_version
     for (row, field) in [("f010", "writer_floor"), ("f011", "schema_version")] {
-        acc.pass(row, "valid");
         for (variant, val) in [
             ("missing", None),
             ("null", Some(Value::Null)),
@@ -1053,29 +810,9 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
             ("fraction", Some(json!(1.5))),
             ("negative", Some(json!(-1))),
         ] {
-            rewrite(
-                &fx.path(ACTIVE),
-                &edit_marker(&orig, |m| match val {
-                    None => {
-                        m.remove(field);
-                    }
-                    Some(v) => {
-                        m.insert(field.into(), v);
-                    }
-                }),
-            );
-            assert_eq!(
-                Store::inspect(&fx.dir).err(),
-                Some(Error::Domain),
-                "{row}:{variant}"
-            );
-            assert_eq!(
-                Store::open(&fx.dir).err(),
-                Some(Error::Domain),
-                "{row}:{variant} open"
-            );
-            check_active_control(&fx, &orig, "k_ad", &r);
-            acc.pass(row, variant);
+            ctl.reject(&format!("{row}:{variant}"), false, |m| {
+                set_field(m, field, val)
+            });
         }
         for (variant, v) in [
             ("min", 1u32),
@@ -1085,173 +822,73 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
             ("max", u32::MAX),
             ("incompatible_binding", 5u32),
         ] {
-            rewrite(
-                &fx.path(ACTIVE),
-                &edit_marker(&orig, |m| {
+            let i = ctl.in_range(
+                &format!("{row}:{variant}"),
+                v == 1,
+                |m| {
                     m.insert(field.into(), json!(v));
-                    let c = marker_proof(m);
-                    m.insert("completion".into(), json!(c));
-                }),
+                },
+                |s| assert!(s.status().is_ok()),
             );
-            let i = Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("{row}:{variant} {e:?}"));
             assert_eq!(i.writable_format, v == 1, "{row}:{variant}");
-            if v == 1 {
-                assert!(fx.open().status().is_ok());
-            } else {
-                assert_eq!(
-                    Store::open(&fx.dir).err(),
-                    Some(Error::Domain),
-                    "{row}:{variant}"
-                );
+        }
+    }
+
+    // f012 formats (object_version & checkpoint_version). Decodable but
+    // unsupported versions are reported, never writable, never opened.
+    for (variant, field, val, inspect_ok) in [
+        ("missing", "object_version", None, false),
+        ("null", "checkpoint_version", Some(Value::Null), false),
+        ("wrong_type", "object_version", Some(json!("1")), false),
+        (
+            "wrong_ref_type",
+            "checkpoint_version",
+            Some(json!("v1")),
+            false,
+        ),
+        ("cross_domain", "object_version", Some(json!(2)), true),
+        ("missing_ref", "object_version", Some(json!(0)), false),
+        (
+            "wrong_version_for_fixed_ref",
+            "checkpoint_version",
+            Some(json!(2)),
+            true,
+        ),
+    ] {
+        let insp = ctl.reject(&format!("f012:{variant}"), inspect_ok, |m| {
+            set_field(m, field, val);
+            if variant == "cross_domain" {
+                m.insert("checkpoint_version".into(), json!(2));
             }
-            check_active_control(&fx, &orig, "k_ad", &r);
-            acc.pass(row, variant);
+        });
+        if let Some(i) = insp {
+            assert!(!i.writable_format, "f012:{variant} must not be writable");
         }
     }
 
-    // f012 formats (object_version & checkpoint_version, 8 variants)
-    acc.pass("f012", "valid");
-    for (variant, f, want_insp_ok) in [
-        (
-            "missing",
-            Box::new(|m: &mut Map<String, Value>| {
-                m.remove("object_version");
-            }) as Box<dyn FnOnce(&mut Map<String, Value>)>,
-            false,
-        ),
-        (
-            "null",
-            Box::new(|m| {
-                m.insert("checkpoint_version".into(), Value::Null);
-            }),
-            false,
-        ),
-        (
-            "wrong_type",
-            Box::new(|m| {
-                m.insert("object_version".into(), json!("1"));
-            }),
-            false,
-        ),
-        (
-            "wrong_ref_type",
-            Box::new(|m| {
-                m.insert("checkpoint_version".into(), json!("v1"));
-            }),
-            false,
-        ),
-        (
-            "cross_domain",
-            Box::new(|m| {
-                m.insert("object_version".into(), json!(2));
-                m.insert("checkpoint_version".into(), json!(2));
-            }),
-            true,
-        ),
-        (
-            "missing_ref",
-            Box::new(|m| {
-                m.insert("object_version".into(), json!(0));
-            }),
-            false,
-        ),
-        (
-            "wrong_version_for_fixed_ref",
-            Box::new(|m| {
-                m.insert("checkpoint_version".into(), json!(2));
-            }),
-            true,
-        ),
+    // f013 completion
+    for (variant, val) in [
+        ("missing", None),
+        ("null", Some(Value::Null)),
+        ("wrong_type", Some(json!(123))),
+        ("wrong_ref_type", Some(json!("not-hex"))),
+        ("cross_domain", Some(other_map["completion"].clone())),
+        ("missing_ref", Some(json!("0".repeat(64)))),
     ] {
-        rewrite(&fx.path(ACTIVE), &edit_marker(&orig, f));
-        let insp = Store::inspect(&fx.dir);
-        assert_eq!(insp.is_ok(), want_insp_ok, "f012:{variant} inspect");
-        if let Ok(Inspection {
-            writable_format, ..
-        }) = insp
-        {
-            assert!(!writable_format, "f012:{variant} must not be writable");
-        }
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f012:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k_ad", &r);
-        acc.pass("f012", variant);
+        ctl.reject(&format!("f013:{variant}"), false, |m| {
+            set_field(m, "completion", val)
+        });
     }
-
-    // f013 completion (8 variants)
-    acc.pass("f013", "valid");
-    let other_completion = other_map["completion"].clone();
-    for (variant, f) in [
-        (
-            "missing",
-            Box::new(|m: &mut Map<String, Value>| {
-                m.remove("completion");
-            }) as Box<dyn FnOnce(&mut Map<String, Value>)>,
-        ),
-        (
-            "null",
-            Box::new(|m| {
-                m.insert("completion".into(), Value::Null);
-            }),
-        ),
-        (
-            "wrong_type",
-            Box::new(|m| {
-                m.insert("completion".into(), json!(123));
-            }),
-        ),
-        (
-            "wrong_ref_type",
-            Box::new(|m| {
-                m.insert("completion".into(), json!("not-hex"));
-            }),
-        ),
-        (
-            "cross_domain",
-            Box::new(move |m| {
-                m.insert("completion".into(), other_completion);
-            }),
-        ),
-        (
-            "missing_ref",
-            Box::new(|m| {
-                m.insert("completion".into(), json!("0".repeat(64)));
-            }),
-        ),
-        (
-            "wrong_version_for_fixed_ref",
-            Box::new(|m| {
-                let flipped = flip_last(m["completion"].as_str().unwrap());
-                m.insert("completion".into(), json!(flipped));
-            }),
-        ),
-    ] {
-        rewrite(&fx.path(ACTIVE), &edit_marker(&orig, f));
-        assert_eq!(
-            Store::inspect(&fx.dir).err(),
-            Some(Error::Domain),
-            "f013:{variant}"
-        );
-        assert_eq!(
-            Store::open(&fx.dir).err(),
-            Some(Error::Domain),
-            "f013:{variant} open"
-        );
-        check_active_control(&fx, &orig, "k_ad", &r);
-        acc.pass("f013", variant);
-    }
-
-    acc.finish("f009_f013_active_directory", 9, 13, 50);
+    ctl.reject("f013:wrong_version_for_fixed_ref", false, |m| {
+        let flipped = flip_last(m["completion"].as_str().unwrap());
+        m.insert("completion".into(), json!(flipped));
+    });
 }
 
-// ------------------------------------------------ f014–f023 Command (92 rows)
+// ------------------------------------------------ f014–f023 Command
 
 #[test]
 fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
@@ -1265,8 +902,8 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
     let r = p.append_bound(&pb, "cmd1", "hello", Some(b"att")).unwrap();
     let s1 = store.status().unwrap();
 
-    // f014 Command.v (13 variants): positional version 1 in canonical intent.
-    // Independently verify canonical_append 5-tuple starts with 1 and matches intent_digest.
+    // f014 Command.v: independently rebuild the canonical intent with
+    // positional version 1 and match the receipt's intent_digest.
     #[derive(serde::Serialize)]
     struct ObjCanon<'a> {
         role: &'a str,
@@ -1292,82 +929,67 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
     let canonical =
         serde_json::to_vec(&(1, "log.append", "Main", &text_obj, Some(&att_obj))).unwrap();
     assert_eq!(sha(&canonical), r.intent_digest, "f014:valid canonical v=1");
-    acc.pass("f014", "valid");
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-        "negative",
-    ] {
-        acc.constraint(
-            "f014",
-            v,
-            "positional v=1 fixed in canonical_append/canonical_batch/Withdrawal::digest",
-        );
-    }
 
-    // f015–f018 Binding fields (domain_id, restore_epoch, takeover_id, principal)
+    // f015 domain_id, f017 takeover_id, f018 principal: shape errors fail
+    // decoding; a well-formed but wrong id (non-issued, foreign, forged, or
+    // another identity's id) is refused with Denied and writes nothing.
     let base_b = serde_json::to_value(&pb).unwrap();
-    // f015 domain_id (7)
-    acc.pass("f015", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-    ] {
-        let mut obj = base_b.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("domain_id");
-            }
-            Some(v) => {
-                obj.insert("domain_id".into(), v);
-            }
+    type SetId = fn(&mut Binding, String);
+    type IdRow<'a> = (&'a str, &'a str, SetId, String, String, [String; 2]);
+    let id_rows: [IdRow; 3] = [
+        (
+            "f015",
+            "domain_id",
+            |b, v| b.domain_id = v,
+            ob.domain_id.clone(),
+            flip_last(&pb.domain_id),
+            [r.source_id.0.clone(), pb.takeover_id.clone()],
+        ),
+        (
+            "f017",
+            "takeover_id",
+            |b, v| b.takeover_id = v,
+            ob.takeover_id.clone(),
+            flip_last(&pb.takeover_id),
+            [r.source_id.0.clone(), pb.domain_id.clone()],
+        ),
+        (
+            "f018",
+            "principal",
+            |b, v| b.principal = v,
+            ob.principal.clone(),
+            flip_last(&pb.principal),
+            [r.source_id.0.clone(), pb.domain_id.clone()],
+        ),
+    ];
+    for (row, field, set, foreign, forged, [cross_src, cross_other]) in id_rows {
+        for (variant, val) in [
+            ("missing", None),
+            ("null", Some(Value::Null)),
+            ("wrong_type", Some(json!(1))),
+        ] {
+            assert!(rejects::<Binding>(&base_b, field, val), "{row}:{variant}");
         }
-        assert!(
-            serde_json::from_value::<Binding>(Value::Object(obj)).is_err(),
-            "f015:{variant}"
-        );
-        acc.pass("f015", variant);
-    }
-    for (variant, dom) in [
-        ("wrong_id_type", "not-a-uuid".to_owned()),
-        ("foreign_binding", ob.domain_id.clone()),
-        ("forged_binding", flip_last(&pb.domain_id)),
-    ] {
-        let mut bad = pb.clone();
-        bad.domain_id = dom;
-        assert_eq!(
-            p.append_bound(&bad, "cmd_f15", "x", None).err(),
-            Some(Error::Denied),
-            "f015:{variant}"
-        );
-        assert_eq!(store.status().unwrap(), s1);
-        if variant == "wrong_id_type" {
-            for cross_id in [&r.source_id.0, &pb.takeover_id] {
-                let mut bad_c = pb.clone();
-                bad_c.domain_id = cross_id.clone();
-                assert_eq!(
-                    p.append_bound(&bad_c, "cmd_f15_cross", "x", None).err(),
-                    Some(Error::Denied),
-                    "f015:wrong_id_type cross"
-                );
-                assert_eq!(store.status().unwrap(), s1);
-            }
+        for (variant, id) in [
+            ("wrong_id_type", "not-a-uuid".to_owned()),
+            ("wrong_id_type_source", cross_src),
+            ("wrong_id_type_other", cross_other),
+            ("foreign_binding", foreign),
+            ("forged_binding", forged),
+        ] {
+            let mut bad = pb.clone();
+            set(&mut bad, id);
+            assert_eq!(
+                p.append_bound(&bad, &format!("cmd_{row}_{variant}"), "x", None)
+                    .err(),
+                Some(Error::Denied),
+                "{row}:{variant}"
+            );
+            assert_eq!(store.status().unwrap(), s1, "{row}:{variant} no write");
         }
-        acc.pass("f015", variant);
     }
 
-    // f016 restore_epoch (13)
-    acc.pass("f016", "valid");
+    // f016 restore_epoch
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -1375,31 +997,15 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
         ("below_min", Some(json!(-1))),
         ("fraction", Some(json!(1.5))),
     ] {
-        let mut obj = base_b.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("restore_epoch");
-            }
-            Some(v) => {
-                obj.insert("restore_epoch".into(), v);
-            }
-        }
         assert!(
-            serde_json::from_value::<Binding>(Value::Object(obj)).is_err(),
+            rejects::<Binding>(&base_b, "restore_epoch", val),
             "f016:{variant}"
         );
-        acc.pass("f016", variant);
     }
-    {
-        let mut obj = base_b.as_object().unwrap().clone();
-        obj.insert("restore_epoch".into(), json!(RAW_SENTINEL));
-        let raw = inject_raw_json_token(&Value::Object(obj), U64_OVERFLOW_DEC);
-        assert!(
-            serde_json::from_slice::<Binding>(&raw).is_err(),
-            "f016:overflow"
-        );
-        acc.pass("f016", "overflow");
-    }
+    assert!(
+        rejects_u64_overflow::<Binding>(&base_b, "restore_epoch"),
+        "f016:overflow"
+    );
     for (variant, ep) in [
         ("min", 0u64),
         ("min_plus_one", 1u64),
@@ -1408,9 +1014,7 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
         ("max", I64_MAX_U64),
         ("incompatible_binding", 9u64),
     ] {
-        let mut obj = base_b.as_object().unwrap().clone();
-        obj.insert("restore_epoch".into(), json!(ep));
-        let dec: Binding = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: Binding = decoded(&base_b, "restore_epoch", json!(ep));
         if ep == pb.restore_epoch {
             assert_eq!(
                 p.append_bound(&dec, "cmd1", "hello", Some(b"att")).unwrap(),
@@ -1423,105 +1027,9 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
                 "f016:{variant}"
             );
         }
-        acc.pass("f016", variant);
     }
 
-    // f017 takeover_id (7)
-    acc.pass("f017", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-    ] {
-        let mut obj = base_b.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("takeover_id");
-            }
-            Some(v) => {
-                obj.insert("takeover_id".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Binding>(Value::Object(obj)).is_err(),
-            "f017:{variant}"
-        );
-        acc.pass("f017", variant);
-    }
-    for (variant, tk) in [
-        ("wrong_id_type", "bad".to_owned()),
-        ("foreign_binding", ob.takeover_id.clone()),
-        ("forged_binding", flip_last(&pb.takeover_id)),
-    ] {
-        let mut bad = pb.clone();
-        bad.takeover_id = tk;
-        assert_eq!(
-            p.append_bound(&bad, "cmd_f17", "x", None).err(),
-            Some(Error::Denied),
-            "f017:{variant}"
-        );
-        if variant == "wrong_id_type" {
-            for cross_id in [&r.source_id.0, &pb.domain_id] {
-                let mut bad_c = pb.clone();
-                bad_c.takeover_id = cross_id.clone();
-                assert_eq!(
-                    p.append_bound(&bad_c, "cmd_f17_cross", "x", None).err(),
-                    Some(Error::Denied),
-                    "f017:wrong_id_type cross"
-                );
-            }
-        }
-        acc.pass("f017", variant);
-    }
-
-    // f018 principal (8)
-    acc.pass("f018", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-    ] {
-        let mut obj = base_b.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("principal");
-            }
-            Some(v) => {
-                obj.insert("principal".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Binding>(Value::Object(obj)).is_err(),
-            "f018:{variant}"
-        );
-        acc.pass("f018", variant);
-    }
-    for (variant, pr) in [
-        ("wrong_id_type", "not-uuid".to_owned()),
-        ("foreign_binding", ob.principal.clone()),
-        ("forged_binding", flip_last(&pb.principal)),
-    ] {
-        let mut bad = pb.clone();
-        bad.principal = pr;
-        assert_eq!(
-            p.append_bound(&bad, "cmd_f18", "x", None).err(),
-            Some(Error::Denied),
-            "f018:{variant}"
-        );
-        if variant == "wrong_id_type" {
-            for cross_id in [&r.source_id.0, &pb.domain_id] {
-                let mut bad_c = pb.clone();
-                bad_c.principal = cross_id.clone();
-                assert_eq!(
-                    p.append_bound(&bad_c, "cmd_f18_cross", "x", None).err(),
-                    Some(Error::Denied),
-                    "f018:wrong_id_type cross"
-                );
-            }
-        }
-        acc.pass("f018", variant);
-    }
-    // self_asserted_right: q cannot borrow p's Binding or assert own Binding to append.
+    // f018 self_asserted_right: q cannot borrow p's Binding or assert own Binding to append.
     assert_eq!(
         q.append_bound(&pb, "cmd_q1", "x", None).err(),
         Some(Error::Denied)
@@ -1531,23 +1039,17 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
         Some(Error::Denied)
     );
     assert_eq!(store.status().unwrap(), s1);
-    acc.pass("f018", "self_asserted_right");
 
-    // f019 command_id (6)
+    // f019 command_id
     assert_eq!(p.append("", "hello", None).err(), Some(Error::Invalid));
     assert_eq!(p.append("cmd1", "hello", Some(b"att")).unwrap(), r);
     assert_eq!(p.append("cmd1", "other", None).err(), Some(Error::Conflict));
-    acc.pass("f019", "valid");
-    acc.pass("f019", "missing");
     // Same command_id in foreign domain does not collide or elevate.
     let ro = other_fx
         .p(&other_store)
         .append("cmd1", "other-dom", None)
         .unwrap();
     assert_ne!(ro.domain_id, r.domain_id);
-    acc.pass("f019", "foreign_binding");
-    acc.constraint("f019", "null", "Rust key:&str non-nullable");
-    acc.constraint("f019", "wrong_type", "Rust key:&str typed");
     // wrong_id_type (amended contract A): same-byte SourceId/domain_id text is a valid
     // fresh opaque command key. First use commits once, replay is idempotent, changed
     // payload / tampered receipt / foreign authority cannot reuse the protected receipt.
@@ -1619,72 +1121,40 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
     // Unrelated progress continues after the probe.
     p.append("cmd_f19_after", "still-ok", None).unwrap();
     assert_eq!(store.status().unwrap().tx_head, s_f19.tx_head + 1);
-    acc.pass("f019", "wrong_id_type");
 
-    // f020 op (6): typed method dispatch
-    // Cross-route with same key conflicts (append vs append_events).
+    // f020 op: cross-route with same key conflicts (append vs append_events).
     assert_eq!(
         store
             .append_events(&fx.creds.p, "cmd1", &[Entry::main("hello")])
             .err(),
         Some(Error::Conflict)
     );
-    acc.pass("f020", "valid");
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "malformed_utf8",
-        "unsupported_op",
-    ] {
-        acc.constraint(
-            "f020",
-            v,
-            "op selected by Rust method (append/append_events/withdraw), no wire op string",
-        );
-    }
 
-    // f021 target (10) & f022 expected_rev (16)
+    // f021 target & f022 expected_rev. append has no target (off_missing);
+    // withdraw requires an existing own &SourceId.
     let r_t = p.append("cmd_target", "to-withdraw", None).unwrap();
     let w_tok = g.issue_withdrawer().unwrap();
     g.set_withdraw(&w_tok, &r_t.source_id, true).unwrap();
     let w = store.authenticate(&w_tok).unwrap();
-    // f021: append has no target (off_missing); withdraw requires &SourceId (on_valid).
-    acc.pass("f021", "off_missing");
-    assert_eq!(
-        w.withdraw("w_bad_id", &SourceId("not-uuid".into()), 1, "r")
-            .err(),
-        Some(Error::Denied)
-    );
-    assert_eq!(
-        w.withdraw("w_bad_dom", &SourceId(s1.domain_id.clone()), 1, "r")
-            .err(),
-        Some(Error::Denied)
-    );
-    assert_eq!(
-        w.withdraw("w_bad_pr", &SourceId(pb.principal.clone()), 1, "r")
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f021", "wrong_ref_type");
-    assert_eq!(
-        w.withdraw("w_foreign", &ro.source_id, 1, "r").err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f021", "cross_domain");
-    assert_eq!(
-        w.withdraw("w_missing", &SourceId(flip_last(&r_t.source_id.0)), 1, "r")
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f021", "missing_ref");
-    // f022: expected_rev=0 rejected Invalid; stale rev=2/42/u64::MAX-1/u64::MAX rejected Conflict; rev=1 succeeds; second withdraw Withdrawn.
-    acc.pass("f022", "off_missing");
+    for (key, target) in [
+        ("w_bad_id", SourceId("not-uuid".into())),
+        ("w_bad_dom", SourceId(s1.domain_id.clone())),
+        ("w_bad_pr", SourceId(pb.principal.clone())),
+        ("w_foreign", ro.source_id.clone()),
+        ("w_missing", SourceId(flip_last(&r_t.source_id.0))),
+    ] {
+        assert_eq!(
+            w.withdraw(key, &target, 1, "r").err(),
+            Some(Error::Denied),
+            "f021:{key}"
+        );
+    }
+    // f022: expected_rev=0 rejected Invalid; stale revs rejected Conflict
+    // without effect; rev=1 succeeds; second withdraw is Withdrawn.
     assert_eq!(
         w.withdraw("w_zero", &r_t.source_id, 0, "r").err(),
         Some(Error::Invalid)
     );
-    acc.pass("f022", "below_min");
     let pre_f22 = store.status().unwrap();
     for (variant, key, rev) in [
         ("min_plus_one", "w_rev_2", 2u64),
@@ -1707,54 +1177,24 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
             None,
             "f022:{variant} no receipt"
         );
-        acc.pass("f022", variant);
     }
     assert_eq!(
         w.withdraw("w_stale", &r_t.source_id, 2, "r").err(),
         Some(Error::Conflict)
     );
-    acc.pass("f022", "incompatible_binding");
     let rw = w.withdraw("w_ok", &r_t.source_id, 1, "done").unwrap();
     assert_eq!(rw.source_id, r_t.source_id);
-    acc.pass("f021", "on_valid");
-    acc.pass("f022", "on_valid");
-    acc.pass("f022", "min");
-    // After withdrawal, rev=1 is terminal (Withdrawn).
     assert_eq!(
         w.withdraw("w_again", &r_t.source_id, 1, "again").err(),
         Some(Error::Withdrawn)
     );
-    acc.pass("f021", "wrong_version_for_fixed_ref");
-    for v in ["on_missing", "off_present", "null", "wrong_type"] {
-        acc.constraint(
-            "f021",
-            v,
-            "Rust withdraw(&SourceId) required; append has no target parameter",
-        );
-    }
-    for v in [
-        "on_missing",
-        "off_present",
-        "null",
-        "wrong_type",
-        "overflow",
-        "fraction",
-        "negative",
-    ] {
-        acc.constraint(
-            "f022",
-            v,
-            "Rust withdraw(expected_rev:u64) typed API (persisted revision range is i64; no raw JSON wire decode); first update rev=1 terminal on withdraw",
-        );
-    }
 
-    // f023 args (6)
+    // f023 args
     assert_eq!(
         p.read(&r.source_id, 0, 16).unwrap().bytes,
         b"hello",
         "f023:valid control read"
     );
-    acc.pass("f023", "valid");
     let before_empty = store.status().unwrap();
     assert_eq!(
         p.append("cmd_empty_text", "", None).err(),
@@ -1770,99 +1210,52 @@ fn t01_02_intent_route_target_rev_f014_f023_command_c_normal_wp04() {
         b"hello",
         "f023 control intact"
     );
-    acc.constraint(
-        "f023",
-        "missing",
-        "Rust Handle::append(&self, key: &str, text: &str, attachment: Option<&[u8]>) requires text parameter; empty string != missing field",
-    );
-    acc.constraint("f023", "null", "Rust text:&str non-nullable");
-    acc.constraint(
-        "f023",
-        "wrong_type",
-        "Rust text:&str, attachment:Option<&[u8]>",
-    );
-    // missing_object / corrupt_object on args verified via CAS damage + formal backup + Handle::repair.
+    // corrupt_object then missing_object on the same CAS file. Each: damaged
+    // read fails exactly, undamaged read and new writes progress, the old
+    // receipt is intact, formal repair from the backup restores the bytes,
+    // and they survive cold reopen.
     {
         let (fx_c, st_c) = Fx::new();
         let rc = fx_c.p(&st_c).append("kc", "payload-c", None).unwrap();
         let r_ok = fx_c.p(&st_c).append("k_ok", "payload-ok", None).unwrap();
-        let digest_c = sha(b"payload-c");
         let bk_repo = fx_c.ws.path().join("f023-bk");
         st_c.backup(&bk_repo).unwrap();
         drop(st_c);
-        let obj_path = fx_c.path("objects").join(&digest_c);
-
-        // CorruptObject -> undamaged read + unrelated write progress + old receipt intact -> formal repair -> non-empty read + cold reopen.
+        let obj_path = fx_c.path("objects").join(sha(b"payload-c"));
+        let damage_then_repair = |want: Error, prog_key: &str, prog_text: &str| {
+            let st = fx_c.open();
+            let p = fx_c.p(&st);
+            assert_eq!(p.read(&rc.source_id, 0, 16).err(), Some(want), "{prog_key}");
+            assert_eq!(p.read(&r_ok.source_id, 0, 16).unwrap().bytes, b"payload-ok");
+            let prog = p.append(prog_key, prog_text, None).unwrap();
+            assert_eq!(
+                p.read(&prog.source_id, 0, 16).unwrap().bytes,
+                prog_text.as_bytes()
+            );
+            assert_eq!(p.receipt("kc").unwrap().as_ref(), Some(&rc));
+            let bk = Backup::open(&bk_repo).unwrap();
+            p.repair(&bk, &rc.source_id, false).unwrap();
+            assert_eq!(p.read(&rc.source_id, 0, 16).unwrap().bytes, b"payload-c");
+            drop(st);
+            assert_eq!(
+                fx_c.p(&fx_c.open())
+                    .read(&rc.source_id, 0, 16)
+                    .unwrap()
+                    .bytes,
+                b"payload-c"
+            );
+        };
         rewrite(&obj_path, b"corrupted");
-        let st2 = fx_c.open();
-        let p2 = fx_c.p(&st2);
-        assert_eq!(
-            p2.read(&rc.source_id, 0, 16).err(),
-            Some(Error::CorruptObject)
-        );
-        assert_eq!(
-            p2.read(&r_ok.source_id, 0, 16).unwrap().bytes,
-            b"payload-ok"
-        );
-        let prog1 = p2.append("k_prog_1", "progress-1", None).unwrap();
-        assert_eq!(
-            p2.read(&prog1.source_id, 0, 16).unwrap().bytes,
-            b"progress-1"
-        );
-        assert_eq!(p2.receipt("kc").unwrap().as_ref(), Some(&rc));
-        let bk = Backup::open(&bk_repo).unwrap();
-        p2.repair(&bk, &rc.source_id, false).unwrap();
-        assert_eq!(p2.read(&rc.source_id, 0, 16).unwrap().bytes, b"payload-c");
-        drop(st2);
-        assert_eq!(
-            fx_c.p(&fx_c.open())
-                .read(&rc.source_id, 0, 16)
-                .unwrap()
-                .bytes,
-            b"payload-c"
-        );
-        acc.pass("f023", "corrupt_object");
-
-        // MissingObject -> undamaged read + unrelated write progress + old receipt intact -> formal repair -> non-empty read + cold reopen.
+        damage_then_repair(Error::CorruptObject, "k_prog_1", "progress-1");
         fs::remove_file(&obj_path).unwrap();
-        let st3 = fx_c.open();
-        let p3 = fx_c.p(&st3);
-        assert_eq!(
-            p3.read(&rc.source_id, 0, 16).err(),
-            Some(Error::MissingObject)
-        );
-        assert_eq!(
-            p3.read(&r_ok.source_id, 0, 16).unwrap().bytes,
-            b"payload-ok"
-        );
-        let prog2 = p3.append("k_prog_2", "progress-2", None).unwrap();
-        assert_eq!(
-            p3.read(&prog2.source_id, 0, 16).unwrap().bytes,
-            b"progress-2"
-        );
-        assert_eq!(p3.receipt("kc").unwrap().as_ref(), Some(&rc));
-        let bk2 = Backup::open(&bk_repo).unwrap();
-        p3.repair(&bk2, &rc.source_id, false).unwrap();
-        assert_eq!(p3.read(&rc.source_id, 0, 16).unwrap().bytes, b"payload-c");
-        drop(st3);
-        assert_eq!(
-            fx_c.p(&fx_c.open())
-                .read(&rc.source_id, 0, 16)
-                .unwrap()
-                .bytes,
-            b"payload-c"
-        );
-        acc.pass("f023", "missing_object");
+        damage_then_repair(Error::MissingObject, "k_prog_2", "progress-2");
     }
-
-    acc.finish("f014_f023_command", 14, 23, 92);
 }
 
-// ------------------------------------------------ f024–f030 Receipt (54 rows)
+// ------------------------------------------------ f024–f030 Receipt
 
 #[test]
 fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
@@ -1879,121 +1272,100 @@ fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
     // Control verification
     p.verify_receipt("rc1", &r).unwrap();
 
-    // f024 Receipt.command (8)
-    acc.pass("f024", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
+    // Shape errors of each Receipt field fail decoding.
+    for (row, field, variant, val) in [
+        ("f024", "command_id", "missing", None),
+        ("f024", "command_id", "null", Some(Value::Null)),
+        ("f024", "command_id", "wrong_type", Some(json!(1))),
+        ("f025", "intent_digest", "missing", None),
+        ("f025", "intent_digest", "null", Some(Value::Null)),
+        ("f025", "intent_digest", "wrong_type", Some(json!(1))),
+        ("f026", "tx_seq", "missing", None),
+        ("f026", "tx_seq", "null", Some(Value::Null)),
+        ("f026", "tx_seq", "wrong_type", Some(json!("1"))),
+        ("f026", "tx_seq", "below_min", Some(json!(-1))),
+        ("f026", "tx_seq", "fraction", Some(json!(1.5))),
+        ("f027", "outcome", "missing", None),
+        ("f027", "outcome", "null", Some(Value::Null)),
+        ("f027", "outcome", "wrong_type", Some(json!(1))),
+        ("f027", "outcome", "unknown_enum", Some(json!("Unknown"))),
+        ("f028", "subjects", "missing", None),
+        ("f028", "subjects", "null", Some(Value::Null)),
+        ("f028", "subjects", "wrong_type", Some(json!("s"))),
+        ("f028", "subjects", "bad_element", Some(json!([123]))),
+        ("f030", "followups", "missing", None),
+        ("f030", "followups", "null", Some(Value::Null)),
+        ("f030", "followups", "wrong_type", Some(json!("none"))),
+        ("f030", "followups", "bad_element", Some(json!([123]))),
+        (
+            "f030",
+            "followups",
+            "cross_domain_member",
+            Some(json!([other_r.source_id])),
+        ),
+        (
+            "f030",
+            "followups",
+            "dangling_member",
+            Some(json!([flip_last(&r.source_id.0)])),
+        ),
     ] {
-        let mut obj = base.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("command_id");
-            }
-            Some(v) => {
-                obj.insert("command_id".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Receipt>(Value::Object(obj)).is_err(),
-            "f024:{variant}"
-        );
-        acc.pass("f024", variant);
+        assert!(rejects::<Receipt>(&base, field, val), "{row}:{variant}");
     }
-    let mut r_wrong_cmd = r.clone();
-    r_wrong_cmd.command_id = "other_key".into();
-    assert_eq!(
-        p.verify_receipt("rc1", &r_wrong_cmd).err(),
-        Some(Error::Conflict)
+    assert!(
+        rejects_u64_overflow::<Receipt>(&base, "tx_seq"),
+        "f026:overflow"
     );
-    acc.pass("f024", "wrong_ref_type");
-    assert_eq!(
-        p.verify_receipt("rc1", &other_r).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f024", "cross_domain");
+
+    // Well-formed but tampered receipts are refused with Conflict.
+    type Tampered<'a> = (&'a str, Box<dyn Fn(&mut Receipt) + 'a>);
+    let tampered: [Tampered; 8] = [
+        (
+            "f024:wrong_ref_type",
+            Box::new(|t: &mut Receipt| t.command_id = "other_key".into()),
+        ),
+        (
+            "f024:wrong_version_for_fixed_ref",
+            Box::new(|t: &mut Receipt| t.restore_epoch += 1),
+        ),
+        (
+            "f025:wrong_length",
+            Box::new(|t: &mut Receipt| t.intent_digest = "abcd".into()),
+        ),
+        (
+            "f025:wrong_digest",
+            Box::new(|t: &mut Receipt| t.intent_digest = flip_last(&t.intent_digest)),
+        ),
+        ("f028:empty", Box::new(|t: &mut Receipt| t.subjects.clear())),
+        (
+            "f028:cross_domain_member",
+            Box::new(|t: &mut Receipt| t.subjects[1] = other_r.source_id.clone()),
+        ),
+        (
+            "f028:dangling_member",
+            Box::new(|t: &mut Receipt| t.subjects[1] = SourceId(flip_last(&t.subjects[1].0))),
+        ),
+        (
+            "f024:cross_domain",
+            Box::new(|t: &mut Receipt| *t = other_r.clone()),
+        ),
+    ];
+    for (label, tamper) in &tampered {
+        let mut t = r.clone();
+        tamper(&mut t);
+        assert_eq!(
+            p.verify_receipt("rc1", &t).err(),
+            Some(Error::Conflict),
+            "{label}"
+        );
+    }
     assert_eq!(
         p.verify_receipt("absent_key", &r).err(),
-        Some(Error::Conflict)
+        Some(Error::Conflict),
+        "f024:missing_ref"
     );
-    acc.pass("f024", "missing_ref");
-    let mut r_ep = r.clone();
-    r_ep.restore_epoch += 1;
-    assert_eq!(p.verify_receipt("rc1", &r_ep).err(), Some(Error::Conflict));
-    acc.pass("f024", "wrong_version_for_fixed_ref");
 
-    // f025 Receipt.intent_digest (6)
-    acc.pass("f025", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-    ] {
-        let mut obj = base.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("intent_digest");
-            }
-            Some(v) => {
-                obj.insert("intent_digest".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Receipt>(Value::Object(obj)).is_err(),
-            "f025:{variant}"
-        );
-        acc.pass("f025", variant);
-    }
-    let mut r_short = r.clone();
-    r_short.intent_digest = "abcd".into();
-    assert_eq!(
-        p.verify_receipt("rc1", &r_short).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f025", "wrong_length");
-    let mut r_bad_d = r.clone();
-    r_bad_d.intent_digest = flip_last(&r.intent_digest);
-    assert_eq!(
-        p.verify_receipt("rc1", &r_bad_d).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f025", "wrong_digest");
-
-    // f026 Receipt.tx_seq (12)
-    acc.pass("f026", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("1"))),
-        ("below_min", Some(json!(-1))),
-        ("fraction", Some(json!(1.5))),
-    ] {
-        let mut obj = base.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("tx_seq");
-            }
-            Some(v) => {
-                obj.insert("tx_seq".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Receipt>(Value::Object(obj)).is_err(),
-            "f026:{variant}"
-        );
-        acc.pass("f026", variant);
-    }
-    {
-        let mut obj = base.as_object().unwrap().clone();
-        obj.insert("tx_seq".into(), json!(RAW_SENTINEL));
-        let raw = inject_raw_json_token(&Value::Object(obj), U64_OVERFLOW_DEC);
-        assert!(
-            serde_json::from_slice::<Receipt>(&raw).is_err(),
-            "f026:overflow"
-        );
-        acc.pass("f026", "overflow");
-    }
+    // f026 tx_seq in range: decodes; only the stored value verifies.
     for (variant, n) in [
         ("min", 0u64),
         ("min_plus_one", 1u64),
@@ -2001,9 +1373,7 @@ fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
         ("max_minus_one", I64_MAX_U64 - 1),
         ("max", I64_MAX_U64),
     ] {
-        let mut obj = base.as_object().unwrap().clone();
-        obj.insert("tx_seq".into(), json!(n));
-        let dec: Receipt = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: Receipt = decoded(&base, "tx_seq", json!(n));
         if n == r.tx_seq {
             p.verify_receipt("rc1", &dec).unwrap();
         } else {
@@ -2013,152 +1383,34 @@ fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
                 "f026:{variant}"
             );
         }
-        acc.pass("f026", variant);
     }
 
-    // f027 Receipt.outcome (5)
+    // f027 outcome and f028 subjects controls.
     assert_eq!(r.outcome, ReceiptOutcome::Committed);
-    acc.pass("f027", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("unknown_enum", Some(json!("Unknown"))),
-    ] {
-        let mut obj = base.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("outcome");
-            }
-            Some(v) => {
-                obj.insert("outcome".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Receipt>(Value::Object(obj)).is_err(),
-            "f027:{variant}"
-        );
-        acc.pass("f027", variant);
-    }
-
-    // f028 Receipt.subjects (8)
     assert_eq!(r.subjects.len(), 2);
     assert_eq!(r.subjects[0], r.source_id);
-    acc.pass("f028", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("s"))),
-        ("bad_element", Some(json!([123]))),
-    ] {
-        let mut obj = base.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("subjects");
-            }
-            Some(v) => {
-                obj.insert("subjects".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Receipt>(Value::Object(obj)).is_err(),
-            "f028:{variant}"
-        );
-        acc.pass("f028", variant);
-    }
-    let mut r_empty = r.clone();
-    r_empty.subjects.clear();
-    assert_eq!(
-        p.verify_receipt("rc1", &r_empty).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f028", "empty");
-    let mut r_cross = r.clone();
-    r_cross.subjects[1] = other_r.source_id.clone();
-    assert_eq!(
-        p.verify_receipt("rc1", &r_cross).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f028", "cross_domain_member");
-    let mut r_dang = r.clone();
-    r_dang.subjects[1] = SourceId(flip_last(&r.subjects[1].0));
-    assert_eq!(
-        p.verify_receipt("rc1", &r_dang).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f028", "dangling_member");
     // Revoking one batch member denies verify_receipt; restoring re-enables it.
     g.set_read(&r.subjects[1], false).unwrap();
     assert_eq!(p.verify_receipt("rc1", &r).err(), Some(Error::Denied));
     g.set_read(&r.subjects[1], true).unwrap();
     p.verify_receipt("rc1", &r).unwrap();
 
-    // f029 Receipt.result (6): unavailable in WP04 (no separate result object).
-    // Receipt has deny_unknown_fields: omitting "result" passes serde + verify_receipt,
-    // while injecting "result" (object, null, or 123) fails serde.
+    // f029 result: no result object in WP04. The decoded control verifies,
+    // and an injected "result" key (object, null or number) fails decoding.
     let dec_base: Receipt = serde_json::from_value(base.clone()).unwrap();
     p.verify_receipt("rc1", &dec_base).unwrap();
     for bad_res in [json!({"digest": sha(b"m1")}), Value::Null, json!(123)] {
-        let mut with_res = base.as_object().unwrap().clone();
-        with_res.insert("result".into(), bad_res);
-        assert!(serde_json::from_value::<Receipt>(Value::Object(with_res)).is_err());
-    }
-    for v in [
-        "valid",
-        "missing",
-        "null",
-        "wrong_type",
-        "missing_object",
-        "corrupt_object",
-    ] {
-        acc.gap(
-            "f029",
-            v,
-            "no separate result object in WP04 synchronous Receipt (deny_unknown_fields)",
-        );
+        assert!(rejects::<Receipt>(&base, "result", Some(bad_res)));
     }
 
-    // f030 Receipt.followups (9): always [SourceId; 0].
+    // f030 followups: always empty in WP04.
     assert!(r.followups.is_empty());
-    acc.pass("f030", "valid");
-    acc.pass("f030", "empty");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("none"))),
-        ("bad_element", Some(json!([123]))),
-        ("cross_domain_member", Some(json!([other_r.source_id]))),
-        ("dangling_member", Some(json!([flip_last(&r.source_id.0)]))),
-    ] {
-        let mut obj = base.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("followups");
-            }
-            Some(v) => {
-                obj.insert("followups".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Receipt>(Value::Object(obj)).is_err(),
-            "f030:{variant}"
-        );
-        acc.pass("f030", variant);
-    }
-    acc.gap(
-        "f030",
-        "async_no_locator",
-        "no async command acceptance in WP04",
-    );
-
-    acc.finish("f024_f030_receipt", 24, 30, 54);
 }
 
-// ------------------------------------------------ f031–f035 ObjectRef (43 rows)
+// ------------------------------------------------ f031–f035 ObjectRef
 
 #[test]
 fn t01_06_object_fault_f031_f035_read_object_ref_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let p = fx.p(&store);
     let q = fx.q(&store);
@@ -2189,74 +1441,70 @@ fn t01_06_object_fault_f031_f035_read_object_ref_c_normal_wp04() {
         .position(|o| o.source_id == r1.source_id && o.role == "text")
         .unwrap();
     let base_obj = serde_json::to_value(&bk.manifest().objects[text_idx]).unwrap();
+    let ws = fx.ws.path();
+    let object_set = |tag: &str, raw: Option<&str>, field: &str, val: Option<Value>| {
+        mutate_backup_manifest(ws, &repo, tag, raw, |m, _| {
+            let o = m["objects"].as_array_mut().unwrap()[text_idx]
+                .as_object_mut()
+                .unwrap();
+            set_field(o, field, val)
+        })
+    };
 
-    // f031 digest (6)
-    acc.pass("f031", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("wrong_length", Some(json!("abcd"))),
-        ("wrong_digest", Some(json!(flip_last(&sha(b"hello-utf8"))))),
+    // Any manifest object entry that disagrees with the database or bytes is refused.
+    for (row, field, variant, val) in [
+        ("f031", "digest", "missing", None),
+        ("f031", "digest", "null", Some(Value::Null)),
+        ("f031", "digest", "wrong_type", Some(json!(1))),
+        ("f031", "digest", "wrong_length", Some(json!("abcd"))),
+        (
+            "f031",
+            "digest",
+            "wrong_digest",
+            Some(json!(flip_last(&sha(b"hello-utf8")))),
+        ),
+        ("f032", "length", "missing", None),
+        ("f032", "length", "null", Some(Value::Null)),
+        ("f032", "length", "wrong_type", Some(json!("10"))),
+        ("f032", "length", "below_min", Some(json!(-1))),
+        ("f032", "length", "fraction", Some(json!(10.5))),
+        ("f032", "length", "length_mismatch", Some(json!(999))),
+        ("f033", "format", "missing", None),
+        ("f033", "format", "null", Some(Value::Null)),
+        ("f033", "format", "wrong_type", Some(json!(1))),
+        // wrong format for the text role
+        ("f033", "format", "malformed_utf8", Some(json!("binary"))),
+        ("f034", "version", "missing", None),
+        ("f034", "version", "null", Some(Value::Null)),
+        ("f034", "version", "wrong_type", Some(json!("1"))),
+        ("f034", "version", "below_min", Some(json!(0))),
+        (
+            "f034",
+            "version",
+            "overflow",
+            Some(json!(u64::from(u32::MAX) + 1)),
+        ),
+        ("f034", "version", "fraction", Some(json!(1.5))),
+        ("f034", "version", "negative", Some(json!(-1))),
+        ("f034", "version", "incompatible_binding", Some(json!(2))),
+        ("f035", "role", "missing", None),
+        ("f035", "role", "null", Some(Value::Null)),
+        ("f035", "role", "wrong_type", Some(json!(1))),
+        ("f035", "role", "unknown_enum", Some(json!("metadata"))),
     ] {
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f031-{variant}"), |m, _| {
-                let arr = m["objects"].as_array_mut().unwrap();
-                let o = arr[text_idx].as_object_mut().unwrap();
-                match val {
-                    None => {
-                        o.remove("digest");
-                    }
-                    Some(v) => {
-                        o.insert("digest".into(), v);
-                    }
-                }
-            });
-        assert!(res.is_err(), "f031:{variant}");
-        acc.pass("f031", variant);
+        let res = object_set(&format!("{row}-{variant}"), None, field, val);
+        assert!(res.is_err(), "{row}:{variant}");
     }
+    let res = object_set(
+        "f032-overflow",
+        Some(U64_OVERFLOW_DEC),
+        "length",
+        Some(json!(RAW_SENTINEL)),
+    );
+    assert!(res.is_err(), "f032:overflow");
 
-    // f032 length (13)
-    acc.pass("f032", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("10"))),
-        ("below_min", Some(json!(-1))),
-        ("fraction", Some(json!(10.5))),
-        ("length_mismatch", Some(json!(999))),
-    ] {
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f032-{variant}"), |m, _| {
-                let arr = m["objects"].as_array_mut().unwrap();
-                let o = arr[text_idx].as_object_mut().unwrap();
-                match val {
-                    None => {
-                        o.remove("length");
-                    }
-                    Some(v) => {
-                        o.insert("length".into(), v);
-                    }
-                }
-            });
-        assert!(res.is_err(), "f032:{variant}");
-        acc.pass("f032", variant);
-    }
-    {
-        let res = mutate_backup_manifest_raw(
-            fx.ws.path(),
-            &repo,
-            "f032-overflow",
-            U64_OVERFLOW_DEC,
-            |m, _| {
-                let arr = m["objects"].as_array_mut().unwrap();
-                let o = arr[text_idx].as_object_mut().unwrap();
-                o.insert("length".into(), json!(RAW_SENTINEL));
-            },
-        );
-        assert!(res.is_err(), "f032:overflow");
-        acc.pass("f032", "overflow");
-    }
+    // f032 length in range: decodes, but the backup refuses any mismatch
+    // (empty attachment min=0 is proven above).
     for (variant, n) in [
         ("min", 0u64),
         ("min_plus_one", 1u64),
@@ -2264,77 +1512,13 @@ fn t01_06_object_fault_f031_f035_read_object_ref_c_normal_wp04() {
         ("max_minus_one", I64_MAX_U64 - 1),
         ("max", I64_MAX_U64),
     ] {
-        // Serde accepts u64 shape; Backup::open rejects mismatch vs DB/bytes (empty attachment min=0 already proven above).
-        let mut obj = base_obj.as_object().unwrap().clone();
-        obj.insert("length".into(), json!(n));
-        let dec: BackupObject = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: BackupObject = decoded(&base_obj, "length", json!(n));
         assert_eq!(dec.length, n);
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f032-{variant}"), |m, _| {
-                m["objects"].as_array_mut().unwrap()[text_idx]
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("length".into(), json!(n));
-            });
+        let res = object_set(&format!("f032-{variant}"), None, "length", Some(json!(n)));
         assert!(res.is_err(), "f032:{variant} backup mismatch");
-        acc.pass("f032", variant);
     }
 
-    // f033 format (5)
-    acc.pass("f033", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("malformed_utf8", Some(json!("binary"))), // wrong format for text role
-    ] {
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f033-{variant}"), |m, _| {
-                let o = m["objects"].as_array_mut().unwrap()[text_idx]
-                    .as_object_mut()
-                    .unwrap();
-                match val {
-                    None => {
-                        o.remove("format");
-                    }
-                    Some(v) => {
-                        o.insert("format".into(), v);
-                    }
-                }
-            });
-        assert!(res.is_err(), "f033:{variant}");
-        acc.pass("f033", variant);
-    }
-
-    // f034 version (14)
-    acc.pass("f034", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("1"))),
-        ("below_min", Some(json!(0))),
-        ("overflow", Some(json!(u64::from(u32::MAX) + 1))),
-        ("fraction", Some(json!(1.5))),
-        ("negative", Some(json!(-1))),
-        ("incompatible_binding", Some(json!(2))),
-    ] {
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f034-{variant}"), |m, _| {
-                let o = m["objects"].as_array_mut().unwrap()[text_idx]
-                    .as_object_mut()
-                    .unwrap();
-                match val {
-                    None => {
-                        o.remove("version");
-                    }
-                    Some(v) => {
-                        o.insert("version".into(), v);
-                    }
-                }
-            });
-        assert!(res.is_err(), "f034:{variant}");
-        acc.pass("f034", variant);
-    }
+    // f034 version in range: decodes; only version 1 opens.
     for (variant, v) in [
         ("min", 1u32),
         ("min_plus_one", 2u32),
@@ -2342,55 +1526,55 @@ fn t01_06_object_fault_f031_f035_read_object_ref_c_normal_wp04() {
         ("max_minus_one", u32::MAX - 1),
         ("max", u32::MAX),
     ] {
-        let mut obj = base_obj.as_object().unwrap().clone();
-        obj.insert("version".into(), json!(v));
-        let dec: BackupObject = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: BackupObject = decoded(&base_obj, "version", json!(v));
         assert_eq!(dec.version, v);
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f034-{variant}"), |m, _| {
-                m["objects"].as_array_mut().unwrap()[text_idx]
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("version".into(), json!(v));
-            });
+        let res = object_set(&format!("f034-{variant}"), None, "version", Some(json!(v)));
         assert_eq!(res.is_ok(), v == 1, "f034:{variant}");
-        acc.pass("f034", variant);
     }
 
-    // f035 role (5)
-    acc.pass("f035", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("unknown_enum", Some(json!("metadata"))),
-    ] {
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f035-{variant}"), |m, _| {
-                let o = m["objects"].as_array_mut().unwrap()[text_idx]
-                    .as_object_mut()
-                    .unwrap();
-                match val {
-                    None => {
-                        o.remove("role");
-                    }
-                    Some(v) => {
-                        o.insert("role".into(), v);
-                    }
-                }
-            });
-        assert!(res.is_err(), "f035:{variant}");
-        acc.pass("f035", variant);
-    }
-
-    acc.finish("f031_f035_object_ref", 31, 35, 43);
+    // Object-to-source binding: r1 and r2 have byte-identical text, so moving
+    // r1's text entry to r2 keeps every digest, length, format, version, role
+    // and object file valid (attachments included). Only the comparison with
+    // the snapshot database's object_refs can refuse it.
+    let objs = &bk.manifest().objects;
+    assert_eq!(objs.len(), 4, "r1/r2 text + attachment");
+    let r2_text = objs
+        .iter()
+        .find(|o| o.source_id == r2.source_id && o.role == "text")
+        .unwrap();
+    assert_eq!(
+        (&r2_text.digest, r2_text.length),
+        (&objs[text_idx].digest, objs[text_idx].length),
+        "same bytes, digest and length"
+    );
+    let res = mutate_backup_manifest(ws, &repo, "f031-identity", None, |_, _| {});
+    assert!(res.is_ok(), "f031:reserialised manifest opens");
+    let r2_id = serde_json::to_value(&r2.source_id).unwrap();
+    let res = mutate_backup_manifest(ws, &repo, "f031-source-swap", None, |m, _| {
+        let objects = m["objects"].as_array_mut().unwrap();
+        objects[text_idx]["source_id"] = r2_id;
+        let declared: Vec<BackupObject> = serde_json::from_value(json!(objects)).unwrap();
+        assert_eq!(declared.len(), 4, "full set kept");
+        assert!(
+            declared
+                .iter()
+                .any(|o| o.source_id == r1.source_id && o.role == "attachment"),
+            "r1 attachment kept"
+        );
+    });
+    assert_eq!(res.err(), Some(Error::Domain), "f031:source_id swap");
+    assert_eq!(
+        p.read_backup(&bk, &r1.source_id, false).unwrap(),
+        b"hello-utf8"
+    );
+    assert_eq!(p.read_backup(&bk, &r2.source_id, true).unwrap(), b"");
+    assert!(Backup::open(&repo).is_ok(), "original repo untouched");
 }
 
-// ------------------------------------------------ f036–f047 Backup (107 rows)
+// ------------------------------------------------ f036–f047 Backup
 
 #[test]
 fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let other_status = other_store.status().unwrap();
@@ -2401,6 +1585,7 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
     let bk = store.backup(&repo).unwrap();
     let m0 = bk.manifest().clone();
     let base_m = serde_json::to_value(&m0).unwrap();
+    let ws = fx.ws.path();
 
     // Empty authorized domain control
     let (empty_fx, empty_store) = Fx::new();
@@ -2416,144 +1601,137 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         Some(Error::Domain)
     );
 
-    // f036 snapshot_id (6)
-    acc.pass("f036", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("wrong_id_type", Some(json!("not-uuid"))),
-        ("foreign_binding", Some(json!(flip_last(&m0.snapshot_id)))),
-    ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
-            &repo,
-            &format!("f036-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("snapshot_id");
-                }
-                Some(v) => {
-                    m.insert("snapshot_id".into(), v);
-                }
-            },
-        );
-        assert_eq!(res.err(), Some(Error::Domain), "f036:{variant}");
-        if variant == "wrong_id_type" {
-            for (tag, cross_id) in [("src", &r1.source_id.0), ("dom", &m0.domain_id)] {
-                let res_c = mutate_backup_manifest(
-                    fx.ws.path(),
-                    &repo,
-                    &format!("f036-wrong-id-{tag}"),
-                    |m, _| {
-                        m.insert("snapshot_id".into(), json!(cross_id));
-                    },
-                );
-                assert_eq!(
-                    res_c.err(),
-                    Some(Error::Domain),
-                    "f036:wrong_id_type cross {tag}"
-                );
-            }
-        }
-        acc.pass("f036", variant);
-    }
-
-    // f037 domain_id (7) & f039 takeover_id (7)
-    for (row, field, foreign, forged) in [
+    // f036 snapshot_id, f037 domain_id, f039 takeover_id: shape errors and
+    // any other identity's id are refused with Domain.
+    for (row, field, variant, val) in [
+        ("f036", "snapshot_id", "missing", None),
+        ("f036", "snapshot_id", "null", Some(Value::Null)),
+        ("f036", "snapshot_id", "wrong_type", Some(json!(1))),
+        (
+            "f036",
+            "snapshot_id",
+            "wrong_id_type",
+            Some(json!("not-uuid")),
+        ),
+        (
+            "f036",
+            "snapshot_id",
+            "wrong_id_type_src",
+            Some(json!(r1.source_id.0)),
+        ),
+        (
+            "f036",
+            "snapshot_id",
+            "wrong_id_type_dom",
+            Some(json!(m0.domain_id)),
+        ),
+        (
+            "f036",
+            "snapshot_id",
+            "foreign_binding",
+            Some(json!(flip_last(&m0.snapshot_id))),
+        ),
+        ("f037", "domain_id", "missing", None),
+        ("f037", "domain_id", "null", Some(Value::Null)),
+        ("f037", "domain_id", "wrong_type", Some(json!(1))),
+        ("f037", "domain_id", "wrong_id_type", Some(json!("bad"))),
         (
             "f037",
             "domain_id",
-            other_status.domain_id.as_str(),
-            flip_last(&m0.domain_id),
+            "wrong_id_type_src",
+            Some(json!(r1.source_id.0)),
+        ),
+        (
+            "f037",
+            "domain_id",
+            "wrong_id_type_snap",
+            Some(json!(m0.snapshot_id)),
+        ),
+        (
+            "f037",
+            "domain_id",
+            "foreign_binding",
+            Some(json!(other_status.domain_id)),
+        ),
+        (
+            "f037",
+            "domain_id",
+            "forged_binding",
+            Some(json!(flip_last(&m0.domain_id))),
+        ),
+        ("f039", "takeover_id", "missing", None),
+        ("f039", "takeover_id", "null", Some(Value::Null)),
+        ("f039", "takeover_id", "wrong_type", Some(json!(1))),
+        ("f039", "takeover_id", "wrong_id_type", Some(json!("bad"))),
+        (
+            "f039",
+            "takeover_id",
+            "wrong_id_type_src",
+            Some(json!(r1.source_id.0)),
         ),
         (
             "f039",
             "takeover_id",
-            other_status.takeover_id.as_str(),
-            flip_last(&m0.takeover_id),
+            "wrong_id_type_snap",
+            Some(json!(m0.snapshot_id)),
+        ),
+        (
+            "f039",
+            "takeover_id",
+            "foreign_binding",
+            Some(json!(other_status.takeover_id)),
+        ),
+        (
+            "f039",
+            "takeover_id",
+            "forged_binding",
+            Some(json!(flip_last(&m0.takeover_id))),
         ),
     ] {
-        acc.pass(row, "valid");
-        for (variant, val) in [
-            ("missing", None),
-            ("null", Some(Value::Null)),
-            ("wrong_type", Some(json!(1))),
-            ("wrong_id_type", Some(json!("bad"))),
-            ("foreign_binding", Some(json!(foreign))),
-            ("forged_binding", Some(json!(forged))),
-        ] {
-            let res =
-                mutate_backup_manifest(fx.ws.path(), &repo, &format!("{row}-{variant}"), |m, _| {
-                    match val {
-                        None => {
-                            m.remove(field);
-                        }
-                        Some(v) => {
-                            m.insert(field.into(), v);
-                        }
-                    }
-                });
-            assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
-            if variant == "wrong_id_type" {
-                for (tag, cross_id) in [("src", &r1.source_id.0), ("snap", &m0.snapshot_id)] {
-                    let res_c = mutate_backup_manifest(
-                        fx.ws.path(),
-                        &repo,
-                        &format!("{row}-wrong-id-{tag}"),
-                        |m, _| {
-                            m.insert(field.into(), json!(cross_id));
-                        },
-                    );
-                    assert_eq!(
-                        res_c.err(),
-                        Some(Error::Domain),
-                        "{row}:wrong_id_type cross {tag}"
-                    );
-                }
-            }
-            acc.pass(row, variant);
-        }
+        let res = manifest_set(ws, &repo, &format!("{row}-{variant}"), field, val);
+        assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
     }
 
-    // f038 restore_epoch (13)
-    acc.pass("f038", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("0"))),
-        ("below_min", Some(json!(-1))),
-        ("fraction", Some(json!(1.5))),
+    // f038 restore_epoch & f040 schema_version: bad shapes refused with
+    // Domain; in-range values decode, only the snapshot's value opens.
+    for (row, field, variant, val) in [
+        ("f038", "restore_epoch", "missing", None),
+        ("f038", "restore_epoch", "null", Some(Value::Null)),
+        ("f038", "restore_epoch", "wrong_type", Some(json!("0"))),
+        ("f038", "restore_epoch", "below_min", Some(json!(-1))),
+        ("f038", "restore_epoch", "fraction", Some(json!(1.5))),
+        ("f040", "schema_version", "missing", None),
+        ("f040", "schema_version", "null", Some(Value::Null)),
+        ("f040", "schema_version", "wrong_type", Some(json!("1"))),
+        ("f040", "schema_version", "below_min", Some(json!(0))),
+        (
+            "f040",
+            "schema_version",
+            "overflow",
+            Some(json!(u64::from(u32::MAX) + 1)),
+        ),
+        ("f040", "schema_version", "fraction", Some(json!(1.5))),
+        ("f040", "schema_version", "negative", Some(json!(-1))),
+        (
+            "f040",
+            "schema_version",
+            "incompatible_binding",
+            Some(json!(2)),
+        ),
     ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
-            &repo,
-            &format!("f038-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("restore_epoch");
-                }
-                Some(v) => {
-                    m.insert("restore_epoch".into(), v);
-                }
-            },
-        );
-        assert_eq!(res.err(), Some(Error::Domain), "f038:{variant}");
-        acc.pass("f038", variant);
+        let res = manifest_set(ws, &repo, &format!("{row}-{variant}"), field, val);
+        assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
     }
-    {
-        let res = mutate_backup_manifest_raw(
-            fx.ws.path(),
-            &repo,
-            "f038-overflow",
-            U64_OVERFLOW_DEC,
-            |m, _| {
-                m.insert("restore_epoch".into(), json!(RAW_SENTINEL));
-            },
-        );
-        assert_eq!(res.err(), Some(Error::Domain), "f038:overflow");
-        acc.pass("f038", "overflow");
-    }
+    let res = mutate_backup_manifest(
+        ws,
+        &repo,
+        "f038-overflow",
+        Some(U64_OVERFLOW_DEC),
+        |m, _| {
+            m.insert("restore_epoch".into(), json!(RAW_SENTINEL));
+        },
+    );
+    assert_eq!(res.err(), Some(Error::Domain), "f038:overflow");
     for (variant, n) in [
         ("min", 0u64),
         ("min_plus_one", 1u64),
@@ -2562,45 +1740,16 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         ("max", I64_MAX_U64),
         ("incompatible_binding", 3u64),
     ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        obj.insert("restore_epoch".into(), json!(n));
-        let dec: Manifest = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: Manifest = decoded(&base_m, "restore_epoch", json!(n));
         assert_eq!(dec.restore_epoch, n);
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f038-{variant}"), |m, _| {
-                m.insert("restore_epoch".into(), json!(n));
-            });
-        assert_eq!(res.is_ok(), n == 0, "f038:{variant}");
-        acc.pass("f038", variant);
-    }
-
-    // f040 schema_version (14)
-    acc.pass("f040", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("1"))),
-        ("below_min", Some(json!(0))),
-        ("overflow", Some(json!(u64::from(u32::MAX) + 1))),
-        ("fraction", Some(json!(1.5))),
-        ("negative", Some(json!(-1))),
-        ("incompatible_binding", Some(json!(2))),
-    ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
+        let res = manifest_set(
+            ws,
             &repo,
-            &format!("f040-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("schema_version");
-                }
-                Some(v) => {
-                    m.insert("schema_version".into(), v);
-                }
-            },
+            &format!("f038-{variant}"),
+            "restore_epoch",
+            Some(json!(n)),
         );
-        assert_eq!(res.err(), Some(Error::Domain), "f040:{variant}");
-        acc.pass("f040", variant);
+        assert_eq!(res.is_ok(), n == 0, "f038:{variant}");
     }
     for (variant, v) in [
         ("min", 1u32),
@@ -2609,20 +1758,19 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         ("max_minus_one", u32::MAX - 1),
         ("max", u32::MAX),
     ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        obj.insert("schema_version".into(), json!(v));
-        let dec: Manifest = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: Manifest = decoded(&base_m, "schema_version", json!(v));
         assert_eq!(dec.schema_version, v);
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f040-{variant}"), |m, _| {
-                m.insert("schema_version".into(), json!(v));
-            });
+        let res = manifest_set(
+            ws,
+            &repo,
+            &format!("f040-{variant}"),
+            "schema_version",
+            Some(json!(v)),
+        );
         assert_eq!(res.is_ok(), v == 1, "f040:{variant}");
-        acc.pass("f040", variant);
     }
 
-    // f041 database_digest (6)
-    acc.pass("f041", "valid");
+    // f041 database_digest
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -2630,122 +1778,21 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         ("wrong_length", Some(json!("abcd"))),
         ("wrong_digest", Some(json!(flip_last(&m0.database_digest)))),
     ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
+        let res = manifest_set(
+            ws,
             &repo,
             &format!("f041-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("database_digest");
-                }
-                Some(v) => {
-                    m.insert("database_digest".into(), v);
-                }
-            },
+            "database_digest",
+            val,
         );
         assert!(res.is_err(), "f041:{variant}");
-        acc.pass("f041", variant);
     }
 
-    // f042 tx_head (12) & f043 event_head (12)
-    for (row, field, actual) in [
-        ("f042", "tx_head", m0.tx_head),
-        ("f043", "event_head", m0.event_head),
-    ] {
-        acc.pass(row, "valid");
-        for (variant, val) in [
-            ("missing", None),
-            ("null", Some(Value::Null)),
-            ("wrong_type", Some(json!("2"))),
-            ("below_min", Some(json!(-1))),
-            ("fraction", Some(json!(2.5))),
-        ] {
-            let res =
-                mutate_backup_manifest(fx.ws.path(), &repo, &format!("{row}-{variant}"), |m, _| {
-                    match val {
-                        None => {
-                            m.remove(field);
-                        }
-                        Some(v) => {
-                            m.insert(field.into(), v);
-                        }
-                    }
-                });
-            assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
-            acc.pass(row, variant);
-        }
-        {
-            let res = mutate_backup_manifest_raw(
-                fx.ws.path(),
-                &repo,
-                &format!("{row}-overflow"),
-                U64_OVERFLOW_DEC,
-                |m, _| {
-                    m.insert(field.into(), json!(RAW_SENTINEL));
-                },
-            );
-            assert_eq!(res.err(), Some(Error::Domain), "{row}:overflow");
-            acc.pass(row, "overflow");
-        }
-        for (variant, n) in [
-            ("min", 0u64),
-            ("min_plus_one", 1u64),
-            ("interior", 42u64),
-            ("max_minus_one", I64_MAX_U64 - 1),
-            ("max", I64_MAX_U64),
-        ] {
-            let mut obj = base_m.as_object().unwrap().clone();
-            obj.insert(field.into(), json!(n));
-            let dec: Manifest = serde_json::from_value(Value::Object(obj)).unwrap();
-            let got = if field == "tx_head" {
-                dec.tx_head
-            } else {
-                dec.event_head
-            };
-            assert_eq!(got, n);
-            let res =
-                mutate_backup_manifest(fx.ws.path(), &repo, &format!("{row}-{variant}"), |m, _| {
-                    m.insert(field.into(), json!(n));
-                });
-            assert_eq!(res.is_ok(), n == actual, "{row}:{variant}");
-            acc.pass(row, variant);
-        }
-    }
+    // f042 tx_head & f043 event_head
+    check_manifest_head(ws, &repo, "f042", "tx_head", m0.tx_head);
+    check_manifest_head(ws, &repo, "f043", "event_head", m0.event_head);
 
-    // f044 settings (8)
-    acc.pass("f044", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("wrong_ref_type", Some(json!("WAL"))),
-        ("cross_domain", Some(json!("fixture/WAL/FULL/FK"))),
-        ("missing_ref", Some(json!(""))),
-        (
-            "wrong_version_for_fixed_ref",
-            Some(json!("normal/DELETE/FULL/FK")),
-        ),
-    ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
-            &repo,
-            &format!("f044-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("settings");
-                }
-                Some(v) => {
-                    m.insert("settings".into(), v);
-                }
-            },
-        );
-        assert_eq!(res.err(), Some(Error::Domain), "f044:{variant}");
-        acc.pass("f044", variant);
-    }
-
-    // f045 objects (8)
-    acc.pass("f045", "valid");
-    acc.pass("f045", "empty"); // proven by empty_bk above
+    // f044 settings, f045 objects, f047 complete: refused with Domain.
     let other_r = other_fx
         .p(&other_store)
         .append("ob", "other", None)
@@ -2758,43 +1805,64 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         "source_id": flip_last(&r1.source_id.0), "role": "text", "digest": sha(b"same-text"),
         "length": 9, "format": "utf8", "version": 1
     });
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("[]"))),
-        ("bad_element", Some(json!([123]))),
-        ("cross_domain_member", Some(json!([other_obj]))),
-        ("dangling_member", Some(json!([dangling_obj]))),
+    for (row, field, variant, val) in [
+        ("f044", "settings", "missing", None),
+        ("f044", "settings", "null", Some(Value::Null)),
+        ("f044", "settings", "wrong_type", Some(json!(1))),
+        ("f044", "settings", "wrong_ref_type", Some(json!("WAL"))),
+        (
+            "f044",
+            "settings",
+            "cross_domain",
+            Some(json!("fixture/WAL/FULL/FK")),
+        ),
+        ("f044", "settings", "missing_ref", Some(json!(""))),
+        (
+            "f044",
+            "settings",
+            "wrong_version_for_fixed_ref",
+            Some(json!("normal/DELETE/FULL/FK")),
+        ),
+        ("f045", "objects", "missing", None),
+        ("f045", "objects", "null", Some(Value::Null)),
+        ("f045", "objects", "wrong_type", Some(json!("[]"))),
+        ("f045", "objects", "bad_element", Some(json!([123]))),
+        (
+            "f045",
+            "objects",
+            "cross_domain_member",
+            Some(json!([other_obj])),
+        ),
+        (
+            "f045",
+            "objects",
+            "dangling_member",
+            Some(json!([dangling_obj])),
+        ),
+        ("f047", "complete", "missing", None),
+        ("f047", "complete", "null", Some(Value::Null)),
+        ("f047", "complete", "wrong_type", Some(json!("true"))),
+        // complete=false with missing=[]
+        (
+            "f047",
+            "complete",
+            "opposite_inconsistent",
+            Some(json!(false)),
+        ),
     ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
-            &repo,
-            &format!("f045-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("objects");
-                }
-                Some(v) => {
-                    m.insert("objects".into(), v);
-                }
-            },
-        );
-        assert_eq!(res.err(), Some(Error::Domain), "f045:{variant}");
-        acc.pass("f045", variant);
+        let res = manifest_set(ws, &repo, &format!("{row}-{variant}"), field, val);
+        assert_eq!(res.err(), Some(Error::Domain), "{row}:{variant}");
     }
 
-    // f046 missing (9) & f047 complete (5)
-    acc.pass("f046", "empty");
-    acc.pass("f047", "valid");
-    // Real partial backup: physically remove attachment object, declare its digest in missing[], complete=false.
+    // f046 missing & f047 complete. Real partial backup: physically remove the
+    // attachment object, declare its digest in missing[], complete=false.
     let att_digest = sha(b"att1");
-    let partial_bk =
-        mutate_backup_manifest(fx.ws.path(), &repo, "f046-partial-valid", |m, snap| {
-            fs::remove_file(snap.join("objects").join(&att_digest)).unwrap();
-            m.insert("missing".into(), json!([att_digest]));
-            m.insert("complete".into(), json!(false));
-        })
-        .expect("valid partial backup must open");
+    let partial_bk = mutate_backup_manifest(ws, &repo, "f046-partial-valid", None, |m, snap| {
+        fs::remove_file(snap.join("objects").join(&att_digest)).unwrap();
+        m.insert("missing".into(), json!([att_digest]));
+        m.insert("complete".into(), json!(false));
+    })
+    .expect("valid partial backup must open");
     assert!(
         !partial_bk.manifest().complete
             && partial_bk.manifest().missing == vec![att_digest.clone()]
@@ -2808,17 +1876,14 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         p.read_backup(&partial_bk, &r1.source_id, true).err(),
         Some(Error::MissingObject)
     );
-    acc.pass("f046", "valid");
 
-    // nonempty_complete: missing=[att_digest] with complete=true must be rejected!
-    let res_nc =
-        mutate_backup_manifest(fx.ws.path(), &repo, "f046-nonempty-complete", |m, snap| {
-            fs::remove_file(snap.join("objects").join(&att_digest)).unwrap();
-            m.insert("missing".into(), json!([att_digest]));
-            m.insert("complete".into(), json!(true));
-        });
+    // nonempty_complete: missing=[att_digest] with complete=true must be rejected.
+    let res_nc = mutate_backup_manifest(ws, &repo, "f046-nonempty-complete", None, |m, snap| {
+        fs::remove_file(snap.join("objects").join(&att_digest)).unwrap();
+        m.insert("missing".into(), json!([att_digest]));
+        m.insert("complete".into(), json!(true));
+    });
     assert_eq!(res_nc.err(), Some(Error::Domain), "f046:nonempty_complete");
-    acc.pass("f046", "nonempty_complete");
 
     for (variant, val) in [
         ("missing", None),
@@ -2828,49 +1893,15 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         ("cross_domain_member", Some(json!([sha(b"other")]))),
         ("dangling_member", Some(json!([flip_last(&att_digest)]))),
     ] {
-        let res =
-            mutate_backup_manifest(fx.ws.path(), &repo, &format!("f046-{variant}"), |m, _| {
-                match val {
-                    None => {
-                        m.remove("missing");
-                    }
-                    Some(v) => {
-                        m.insert("missing".into(), v);
-                    }
-                }
-                if matches!(variant, "cross_domain_member" | "dangling_member") {
-                    m.insert("complete".into(), json!(false));
-                }
-            });
+        let res = mutate_backup_manifest(ws, &repo, &format!("f046-{variant}"), None, |m, _| {
+            set_field(m, "missing", val);
+            if matches!(variant, "cross_domain_member" | "dangling_member") {
+                m.insert("complete".into(), json!(false));
+            }
+        });
         assert!(res.is_err(), "f046:{variant}");
-        acc.pass("f046", variant);
     }
-
-    // f047 complete: missing, null, wrong_type, opposite_inconsistent (complete=false with missing=[])
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("true"))),
-        ("opposite_inconsistent", Some(json!(false))),
-    ] {
-        let res = mutate_backup_manifest(
-            fx.ws.path(),
-            &repo,
-            &format!("f047-{variant}"),
-            |m, _| match val {
-                None => {
-                    m.remove("complete");
-                }
-                Some(v) => {
-                    m.insert("complete".into(), v);
-                }
-            },
-        );
-        assert_eq!(res.err(), Some(Error::Domain), "f047:{variant}");
-        acc.pass("f047", variant);
-    }
-
-    acc.finish("f036_f047_backup", 36, 47, 107);
+    assert!(Backup::open(&repo).is_ok(), "original repo untouched");
 }
 
 // ------------------------------------------------ Input & Call storage identities

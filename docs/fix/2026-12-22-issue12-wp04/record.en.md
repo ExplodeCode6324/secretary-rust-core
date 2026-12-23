@@ -4,6 +4,57 @@
 
 ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28), `codex/issue12-wp04-demo` → `main`, base `42c46173ceddddb5a496101472add7c4731b9b63`.
 
+<a name="tier-10"></a>
+
+## 2026-12-23 · Risk-based testing enters the workflow
+
+[Assertion mapping and evidence limits](testing-map.md)
+
+**Master’s decision.** [Risk-based testing](../../../workflows/testing.md) applies to this and future work packages without individual issue adoption. This ends the #12-only scope of the [earlier trial](#decisions-07). Test authors first classify consequences as R0 inviolable requirements, R1 business correctness or R2 supporting behavior, then choose evidence. Internal invalid states that safe Rust cannot represent share a type argument with construction routes and invalidation conditions. Existing tables index risks and controls. Per-row naming, fixed counts and blanket statement or condition thresholds retire. Explicit contracts, forbidden effects, fault timing and mandatory actual runs remain binding.
+
+[Host field assignment](../../architecture/contracts/fields-store.en.md#host-field-assignment) continues. Code supplies derivable values and minimizes field names required from the model. WP04 checks host assignments and forged text. It has no live model entry point. When one exists, assess actual encoded requests, controlled response replays and autonomous model behavior separately.
+
+**[Delta plan](plan-testing.en.md) and roles.** Codex assigns packages to subagents and checks delivery. Master designated Claude Code as the separate test author for this round, with the Gemini app CLI on quota exhaustion and the app UI if the CLI is incompatible. An independent implementer supplies minimal `cfg(test)` hooks. One integrator applies the changes serially. Under the [review workflow](../../../workflows/review.md), Claude Code advises in a separate read-only session with its authorship disclosed to local agy and no independent approval authority. agy saves its own preliminary verdict before checking each advisory point.
+
+**Baseline.** [`77a763c8de8e3656dfb144f9adea941e53539c6d`](https://github.com/ExplodeCode6324/secretary-rust-core/commit/77a763c8de8e3656dfb144f9adea941e53539c6d) passed independent review. Local and [both CI platforms](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51282251455) each passed 1,709 cases (1,701 library and eight integration). LF counts in Rust files were 11,123 production lines and 61,534 test lines, including 13,178 lines and 340 registered names across four field suites. The two focus lists cover 113 distinct library tests, with integration counted separately. Earlier condition IDs belong to `0db6039` only. New checks do not backfill those measurements.
+
+**Plan review.** Local agy statically inspected the bilingual plan, workflows, acceptance entries, CI and affected code. The digests below identify the material manifests by SHA-256. No tests or CI ran at the planning stage.
+
+- v1 `1378b8bc6ad6b76af67bfc2e525706fb092def8da0060cc4781de99e9be01640`, `CHANGES_REQUIRED`. Four revisions covered CI registration and reopen filters, policy scope and field ownership, prerequisite hooks for two timing windows, and d04 architecture checks and mutation detection.
+- v2 `92a687149c35702ae31992e0e6ba0185e8e1332e708f2c1549ed0c6ae1a3f655`, `PASS_PENDING_CI`. The plan addresses all four. Map each merged critical assertion and verify each merged risk class and both outcomes of each of three predicates with single mutations in disposable copies. Check initial and continued reads separately for 6741 and 6742. For 7720 check both rotation and shutdown. Ordinary event gap recovery cannot stand in for finalization. Missing evidence for critical invariants or business correctness blocks approval. If an attempted observation window demonstrably lacks a dependency, keep that gap `UNKNOWN`, record risk, ownership and retest conditions for independent review and Master’s decision. Responsibility stays with #12 pending separate transfer instructions at merge.
+
+**First integrated roster.** Execution file manifest SHA-256 `8f72b4c145a1fe7e64a77a9884eed745307db10461bacd4c9f9048af8e6b79eb`. Of 1,709 prior names, 1,662 remain, 46 merge and one bookkeeping case retires. Two host-assignment and six timing registrations bring the total to 1,670. Reopen 36, regular 1,464, integration eight, same-disk pressure 157, lock loss five. All 113 focus and eight integration names remain. No retained case changed groups. The four field suites fell to 10,123 lines (−3,055). Timing cases and wiring added 602 + 5 lines for 59,086 test lines overall (−2,448). The 41 additional lines in `src/` are test-only, bringing the total to 11,164. Registration establishes discovery only.
+
+**Implementation and first failure.** Claude Code froze expectations in three isolated copies before writing the A/B, C/D and trace timing tests. No fallback was used. The first strict A/B Clippy check (`ab-pre01`) reported two `type_complexity` errors. Retaining the first failure, the author introduced `IdRow` and `Tampered`. Strict checks and 19/19 targeted cases passed in `ab-pre02`. Comparison added the f031 source-ID-only swap on identical bytes, f074 cursor issuance after granting and before withdrawal, and f144 checks before the first write and upon withdrawal outside the filter. The host-assignment check requires actual transaction rows in the authorized view to prevent a vacuous pass.
+
+**Local integration snapshot.** `full-pre01` passed formatting, ordinary build, test compilation, strict all-target Clippy, [registration and grouping](../../../tests/README.md) on macOS arm64 with Rust 1.97.1. All 1,670 cases above passed, zero ignored, zero doc tests. Disposable domains only. Interruption used SIGKILL. Physical power loss and live models were untested. Evidence and initial failures were retained. The dedicated build directory was removed after checking the output manifest, SHA-256 `ed9fa6ec6699171d18d17c64dde9bbbd492429218091c8ba23c280fa78c574b8`. These results bind to the execution file manifest. The candidate commit requires separate validation.
+
+**All three timing predicates have direct witnesses.** The [dedicated tests](../../../tests/unit/rotation_windows.rs) controlled real volumes and queues with test-only synchronization. For 6741 and 6742, eleven variants each on initial and continued reads checked retry counts, targets and integrity. Failed initial proof returned no rows and reported loss. Failed continuation required resync. Subsequent observation and business writes succeeded. For 7720 both rotation and shutdown exercised successful and failed final gap writes. Only success acknowledged and sealed. Failure recorded loss and impairment without a clean seal. Recovery enabled another rotation. Reopening after shutdown verified the unconfirmed flag and a subsequent append. No transfer is needed for these three. Independent effects of count versus digest under truncation, clearing internal attempts during failed initial reads and abandonment at shutdown remain unproven.
+
+**Other limits.** a06 verified missing-table refusal. In-place repair of an existing store remains unproven. b25 lacks a real CAS reclamation or protection-loss trigger. WAL reclamation and cursor invalidation are adjacent controls only. b16.1 single-variable isolation remains `UNKNOWN` because withdrawal capability is checked first. These historical gaps have not transferred.
+
+**Isolated mutation checks.** The execution file manifests for `mutab01`, `mutcd01`, `muttrace01` and `mutextra01` match `full-pre01`. Each group ran one exact test name three times. The original passed, a single fault triggered a panic at the intended assertion, and the restored version passed. All 144 runs matched expectations. Groups count test–mutation pairs. One source change can exercise several entry points. Results apply only to these selected risks.
+
+| Scope | Detected / planned groups | Distinct source changes | Distinct full test names |
+| --- | ---: | ---: | ---: |
+| Fields A | 8/8 | 8 | 6 |
+| Fields B | 6/6 | 6 | 4 |
+| Fields C | 7/7 | 7 | 7 |
+| Fields D | 11/11 | 11 | 10 |
+| Trace timing | 16/16 | 10 | 6 |
+| Total | 48/48 | 42 | 33 |
+
+- Removing the inventory check let a swapped source with identical bytes through, caught by f031. Omitting visibility checks made f074 return `ResyncRequired` where `Denied` was required and let f144 reuse a watermark after withdrawal outside the filter. The host assignment check caught a call attributed to Master where Environment was required.
+- At both initial and continued reads, 6741 and 6742 caught suppressed legal retries and forbidden retries. At both rotation and shutdown, 7720 caught incorrect handling of successful and failed gap writes. Further checks detected omissions of the previous-volume link, prefix digest, success acknowledgment and missing-sequence update.
+
+Aggregate SHA-256 digests are `35683869c92bbfa6946c259eef912932488d83b7baa9bcbe3635c973fb45b058` for `mutations.tsv` and `01c3041f5bfa6e7d424ba7e7d052591d8a3c77070e2ae5f8766134f8c2b0622e` for `runs.sha256`. All mutations were confined to disposable copies.
+
+**Progress.** Local snapshot and targeted mutation checks are complete. Exact candidate retesting, independent review, both CI platforms and Master’s final review remain pending. See [PR #28](https://github.com/ExplodeCode6324/secretary-rust-core/pull/28) for subsequent results.
+
+---
+
+The historical entries below preserve the trial scope and untested conditions at each revision.
+
 <a name="layout-09"></a>
 
 ## 2026-12-23 · Centralizing Rust tests
@@ -14,8 +65,8 @@ ExplodeCode6324/secretary-rust-core, [PR #28](https://github.com/ExplodeCode6324
 
 **Three unobserved conditions remain with [WP04-C](../../architecture/acceptance/decisions/WP04-C.en.md) in #12.** Review item 3 retained `UNKNOWN`. The following source checks concern evidence availability and continuity. They do not decide business commits or authorization. The reviewer accepted that residual risk. At the time of checking, [#17](https://github.com/ExplodeCode6324/secretary-rust-core/issues/17) and [#24](https://github.com/ExplodeCode6324/secretary-rust-core/issues/24) covered related system checks but had no recorded handoff of these three sites.
 
-- [6741 and 6742](../../../src/trace/volume.rs#L398) concern a volume sealed and renamed between listing and opening. Only a `NotFound` error on a name ending in `.open.trace` permits retrying the sealed volume for the same boot and sequence. Chain and prefix checks still apply. Failed proof clears initial results and marks discontinuity, or requires resynchronization on continuation.
-- [7720](../../../src/trace.rs#L838) concerns pending loss when the writer is still unimpaired and the next task is shutdown or rotation. Success acknowledges the gap frame. Failure abandons the volume, records missing evidence and marks impairment, preventing a clean seal. Neither outcome was directly observed in that window.
+- [6741 and 6742](https://github.com/ExplodeCode6324/secretary-rust-core/blob/0db60396d5186ac5e630389ebb9367b64003bede/src/trace/volume.rs#L398) concern a volume sealed and renamed between listing and opening. Only a `NotFound` error on a name ending in `.open.trace` permits retrying the sealed volume for the same boot and sequence. Chain and prefix checks still apply. Failed proof clears initial results and marks discontinuity, or requires resynchronization on continuation.
+- [7720](https://github.com/ExplodeCode6324/secretary-rust-core/blob/0db60396d5186ac5e630389ebb9367b64003bede/src/trace.rs#L838) concerns pending loss when the writer is still unimpaired and the next task is shutdown or rotation. Success acknowledges the gap frame. Failure abandons the volume, records missing evidence and marks impairment, preventing a clean seal. Neither outcome was directly observed in that window.
 
 **Plan and execution.** Master requested one test directory. The executor moved 19 library test modules and two helpers to `tests/unit/`, keeping `cfg(test)` and full module names in `src/lib.rs`. Three Claude Code public API suites now live at the top level of [tests](../../../tests/README.md) for Cargo discovery. Claude Code handled test-side path and check changes. [CI](../../../.github/workflows/rust.yml) checks registration and groups. Historical records retain paths from their original commits.
 

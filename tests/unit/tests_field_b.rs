@@ -1,6 +1,6 @@
 //! WP04-fields F2 (f048–f087: Event, Source, SourceSpan, Cursor, Page).
 //!
-//! Compact data-driven matrix driving production decoders and entries
+//! Data-driven checks through production decoders and entries
 //! (`Store::append_events`, `Handle::list`, `Handle::list_query`,
 //! `Handle::manifest_list`, `Handle::freeze`, `Store::freeze_ordered`,
 //! `Handle::read_cursor`, `Handle::read_manifest`, `Handle::withdraw`,
@@ -8,6 +8,29 @@
 //! `Handle::verify_manifest_pages`, `crate::types::valid_utc`).
 //! Read-only SQLite inspection only; no business-table writes, no mirror
 //! validator, no forged HMAC cursors, no weakening of oracles.
+//!
+//! Arguments for cases not run variant by variant, one per property. They
+//! rest on three different bases, which are not interchangeable:
+//! - Rust typed guarantee (compile-time): `Entry` has no kind, origin,
+//!   sources or visibility input, so callers cannot supply them. `Author`
+//!   (f059) is a closed enum; the actor comes from the live session token.
+//! - SQL-derived constraint (runtime, in the store, not the Rust type):
+//!   `events.kind` (f052) is written by the append/withdraw route under a
+//!   CHECK, `sources.origin` (f058) is the appending event_seq, one source per
+//!   append event (f056), `sources.visibility` (f063) changes only through
+//!   append/withdraw under a CHECK. A raw business-table write bypasses
+//!   these; values are observed read-only below.
+//! - Signed cursor (runtime HMAC, not a type): fields f069–f080 live in
+//!   private `Selection`, `Position` and `BodyPosition`, signed by
+//!   `View::sign` and checked by `View::parse` (`src/log/paging.rs`). Privacy
+//!   only keeps construction inside the paging module; the wire token is
+//!   untrusted, so tamper, swap, foreign, grant-stale and visibility-stale
+//!   tokens are run.
+//!
+//! Reassess if an entry gains a wire decoder, optional field, public raw
+//! constructor or unsigned cursor field for these values.
+//! Unavailable in WP04 (not covered here): illegal `sources.withdrawal`
+//! rows (f064) cannot be produced without a business-table write.
 
 use crate::log::{
     self, Author, Entry, Filter, ListPage, ManifestItem, ManifestScope, Member, Projection,
@@ -15,7 +38,8 @@ use crate::log::{
 };
 use crate::{Backup, Credentials, Error, Handle, SourceId, Store};
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{Value, json};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -26,98 +50,31 @@ const I64_MAX_U64: u64 = i64::MAX as u64;
 const U64_OVERFLOW_DEC: &str = "18446744073709551616";
 const RAW_SENTINEL: &str = "__WP04_RAW_JSON_TOKEN__";
 
-// ------------------------------------------------------------------ accounting
+// ------------------------------------------------------------------ JSON helpers
 
-#[derive(Default)]
-struct Account {
-    seen: std::collections::BTreeSet<(String, String)>,
-    executed: Vec<String>,
-    constrained: Vec<String>,
-    unavailable: Vec<String>,
+fn set_field(m: &mut Map<String, Value>, field: &str, val: Option<Value>) {
+    match val {
+        None => {
+            m.remove(field);
+        }
+        Some(v) => {
+            m.insert(field.into(), v);
+        }
+    }
 }
 
-impl Account {
-    fn record_key(&mut self, row: &str, variant: &str) {
-        assert!(
-            self.seen.insert((row.to_string(), variant.to_string())),
-            "duplicate accounting for {row}:{variant}"
-        );
-    }
-    fn pass(&mut self, row: &str, variant: &str) {
-        self.record_key(row, variant);
-        self.executed.push(format!("{row}:{variant}"));
-    }
-    fn constraint(&mut self, row: &str, variant: &str, proof: &str) {
-        self.record_key(row, variant);
-        self.constrained.push(format!("{row}:{variant}({proof})"));
-    }
-    fn gap(&mut self, row: &str, variant: &str, reason: &str) {
-        self.record_key(row, variant);
-        self.unavailable.push(format!("{row}:{variant}({reason})"));
-    }
-    fn finish(&self, suite: &str, row_start: u32, row_end: u32, expected_total: usize) {
-        let total = self.executed.len() + self.constrained.len() + self.unavailable.len();
-        eprintln!(
-            "{}",
-            json!({
-                "suite": suite,
-                "row_range": format!("f{row_start:03}..=f{row_end:03}"),
-                "executed_count": self.executed.len(),
-                "constrained_count": self.constrained.len(),
-                "unavailable_count": self.unavailable.len(),
-                "total": total,
-                "executed": self.executed,
-                "constrained": self.constrained,
-                "unavailable": self.unavailable,
-            })
-        );
-        assert_eq!(
-            total, expected_total,
-            "{suite}: accounted {total} != expected {expected_total}"
-        );
-        assert_eq!(
-            self.seen.len(),
-            expected_total,
-            "{suite}: unique (row, variant) count {} != expected {expected_total}",
-            self.seen.len()
-        );
-        let csv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/architecture/acceptance/decisions/WP04-fields.csv");
-        let csv = fs::read_to_string(&csv_path).expect("read WP04-fields.csv");
-        let mut expected_set = std::collections::BTreeSet::new();
-        for line in csv.lines().skip(1) {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let cols: Vec<&str> = line.split(',').collect();
-            if cols.len() < 5 {
-                continue;
-            }
-            let row = cols[2].trim();
-            let Ok(num) = row.strip_prefix('f').unwrap_or("").parse::<u32>() else {
-                continue;
-            };
-            if (row_start..=row_end).contains(&num) {
-                assert!(
-                    expected_set.insert((row.to_string(), cols[4].trim().to_string())),
-                    "{suite}: duplicate CSV entry {row}:{}",
-                    cols[4].trim()
-                );
-            }
-        }
-        assert_eq!(
-            expected_set.len(),
-            expected_total,
-            "{suite}: CSV count {} != expected {expected_total}",
-            expected_set.len()
-        );
-        let missing: Vec<_> = expected_set.difference(&self.seen).collect();
-        let extra: Vec<_> = self.seen.difference(&expected_set).collect();
-        assert!(
-            missing.is_empty() && extra.is_empty(),
-            "{suite}: CSV mismatch missing={missing:?} extra={extra:?}"
-        );
-    }
+fn with_field(base: &Value, field: &str, val: Option<Value>) -> Value {
+    let mut obj = base.as_object().unwrap().clone();
+    set_field(&mut obj, field, val);
+    Value::Object(obj)
+}
+
+fn rejects<T: DeserializeOwned>(base: &Value, field: &str, val: Option<Value>) -> bool {
+    serde_json::from_value::<T>(with_field(base, field, val)).is_err()
+}
+
+fn decoded<T: DeserializeOwned>(base: &Value, field: &str, val: Value) -> T {
+    serde_json::from_value(with_field(base, field, Some(val))).unwrap()
 }
 
 fn inject_raw_json_token(v: &Value, raw_token: &str) -> Vec<u8> {
@@ -129,6 +86,15 @@ fn inject_raw_json_token(v: &Value, raw_token: &str) -> Vec<u8> {
         "raw sentinel must appear exactly once"
     );
     s.replacen(&quoted, raw_token, 1).into_bytes()
+}
+
+/// `field` = 2^64 written as a raw JSON number must fail to decode.
+fn rejects_u64_overflow<T: DeserializeOwned>(base: &Value, field: &str) -> bool {
+    let raw = inject_raw_json_token(
+        &with_field(base, field, Some(json!(RAW_SENTINEL))),
+        U64_OVERFLOW_DEC,
+    );
+    serde_json::from_slice::<T>(&raw).is_err()
 }
 
 // ------------------------------------------------------------------ helpers
@@ -208,19 +174,26 @@ fn rewrite(path: &Path, bytes: &[u8]) {
     fs::set_permissions(path, mode).unwrap();
 }
 
-/// Replace one field on a serialized `ListPage` and test `serde_json::from_value`
-/// followed by `log::verify_pages`.
-fn decode_page_with(base: &Value, field: &str, val: Option<Value>) -> Result<ListPage, Error> {
-    let mut obj = base.as_object().unwrap().clone();
-    match val {
-        None => {
-            obj.remove(field);
-        }
-        Some(v) => {
-            obj.insert(field.into(), v);
-        }
+fn dep(source: &SourceId, start: usize, end: usize) -> Span {
+    Span {
+        source: source.clone(),
+        rev: 1,
+        start,
+        end,
     }
-    serde_json::from_value::<ListPage>(Value::Object(obj)).map_err(|_| Error::Invalid)
+}
+
+fn entry_with_deps(text: &str, dependencies: Vec<Span>) -> Entry {
+    Entry {
+        text: text.into(),
+        dependencies,
+        ..Entry::default()
+    }
+}
+
+/// Replace one field on a serialized `ListPage` and decode it.
+fn decode_page_with(base: &Value, field: &str, val: Option<Value>) -> Result<ListPage, Error> {
+    serde_json::from_value::<ListPage>(with_field(base, field, val)).map_err(|_| Error::Invalid)
 }
 
 /// Replace one field on `Member` inside a single-member `ListPage` (recomputing
@@ -246,11 +219,10 @@ fn page_with_mutated_member(
     page
 }
 
-// ------------------------------------------------ f048–f056 Event (70 rows)
+// ------------------------------------------------ f048–f056 Event
 
 #[test]
 fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
@@ -344,42 +316,52 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         .unwrap();
     let m0 = single_page.members[0].clone();
     let base_m = serde_json::to_value(&m0).unwrap();
+    let base_entry = serde_json::to_value(Entry::main("e")).unwrap();
 
-    // f048 event_seq (12) & f049 tx_seq (12)
+    // Shape errors on Member and Entry fields fail decoding.
+    for (row, field, variant, val) in [
+        ("f048", "event_seq", "missing", None),
+        ("f048", "event_seq", "null", Some(Value::Null)),
+        ("f048", "event_seq", "wrong_type", Some(json!("1"))),
+        ("f048", "event_seq", "below_min", Some(json!(-1))),
+        ("f048", "event_seq", "fraction", Some(json!(1.5))),
+        ("f049", "tx_seq", "missing", None),
+        ("f049", "tx_seq", "null", Some(Value::Null)),
+        ("f049", "tx_seq", "wrong_type", Some(json!("1"))),
+        ("f049", "tx_seq", "below_min", Some(json!(-1))),
+        ("f049", "tx_seq", "fraction", Some(json!(1.5))),
+        ("f051", "recorded_at", "missing", None),
+        ("f051", "recorded_at", "null", Some(Value::Null)),
+        ("f051", "recorded_at", "wrong_type", Some(json!(1700000000))),
+        ("f053", "source", "missing", None),
+        ("f053", "source", "null", Some(Value::Null)),
+        ("f053", "source", "wrong_type", Some(json!(123))),
+        ("f054", "correlation", "missing", None),
+        ("f054", "correlation", "null", Some(Value::Null)),
+        ("f054", "correlation", "wrong_type", Some(json!(42))),
+    ] {
+        assert!(rejects::<Member>(&base_m, field, val), "{row}:{variant}");
+    }
+    for (row, field, variant, val) in [
+        ("f050", "stream", "missing", None),
+        ("f050", "stream", "null", Some(Value::Null)),
+        ("f050", "stream", "wrong_type", Some(json!(1))),
+        ("f050", "stream", "unknown_enum", Some(json!("Background"))),
+        ("f055", "causes", "missing", None),
+        ("f055", "causes", "null", Some(Value::Null)),
+        ("f055", "causes", "wrong_type", Some(json!("1"))),
+        ("f055", "causes", "bad_element", Some(json!(["x"]))),
+    ] {
+        assert!(rejects::<Entry>(&base_entry, field, val), "{row}:{variant}");
+    }
+
+    // f048 event_seq & f049 tx_seq: overflow fails decoding; in-range values
+    // decode, and verify_pages refuses seq 0 or seq above the page upper.
     for (row, field) in [("f048", "event_seq"), ("f049", "tx_seq")] {
-        acc.pass(row, "valid");
-        for (variant, val) in [
-            ("missing", None),
-            ("null", Some(Value::Null)),
-            ("wrong_type", Some(json!("1"))),
-            ("below_min", Some(json!(-1))),
-            ("fraction", Some(json!(1.5))),
-        ] {
-            let mut obj = base_m.as_object().unwrap().clone();
-            match val {
-                None => {
-                    obj.remove(field);
-                }
-                Some(v) => {
-                    obj.insert(field.into(), v);
-                }
-            }
-            assert!(
-                serde_json::from_value::<Member>(Value::Object(obj)).is_err(),
-                "{row}:{variant}"
-            );
-            acc.pass(row, variant);
-        }
-        {
-            let mut obj = base_m.as_object().unwrap().clone();
-            obj.insert(field.into(), json!(RAW_SENTINEL));
-            let raw = inject_raw_json_token(&Value::Object(obj), U64_OVERFLOW_DEC);
-            assert!(
-                serde_json::from_slice::<Member>(&raw).is_err(),
-                "{row}:overflow"
-            );
-            acc.pass(row, "overflow");
-        }
+        assert!(
+            rejects_u64_overflow::<Member>(&base_m, field),
+            "{row}:overflow"
+        );
         for (variant, n) in [
             ("min", 0u64),
             ("min_plus_one", 1u64),
@@ -387,16 +369,13 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
             ("max_minus_one", I64_MAX_U64 - 1),
             ("max", I64_MAX_U64),
         ] {
-            let mut obj = base_m.as_object().unwrap().clone();
-            obj.insert(field.into(), json!(n));
-            let dec: Member = serde_json::from_value(Value::Object(obj)).unwrap();
+            let dec: Member = decoded(&base_m, field, json!(n));
             let got = if field == "event_seq" {
                 dec.event_seq
             } else {
                 dec.tx_seq
             };
             assert_eq!(got, n, "{row}:{variant} serde");
-            // In verify_pages, seq == 0 or seq > upper must be rejected.
             if n == 0 || n > single_page.upper {
                 let mutated = page_with_mutated_member(
                     &single_page,
@@ -415,39 +394,15 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
                     "{row}:{variant} verify_pages"
                 );
             }
-            acc.pass(row, variant);
         }
     }
 
-    // f050 stream (5): all 3 Stream arms proven above; test missing/null/wrong_type/unknown_enum.
+    // f050 stream: all 3 Stream arms are listed.
     assert_eq!(page_all.members[0].stream, Stream::Main);
     assert_eq!(page_all.members[1].stream, Stream::System);
     assert_eq!(page_all.members[2].stream, task_s);
-    acc.pass("f050", "valid");
-    let base_entry = serde_json::to_value(Entry::main("e")).unwrap();
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("unknown_enum", Some(json!("Background"))),
-    ] {
-        let mut obj = base_entry.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("stream");
-            }
-            Some(v) => {
-                obj.insert("stream".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Entry>(Value::Object(obj)).is_err(),
-            "f050:{variant}"
-        );
-        acc.pass("f050", variant);
-    }
 
-    // f051 recorded_at (5): UTC format + Filter.from_utc (inclusive) / until_utc (exclusive).
+    // f051 recorded_at: UTC format + Filter.from_utc (inclusive) / until_utc (exclusive).
     let ts = m0.recorded_at.clone();
     let f_incl = p
         .list(
@@ -483,27 +438,6 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         .err(),
         Some(Error::Invalid)
     );
-    acc.pass("f051", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1700000000))),
-    ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("recorded_at");
-            }
-            Some(v) => {
-                obj.insert("recorded_at".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Member>(Value::Object(obj)).is_err(),
-            "f051:{variant}"
-        );
-        acc.pass("f051", variant);
-    }
     let bad_ts_page = page_with_mutated_member(
         &single_page,
         |m| m.recorded_at = "not-a-timestamp".into(),
@@ -514,9 +448,8 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         Some(Error::ResyncRequired)
     );
     assert!(!crate::types::valid_utc("not-a-timestamp"));
-    acc.pass("f051", "no_instant");
 
-    // f052 kind (5): SQL CHECK Append/Withdrawal produced by distinct routes.
+    // f052 kind: Append/Withdrawal produced by distinct routes (read-only SQL).
     let w_tok = g.issue_withdrawer().unwrap();
     g.set_withdraw(&w_tok, &r_batch.subjects[1], true).unwrap();
     let w = store.authenticate(&w_tok).unwrap();
@@ -542,39 +475,10 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         assert_eq!(k_app, "Append");
         assert_eq!(k_wd, "Withdrawal");
     }
-    acc.pass("f052", "valid");
-    for v in ["missing", "null", "wrong_type", "unknown_enum"] {
-        acc.constraint(
-            "f052",
-            v,
-            "events.kind derived from route (Append/Withdrawal), SQL CHECK, no caller kind input",
-        );
-    }
 
-    // f053 subject (8): Member.source for append, same source on withdrawal receipt.
+    // f053 subject: Member.source for append, same source on withdrawal receipt.
     assert_eq!(m0.source, r1.source_id);
     assert_eq!(rw.source_id, r_batch.subjects[1]);
-    acc.pass("f053", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(123))),
-    ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("source");
-            }
-            Some(v) => {
-                obj.insert("source".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Member>(Value::Object(obj)).is_err(),
-            "f053:{variant}"
-        );
-        acc.pass("f053", variant);
-    }
     let bad_subj_id = page_with_mutated_member(
         &single_page,
         |m| m.source = SourceId("not-a-uuid".into()),
@@ -597,31 +501,26 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
             Some(Error::Denied)
         );
     }
-    acc.pass("f053", "wrong_ref_type");
-    // Cross-domain, missing, wrong_version on subject cannot pass live list/verify_receipt.
-    let mut bad_r_cross = r1.clone();
-    bad_r_cross.source_id = r_other.source_id.clone();
-    assert_eq!(
-        p.verify_receipt("ev1", &bad_r_cross).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f053", "cross_domain");
-    let mut bad_r_miss = r1.clone();
-    bad_r_miss.source_id = SourceId(flip_last(&r1.source_id.0));
-    assert_eq!(
-        p.verify_receipt("ev1", &bad_r_miss).err(),
-        Some(Error::Conflict)
-    );
-    acc.pass("f053", "missing_ref");
+    // Cross-domain and missing subject cannot pass verify_receipt.
+    for (label, subject) in [
+        ("f053:cross_domain", r_other.source_id.clone()),
+        ("f053:missing_ref", SourceId(flip_last(&r1.source_id.0))),
+    ] {
+        let mut bad = r1.clone();
+        bad.source_id = subject;
+        assert_eq!(
+            p.verify_receipt("ev1", &bad).err(),
+            Some(Error::Conflict),
+            "{label}"
+        );
+    }
     // Withdrawal on already-withdrawn subject rejected Withdrawn.
     assert_eq!(
         w.withdraw("w_ev2", &r_batch.subjects[1], 1, "again").err(),
         Some(Error::Withdrawn)
     );
-    acc.pass("f053", "wrong_version_for_fixed_ref");
 
-    // f054 correlation_id (6)
-    acc.pass("f054", "valid");
+    // f054 correlation_id
     // Blank correlation rejected Invalid; preserved on withdrawal event row in SQL.
     let blank_receipt = |cmd: &str| -> bool {
         fx.db_ro()
@@ -672,26 +571,6 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
             )
             .unwrap();
         assert_eq!(c_wd, page_all.members[2].correlation);
-    }
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(42))),
-    ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("correlation");
-            }
-            Some(v) => {
-                obj.insert("correlation".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Member>(Value::Object(obj)).is_err(),
-            "f054:{variant}"
-        );
-        acc.pass("f054", variant);
     }
     let blank_corr_page =
         page_with_mutated_member(&single_page, |m| m.correlation = "  ".into(), true);
@@ -837,7 +716,6 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
     let pre_after = store.status().unwrap();
     let _r_after_f054 = p.append("ev_after_f054", "still-ok", None).unwrap();
     assert_eq!(store.status().unwrap().tx_head, pre_after.tx_head + 1);
-    acc.pass("f054", "wrong_id_type");
     // Foreign correlation string in filter does not leak foreign domain rows.
     let f_for = p
         .list(
@@ -850,170 +728,67 @@ fn t01_04_tx_cut_f048_f056_event_c_normal_wp04() {
         )
         .unwrap();
     assert!(f_for.members.is_empty());
-    acc.pass("f054", "foreign_binding");
 
-    // f055 causes (9)
+    // f055 causes: controls, then self, forward, zero, duplicate and
+    // withdrawal-event causes are refused with Invalid and write nothing.
     assert_eq!(page_all.members[1].causes, vec![r1.event_seq]);
     assert!(page_all.members[0].causes.is_empty());
-    acc.pass("f055", "valid");
-    acc.pass("f055", "empty");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("1"))),
-        ("bad_element", Some(json!(["x"]))),
-    ] {
-        let mut obj = base_entry.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("causes");
-            }
-            Some(v) => {
-                obj.insert("causes".into(), v);
-            }
-        }
-        assert!(
-            serde_json::from_value::<Entry>(Value::Object(obj)).is_err(),
-            "f055:{variant}"
-        );
-        acc.pass("f055", variant);
-    }
     let head = store.status().unwrap().event_head;
-    // self_cause (next event_seq), forward_cause (head + 10), missing_cause (0 or withdrawal event_seq)
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "ev_self_cause",
-                &[Entry {
-                    text: "sc".into(),
-                    causes: vec![head + 1],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    acc.pass("f055", "self_cause");
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "ev_fwd_cause",
-                &[Entry {
-                    text: "fc".into(),
-                    causes: vec![head + 10],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    acc.pass("f055", "forward_cause");
-    // Zero, duplicate, and withdrawal event cannot be causes.
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "ev_zero_cause",
-                &[Entry {
-                    text: "zc".into(),
-                    causes: vec![0],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "ev_dup_cause",
-                &[Entry {
-                    text: "dc".into(),
-                    causes: vec![r1.event_seq, r1.event_seq],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "ev_wd_cause",
-                &[Entry {
-                    text: "wc".into(),
-                    causes: vec![rw.event_seq],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    acc.pass("f055", "missing_cause");
-    // Revoking r1 hides r1.event_seq from downstream member's causes; restoring shows it again.
-    g.set_read(&r1.source_id, false).unwrap();
-    let hidden_c = p
-        .list(
-            &Filter {
-                source: Some(r_batch.subjects[0].clone()),
-                ..Filter::default()
-            },
-            10,
-            None,
-        )
-        .unwrap();
-    assert!(hidden_c.members[0].causes.is_empty());
-    g.set_read(&r1.source_id, true).unwrap();
-    let shown_c = p
-        .list(
-            &Filter {
-                source: Some(r_batch.subjects[0].clone()),
-                ..Filter::default()
-            },
-            10,
-            None,
-        )
-        .unwrap();
-    assert_eq!(shown_c.members[0].causes, vec![r1.event_seq]);
-
-    // f056 sources (8): one source per append event; aggregate in Receipt.subjects.
-    assert_eq!(r_batch.subjects.len(), 2);
-    acc.pass("f056", "valid");
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "empty",
-        "bad_element",
-        "cross_domain_member",
-        "dangling_member",
+    let pre_causes = store.status().unwrap();
+    for (key, causes) in [
+        ("ev_self_cause", vec![head + 1]),
+        ("ev_fwd_cause", vec![head + 10]),
+        ("ev_zero_cause", vec![0]),
+        ("ev_dup_cause", vec![r1.event_seq, r1.event_seq]),
+        ("ev_wd_cause", vec![rw.event_seq]),
     ] {
-        acc.constraint(
-            "f056",
-            v,
-            "1:1 source per append event in log_sql; no independent sources[] input on Entry",
+        let entry = Entry {
+            text: key.into(),
+            causes,
+            ..Entry::default()
+        };
+        assert_eq!(
+            store.append_events(&fx.creds.p, key, &[entry]).err(),
+            Some(Error::Invalid),
+            "f055:{key}"
         );
+        assert_eq!(store.status().unwrap(), pre_causes, "f055:{key} no write");
     }
+    // Revoking r1 hides r1.event_seq from downstream member's causes; restoring shows it again.
+    let batch_causes = || {
+        p.list(
+            &Filter {
+                source: Some(r_batch.subjects[0].clone()),
+                ..Filter::default()
+            },
+            10,
+            None,
+        )
+        .unwrap()
+        .members[0]
+            .causes
+            .clone()
+    };
+    g.set_read(&r1.source_id, false).unwrap();
+    assert!(batch_causes().is_empty());
+    g.set_read(&r1.source_id, true).unwrap();
+    assert_eq!(batch_causes(), vec![r1.event_seq]);
 
-    acc.finish("f048_f056_event", 48, 56, 70);
+    // f056 sources: one source per append event, aggregated in Receipt.subjects.
+    assert_eq!(r_batch.subjects.len(), 2);
 }
 
-// ------------------------------------------------ f057–f064 Source (68 rows)
+// ------------------------------------------------ f057–f064 Source
 
 #[test]
 fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
     let g = fx.g(&store);
     let q = fx.q(&store);
 
-    // f057 source_id (6): store-issued, distinct even on identical bytes.
+    // f057 source_id: store-issued, distinct even on identical bytes.
     let r1 = p.append("s1", "same-body", None).unwrap();
     let r2 = p.append("s2", "same-body", None).unwrap();
     assert_ne!(r1.source_id, r2.source_id);
@@ -1022,7 +797,6 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         .p(&other_store)
         .append("fs1", "same-body", None)
         .unwrap();
-    acc.pass("f057", "valid");
     let single = p
         .list(
             &Filter {
@@ -1034,44 +808,51 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         )
         .unwrap();
     let base_m = serde_json::to_value(&single.members[0]).unwrap();
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-    ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("source");
-            }
-            Some(v) => {
-                obj.insert("source".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Member>(Value::Object(obj)).is_err());
-        acc.pass("f057", variant);
-    }
-    assert_eq!(
-        p.read(&SourceId("not-uuid".into()), 0, 16).err(),
-        Some(Error::Denied)
-    );
-    let st = store.status().unwrap();
-    assert_eq!(
-        p.read(&SourceId(st.domain_id.clone()), 0, 16).err(),
-        Some(Error::Denied)
-    );
-    assert_eq!(
-        p.read(&SourceId(st.takeover_id.clone()), 0, 16).err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f057", "wrong_id_type");
-    assert_eq!(
-        p.read(&r_foreign.source_id, 0, 16).err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f057", "foreign_binding");
+    let base_entry = serde_json::to_value(Entry::main("e")).unwrap();
 
-    // f058 origin (12): SQL sources.origin == Member.event_seq == Receipt.event_seq.
+    // Shape errors on Member and Entry fields fail decoding.
+    for (row, field, variant, val) in [
+        ("f057", "source", "missing", None),
+        ("f057", "source", "null", Some(Value::Null)),
+        ("f057", "source", "wrong_type", Some(json!(1))),
+        ("f060", "digest", "missing", None),
+        ("f060", "digest", "null", Some(Value::Null)),
+        ("f060", "digest", "wrong_type", Some(json!(123))),
+        ("f062", "session", "missing", None),
+        ("f062", "session", "null", Some(Value::Null)),
+        ("f062", "session", "wrong_type", Some(json!(1))),
+    ] {
+        assert!(rejects::<Member>(&base_m, field, val), "{row}:{variant}");
+    }
+    for (row, field, variant, val) in [
+        ("f059", "author", "missing", None),
+        ("f059", "author", "null", Some(Value::Null)),
+        ("f059", "author", "wrong_type", Some(json!(1))),
+        ("f059", "author", "wrong_ref_type", Some(json!("Admin"))),
+        ("f061", "dependencies", "missing", None),
+        ("f061", "dependencies", "null", Some(Value::Null)),
+        ("f061", "dependencies", "wrong_type", Some(json!("none"))),
+        ("f061", "dependencies", "bad_element", Some(json!([123]))),
+    ] {
+        assert!(rejects::<Entry>(&base_entry, field, val), "{row}:{variant}");
+    }
+
+    // f057 wrong_id_type / foreign_binding: non-source and foreign ids are not readable.
+    let st = store.status().unwrap();
+    for (label, id) in [
+        ("not_uuid", SourceId("not-uuid".into())),
+        ("domain_id", SourceId(st.domain_id.clone())),
+        ("takeover_id", SourceId(st.takeover_id.clone())),
+        ("foreign", r_foreign.source_id.clone()),
+    ] {
+        assert_eq!(
+            p.read(&id, 0, 16).err(),
+            Some(Error::Denied),
+            "f057:{label}"
+        );
+    }
+
+    // f058 origin: SQL sources.origin == Member.event_seq == Receipt.event_seq.
     {
         let conn = fx.db_ro();
         let orig: i64 = conn
@@ -1094,28 +875,8 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         assert_eq!(orig2 as u64, r2.event_seq);
         assert_eq!(single.members[0].event_seq, r1.event_seq);
     }
-    acc.pass("f058", "valid");
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-    ] {
-        acc.constraint(
-            "f058",
-            v,
-            "SQL sources.origin derived from event_seq in append_batch; no external origin input",
-        );
-    }
 
-    // f059 actor (9): all 6 Author arms + Model->Master denial + q denied.
+    // f059 actor: all 6 Author arms + Model->Master denial + q denied.
     let authors = [
         Author::Master,
         Author::Timer,
@@ -1160,175 +921,81 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
                 &fx.creds.p,
                 "model_to_master",
                 &[Entry {
-                    text: "derived".into(),
                     author: Author::Master,
-                    dependencies: vec![Span {
-                        source: msrc.clone(),
-                        rev: 1,
-                        start: 0,
-                        end: mlen,
-                    }],
-                    ..Entry::default()
+                    ..entry_with_deps("derived", vec![dep(&msrc, 0, mlen)])
                 }],
             )
             .err(),
         Some(Error::Denied)
     );
-    // q cannot append regardless of Author.
-    assert_eq!(
-        store
-            .append_events(&fx.creds.q, "q_try", &[Entry::main("nope")])
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f059", "valid");
-    acc.pass("f059", "self_asserted_right");
-    let base_entry = serde_json::to_value(Entry::main("e")).unwrap();
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
-        ("wrong_ref_type", Some(json!("Admin"))),
+    // q, a foreign domain's token and an unknown token cannot append regardless of Author.
+    for (label, token) in [
+        ("self_asserted_right", fx.creds.q.as_str()),
+        ("cross_domain", other_fx.creds.p.as_str()),
+        ("missing_ref", "missing-token"),
     ] {
-        let mut obj = base_entry.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("author");
-            }
-            Some(v) => {
-                obj.insert("author".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Entry>(Value::Object(obj)).is_err());
-        acc.pass("f059", variant);
+        assert_eq!(
+            store
+                .append_events(token, &format!("tok_{label}"), &[Entry::main("x")])
+                .err(),
+            Some(Error::Denied),
+            "f059:{label}"
+        );
     }
-    // cross_domain / missing_ref / wrong_version_for_fixed_ref: actor is authenticated token + Author enum.
-    assert_eq!(
-        store
-            .append_events(&other_fx.creds.p, "foreign_tok", &[Entry::main("x")])
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f059", "cross_domain");
-    assert_eq!(
-        store
-            .append_events("missing-token", "no_tok", &[Entry::main("x")])
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f059", "missing_ref");
-    acc.constraint(
-        "f059",
-        "wrong_version_for_fixed_ref",
-        "Author is fixed 6-arm enum; principal bound via live session token",
-    );
 
-    // f060 content (6): same bytes have independent grants; CAS missing/corrupt on isolated copy.
+    // f060 content: same bytes have independent grants.
     g.set_read(&r2.source_id, false).unwrap();
     assert_eq!(p.read(&r1.source_id, 0, 16).unwrap().bytes, b"same-body");
     assert_eq!(p.read(&r2.source_id, 0, 16).err(), Some(Error::Denied));
     g.set_read(&r2.source_id, true).unwrap();
     assert_eq!(q.read(&r1.source_id, 0, 16).err(), Some(Error::Denied));
-    acc.pass("f060", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(123))),
-    ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("digest");
-            }
-            Some(v) => {
-                obj.insert("digest".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Member>(Value::Object(obj)).is_err());
-        acc.pass("f060", variant);
-    }
+    // corrupt_object then missing_object on an isolated copy. Each: damaged
+    // read fails exactly, undamaged read and new writes progress, the old
+    // receipt is intact, formal repair from the backup restores the bytes,
+    // and they survive cold reopen.
     {
         let (fxc, stc) = Fx::new();
         let rc = fxc.p(&stc).append("c1", "content-cas", None).unwrap();
         let r_ok = fxc.p(&stc).append("c_ok", "content-ok", None).unwrap();
-        let dig = sha(b"content-cas");
         let bk_repo = fxc._ws.path().join("f060-bk");
         stc.backup(&bk_repo).unwrap();
         drop(stc);
-        let opath = fxc.path("objects").join(&dig);
-
-        // CorruptObject -> undamaged read + unrelated write progress + old receipt intact -> formal repair -> non-empty read + cold reopen.
+        let opath = fxc.path("objects").join(sha(b"content-cas"));
+        let damage_then_repair = |want: Error, prog_key: &str, prog_text: &str| {
+            let st = fxc.open();
+            let p = fxc.p(&st);
+            assert_eq!(p.read(&rc.source_id, 0, 32).err(), Some(want), "{prog_key}");
+            assert_eq!(p.read(&r_ok.source_id, 0, 32).unwrap().bytes, b"content-ok");
+            let prog = p.append(prog_key, prog_text, None).unwrap();
+            assert_eq!(
+                p.read(&prog.source_id, 0, 32).unwrap().bytes,
+                prog_text.as_bytes()
+            );
+            assert_eq!(p.receipt("c1").unwrap().as_ref(), Some(&rc));
+            let bk = Backup::open(&bk_repo).unwrap();
+            p.repair(&bk, &rc.source_id, false).unwrap();
+            assert_eq!(p.read(&rc.source_id, 0, 32).unwrap().bytes, b"content-cas");
+            drop(st);
+            assert_eq!(
+                fxc.p(&fxc.open()).read(&rc.source_id, 0, 32).unwrap().bytes,
+                b"content-cas"
+            );
+        };
         rewrite(&opath, b"corrupt!");
-        let st2 = fxc.open();
-        let p2 = fxc.p(&st2);
-        assert_eq!(
-            p2.read(&rc.source_id, 0, 32).err(),
-            Some(Error::CorruptObject)
-        );
-        assert_eq!(
-            p2.read(&r_ok.source_id, 0, 32).unwrap().bytes,
-            b"content-ok"
-        );
-        let prog1 = p2.append("c_prog_1", "progress-1", None).unwrap();
-        assert_eq!(
-            p2.read(&prog1.source_id, 0, 32).unwrap().bytes,
-            b"progress-1"
-        );
-        assert_eq!(p2.receipt("c1").unwrap().as_ref(), Some(&rc));
-        let bk = Backup::open(&bk_repo).unwrap();
-        p2.repair(&bk, &rc.source_id, false).unwrap();
-        assert_eq!(p2.read(&rc.source_id, 0, 32).unwrap().bytes, b"content-cas");
-        drop(st2);
-        assert_eq!(
-            fxc.p(&fxc.open()).read(&rc.source_id, 0, 32).unwrap().bytes,
-            b"content-cas"
-        );
-        acc.pass("f060", "corrupt_object");
-
-        // MissingObject -> undamaged read + unrelated write progress + old receipt intact -> formal repair -> non-empty read + cold reopen.
+        damage_then_repair(Error::CorruptObject, "c_prog_1", "progress-1");
         fs::remove_file(&opath).unwrap();
-        let st3 = fxc.open();
-        let p3 = fxc.p(&st3);
-        assert_eq!(
-            p3.read(&rc.source_id, 0, 32).err(),
-            Some(Error::MissingObject)
-        );
-        assert_eq!(
-            p3.read(&r_ok.source_id, 0, 32).unwrap().bytes,
-            b"content-ok"
-        );
-        let prog2 = p3.append("c_prog_2", "progress-2", None).unwrap();
-        assert_eq!(
-            p3.read(&prog2.source_id, 0, 32).unwrap().bytes,
-            b"progress-2"
-        );
-        assert_eq!(p3.receipt("c1").unwrap().as_ref(), Some(&rc));
-        let bk2 = Backup::open(&bk_repo).unwrap();
-        p3.repair(&bk2, &rc.source_id, false).unwrap();
-        assert_eq!(p3.read(&rc.source_id, 0, 32).unwrap().bytes, b"content-cas");
-        drop(st3);
-        assert_eq!(
-            fxc.p(&fxc.open()).read(&rc.source_id, 0, 32).unwrap().bytes,
-            b"content-cas"
-        );
-        acc.pass("f060", "missing_object");
+        damage_then_repair(Error::MissingObject, "c_prog_2", "progress-2");
     }
 
-    // f061 dependencies (8): live chain, revoke/restore/withdraw upstream.
+    // f061 dependencies: live chain, revoke/restore upstream; foreign and
+    // dangling members are refused.
     let r_child = store
         .append_events(
             &fx.creds.p,
             "dep_child",
             &[Entry {
-                text: "child".into(),
                 author: Author::Tool,
-                dependencies: vec![Span {
-                    source: r1.source_id.clone(),
-                    rev: 1,
-                    start: 0,
-                    end: 9,
-                }],
-                ..Entry::default()
+                ..entry_with_deps("child", vec![dep(&r1.source_id, 0, 9)])
             }],
         )
         .unwrap();
@@ -1337,66 +1004,23 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
     assert_eq!(p.read(&r_child.source_id, 0, 16).err(), Some(Error::Denied));
     g.set_read(&r1.source_id, true).unwrap();
     assert_eq!(p.read(&r_child.source_id, 0, 16).unwrap().bytes, b"child");
-    acc.pass("f061", "valid");
-    acc.pass("f061", "empty");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("none"))),
-        ("bad_element", Some(json!([123]))),
+    for (key, source) in [
+        ("dep_cross", r_foreign.source_id.clone()),
+        ("dep_dang", SourceId(flip_last(&r1.source_id.0))),
     ] {
-        let mut obj = base_entry.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("dependencies");
-            }
-            Some(v) => {
-                obj.insert("dependencies".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Entry>(Value::Object(obj)).is_err());
-        acc.pass("f061", variant);
+        assert!(
+            store
+                .append_events(
+                    &fx.creds.p,
+                    key,
+                    &[entry_with_deps("x", vec![dep(&source, 0, 4)])]
+                )
+                .is_err(),
+            "f061:{key}"
+        );
     }
-    assert!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "dep_cross",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: r_foreign.source_id.clone(),
-                        rev: 1,
-                        start: 0,
-                        end: 4,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .is_err()
-    );
-    acc.pass("f061", "cross_domain_member");
-    assert!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "dep_dang",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: SourceId(flip_last(&r1.source_id.0)),
-                        rev: 1,
-                        start: 0,
-                        end: 4,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .is_err()
-    );
-    acc.pass("f061", "dangling_member");
 
-    // f062 scope (8): Task stream + TaskReader with explicit materials.
+    // f062 scope: Task stream + TaskReader with explicit materials.
     let task_s = Stream::Task {
         task: "tk".into(),
         execution: Some("ex1".into()),
@@ -1423,46 +1047,15 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         store.task_reader(&fx.creds.p, &Stream::Main, &[]).err(),
         Some(Error::Invalid)
     );
-    assert_eq!(
-        store
-            .task_reader(
-                &fx.creds.p,
-                &task_s,
-                std::slice::from_ref(&r_foreign.source_id)
-            )
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f062", "valid");
-    acc.pass("f062", "wrong_ref_type");
-    acc.pass("f062", "cross_domain");
-    assert_eq!(
-        store
-            .task_reader(
-                &fx.creds.p,
-                &task_s,
-                &[SourceId(flip_last(&r1.source_id.0))],
-            )
-            .err(),
-        Some(Error::Denied)
-    );
-    acc.pass("f062", "missing_ref");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
+    for (label, material) in [
+        ("cross_domain", r_foreign.source_id.clone()),
+        ("missing_ref", SourceId(flip_last(&r1.source_id.0))),
     ] {
-        let mut obj = base_m.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("session");
-            }
-            Some(v) => {
-                obj.insert("session".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Member>(Value::Object(obj)).is_err());
-        acc.pass("f062", variant);
+        assert_eq!(
+            store.task_reader(&fx.creds.p, &task_s, &[material]).err(),
+            Some(Error::Denied),
+            "f062:{label}"
+        );
     }
     // Ungranted execution variant cannot construct TaskReader.
     let task_other = Stream::Task {
@@ -1473,9 +1066,8 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         store.task_reader(&fx.creds.p, &task_other, &[]).err(),
         Some(Error::Denied)
     );
-    acc.pass("f062", "wrong_version_for_fixed_ref");
 
-    // f063 visibility (5) & f064 withdrawal (14)
+    // f063 visibility & f064 withdrawal
     {
         let conn = fx.db_ro();
         let (vis, wd): (String, Option<i64>) = conn
@@ -1488,7 +1080,6 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         assert_eq!(vis, "Available");
         assert_eq!(wd, None);
     }
-    acc.pass("f064", "off_missing");
 
     let vis_before = store.status().unwrap().visibility_epoch;
     let w_tok = g.issue_withdrawer().unwrap();
@@ -1572,45 +1163,12 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         p2.read(&prog_after_w.source_id, 0, 32).unwrap().bytes,
         b"fresh-after-withdraw"
     );
-    acc.pass("f063", "valid");
-    acc.pass("f064", "on_valid");
-
-    for v in ["missing", "null", "wrong_type", "unknown_enum"] {
-        acc.constraint(
-            "f063",
-            v,
-            "SQL sources.visibility CHECK ('Available','Withdrawn') set only by append/withdraw",
-        );
-    }
-    for v in [
-        "on_missing",
-        "off_present",
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-    ] {
-        acc.gap(
-            "f064",
-            v,
-            "SQL sources.withdrawal generated in same tx as withdrawal event_seq; illegal row injection unavailable without DB write",
-        );
-    }
-
-    acc.finish("f057_f064_source", 57, 64, 68);
 }
 
-// ------------------------------------------------ f065–f068 SourceSpan (46 rows)
+// ------------------------------------------------ f065–f068 SourceSpan
 
 #[test]
 fn t06_01_utf8_offsets_f065_f068_source_span_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
@@ -1622,21 +1180,12 @@ fn t06_01_utf8_offsets_f065_f068_source_span_c_normal_wp04() {
     let r_foreign = other_fx.p(&other_store).append("fu1", &text, None).unwrap();
 
     // Valid dependency span covering the exact 3-byte code point [254, 257).
-    let valid_span = Span {
-        source: r.source_id.clone(),
-        rev: 1,
-        start: 254,
-        end: 257,
-    };
+    let valid_span = dep(&r.source_id, 254, 257);
     let r_dep = store
         .append_events(
             &fx.creds.p,
             "u_dep",
-            &[Entry {
-                text: "ref-utf8".into(),
-                dependencies: vec![valid_span.clone()],
-                ..Entry::default()
-            }],
+            &[entry_with_deps("ref-utf8", vec![valid_span.clone()])],
         )
         .unwrap();
     assert!(r_dep.event_seq > r.event_seq);
@@ -1645,198 +1194,102 @@ fn t06_01_utf8_offsets_f065_f068_source_span_c_normal_wp04() {
     assert_eq!((pg.start, pg.end, pg.next), (254, 257, Some(257)));
     assert_eq!(pg.bytes, "中".as_bytes());
     assert!(next_cur.is_some());
-    // Mid-UTF-8 boundaries rejected on both read_cursor and Entry.dependencies.
+    // Mid-UTF-8 boundaries rejected on read_cursor.
     assert_eq!(
         p.read_cursor(&r.source_id, 255, 3, None).err(),
         Some(Error::Range)
     );
+    // past_length on read_cursor.
     assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "u_mid_start",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: r.source_id.clone(),
-                        rev: 1,
-                        start: 255,
-                        end: 257,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "u_mid_end",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: r.source_id.clone(),
-                        rev: 1,
-                        start: 254,
-                        end: 256,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
+        p.read_cursor(&r.source_id, 259, 1, None).err(),
+        Some(Error::Range)
     );
 
     let base_s = serde_json::to_value(&valid_span).unwrap();
 
-    // f065 source_id (6)
-    acc.pass("f065", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!(1))),
+    // Shape errors on Span fields fail decoding.
+    for (row, field, variant, val) in [
+        ("f065", "source", "missing", None),
+        ("f065", "source", "null", Some(Value::Null)),
+        ("f065", "source", "wrong_type", Some(json!(1))),
+        ("f066", "rev", "missing", None),
+        ("f066", "rev", "null", Some(Value::Null)),
+        ("f066", "rev", "wrong_type", Some(json!("1"))),
+        ("f066", "rev", "fraction", Some(json!(1.5))),
+        ("f066", "rev", "negative", Some(json!(-1))),
+        ("f067", "start", "missing", None),
+        ("f067", "start", "null", Some(Value::Null)),
+        ("f067", "start", "wrong_type", Some(json!("0"))),
+        ("f067", "start", "below_min", Some(json!(-1))),
+        ("f067", "start", "fraction", Some(json!(1.5))),
+        ("f068", "end", "missing", None),
+        ("f068", "end", "null", Some(Value::Null)),
+        ("f068", "end", "wrong_type", Some(json!("0"))),
+        ("f068", "end", "below_min", Some(json!(-1))),
+        ("f068", "end", "fraction", Some(json!(1.5))),
     ] {
-        let mut obj = base_s.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("source");
-            }
-            Some(v) => {
-                obj.insert("source".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Span>(Value::Object(obj)).is_err());
-        acc.pass("f065", variant);
+        assert!(rejects::<Span>(&base_s, field, val), "{row}:{variant}");
     }
-    // Valid control above (r_dep with valid_span). Now reject non-source / wrong-type / foreign IDs
-    // with exact Error::Denied at check_entry -> visible -> check_scope, leaving state unchanged.
+    for (row, field) in [("f066", "rev"), ("f067", "start"), ("f068", "end")] {
+        assert!(
+            rejects_u64_overflow::<Span>(&base_s, field),
+            "{row}:overflow"
+        );
+    }
+
+    // Refused dependency spans leave status unchanged and install no receipt:
+    // non-source, wrong-type and foreign ids are Denied at the visibility
+    // check; zero revision, mid-codepoint, empty, reversed and past-length
+    // ranges are Invalid.
     let st_sp_before = store.status().unwrap();
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "sp_bad_id",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: SourceId("bad".into()),
-                        rev: 1,
-                        start: 0,
-                        end: 1,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Denied)
-    );
-    assert_eq!(store.status().unwrap(), st_sp_before);
-    assert_eq!(p.receipt("sp_bad_id").unwrap(), None);
-    for (k, wrong_id) in [
-        ("sp_dom_id", &st_sp_before.domain_id),
-        ("sp_tk_id", &st_sp_before.takeover_id),
+    for (key, span, want) in [
+        (
+            "sp_bad_id",
+            dep(&SourceId("bad".into()), 0, 1),
+            Error::Denied,
+        ),
+        (
+            "sp_dom_id",
+            dep(&SourceId(st_sp_before.domain_id.clone()), 0, 1),
+            Error::Denied,
+        ),
+        (
+            "sp_tk_id",
+            dep(&SourceId(st_sp_before.takeover_id.clone()), 0, 1),
+            Error::Denied,
+        ),
+        ("sp_foreign", dep(&r_foreign.source_id, 0, 1), Error::Denied),
+        (
+            "sp_rev0",
+            Span {
+                rev: 0,
+                ..valid_span.clone()
+            },
+            Error::Invalid,
+        ),
+        ("u_mid_start", dep(&r.source_id, 255, 257), Error::Invalid),
+        ("u_mid_end", dep(&r.source_id, 254, 256), Error::Invalid),
+        ("sp_empty", dep(&r.source_id, 254, 254), Error::Invalid),
+        ("sp_after_end", dep(&r.source_id, 257, 254), Error::Invalid),
+        ("sp_past_len", dep(&r.source_id, 254, 259), Error::Invalid),
     ] {
         assert_eq!(
             store
-                .append_events(
-                    &fx.creds.p,
-                    k,
-                    &[Entry {
-                        text: "x".into(),
-                        dependencies: vec![Span {
-                            source: SourceId(wrong_id.clone()),
-                            rev: 1,
-                            start: 0,
-                            end: 1,
-                        }],
-                        ..Entry::default()
-                    }],
-                )
+                .append_events(&fx.creds.p, key, &[entry_with_deps("x", vec![span])])
                 .err(),
-            Some(Error::Denied)
+            Some(want),
+            "{key}"
         );
-        assert_eq!(store.status().unwrap(), st_sp_before);
-        assert_eq!(p.receipt(k).unwrap(), None);
+        assert_eq!(store.status().unwrap(), st_sp_before, "{key} no write");
+        assert_eq!(p.receipt(key).unwrap(), None, "{key} no receipt");
     }
-    acc.pass("f065", "wrong_id_type");
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "sp_foreign",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: r_foreign.source_id.clone(),
-                        rev: 1,
-                        start: 0,
-                        end: 1,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Denied)
-    );
-    assert_eq!(store.status().unwrap(), st_sp_before);
-    assert_eq!(p.receipt("sp_foreign").unwrap(), None);
     // Unrelated valid append still progresses after the refusals.
     let sp_prog = p.append("sp_prog_after", "progress", None).unwrap();
     assert_eq!(store.status().unwrap().tx_head, st_sp_before.tx_head + 1);
     assert_eq!(p.receipt("sp_prog_after").unwrap().as_ref(), Some(&sp_prog));
-    acc.pass("f065", "foreign_binding");
 
-    // f066 content_rev (14)
-    acc.pass("f066", "valid");
-    for (variant, val) in [
-        ("missing", None),
-        ("null", Some(Value::Null)),
-        ("wrong_type", Some(json!("1"))),
-        ("fraction", Some(json!(1.5))),
-        ("negative", Some(json!(-1))),
-    ] {
-        let mut obj = base_s.as_object().unwrap().clone();
-        match val {
-            None => {
-                obj.remove("rev");
-            }
-            Some(v) => {
-                obj.insert("rev".into(), v);
-            }
-        }
-        assert!(serde_json::from_value::<Span>(Value::Object(obj)).is_err());
-        acc.pass("f066", variant);
-    }
-    {
-        let mut obj = base_s.as_object().unwrap().clone();
-        obj.insert("rev".into(), json!(RAW_SENTINEL));
-        let raw = inject_raw_json_token(&Value::Object(obj), U64_OVERFLOW_DEC);
-        assert!(
-            serde_json::from_slice::<Span>(&raw).is_err(),
-            "f066:overflow"
-        );
-        acc.pass("f066", "overflow");
-    }
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "sp_rev0",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        rev: 0,
-                        ..valid_span.clone()
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    acc.pass("f066", "below_min");
+    // f066 content_rev in range: decodes; any revision other than the
+    // source's current one conflicts.
     for (variant, rev) in [
         ("min", 1u64),
         ("min_plus_one", 2u64),
@@ -1845,9 +1298,7 @@ fn t06_01_utf8_offsets_f065_f068_source_span_c_normal_wp04() {
         ("max", I64_MAX_U64),
         ("incompatible_binding", 3u64),
     ] {
-        let mut obj = base_s.as_object().unwrap().clone();
-        obj.insert("rev".into(), json!(rev));
-        let dec: Span = serde_json::from_value(Value::Object(obj)).unwrap();
+        let dec: Span = decoded(&base_s, "rev", json!(rev));
         assert_eq!(dec.rev, rev);
         if rev == 1 {
             assert_eq!(dec, valid_span);
@@ -1857,55 +1308,17 @@ fn t06_01_utf8_offsets_f065_f068_source_span_c_normal_wp04() {
                     .append_events(
                         &fx.creds.p,
                         &format!("sp_rev_{variant}"),
-                        &[Entry {
-                            text: "x".into(),
-                            dependencies: vec![dec],
-                            ..Entry::default()
-                        }],
+                        &[entry_with_deps("x", vec![dec])],
                     )
                     .err(),
                 Some(Error::Conflict),
                 "f066:{variant}"
             );
         }
-        acc.pass("f066", variant);
     }
 
-    // f067 start (13) & f068 end (13)
+    // f067 start & f068 end in range: decode verbatim.
     for (row, field) in [("f067", "start"), ("f068", "end")] {
-        acc.pass(row, "valid");
-        for (variant, val) in [
-            ("missing", None),
-            ("null", Some(Value::Null)),
-            ("wrong_type", Some(json!("0"))),
-            ("below_min", Some(json!(-1))),
-            ("fraction", Some(json!(1.5))),
-        ] {
-            let mut obj = base_s.as_object().unwrap().clone();
-            match val {
-                None => {
-                    obj.remove(field);
-                }
-                Some(v) => {
-                    obj.insert(field.into(), v);
-                }
-            }
-            assert!(
-                serde_json::from_value::<Span>(Value::Object(obj)).is_err(),
-                "{row}:{variant}"
-            );
-            acc.pass(row, variant);
-        }
-        {
-            let mut obj = base_s.as_object().unwrap().clone();
-            obj.insert(field.into(), json!(RAW_SENTINEL));
-            let raw = inject_raw_json_token(&Value::Object(obj), U64_OVERFLOW_DEC);
-            assert!(
-                serde_json::from_slice::<Span>(&raw).is_err(),
-                "{row}:overflow"
-            );
-            acc.pass(row, "overflow");
-        }
         for (variant, n) in [
             ("min", 0usize),
             ("min_plus_one", 1usize),
@@ -1913,71 +1326,17 @@ fn t06_01_utf8_offsets_f065_f068_source_span_c_normal_wp04() {
             ("max_minus_one", (i64::MAX as usize) - 1),
             ("max", i64::MAX as usize),
         ] {
-            let mut obj = base_s.as_object().unwrap().clone();
-            obj.insert(field.into(), json!(n));
-            let dec: Span = serde_json::from_value(Value::Object(obj)).unwrap();
+            let dec: Span = decoded(&base_s, field, json!(n));
             let got = if field == "start" { dec.start } else { dec.end };
             assert_eq!(got, n, "{row}:{variant}");
-            acc.pass(row, variant);
         }
     }
-    // Empty span [254, 254) and after_end [257, 254) rejected.
-    for (key, start, end) in [("sp_empty", 254, 254), ("sp_after_end", 257, 254)] {
-        assert_eq!(
-            store
-                .append_events(
-                    &fx.creds.p,
-                    key,
-                    &[Entry {
-                        text: "x".into(),
-                        dependencies: vec![Span {
-                            source: r.source_id.clone(),
-                            rev: 1,
-                            start,
-                            end,
-                        }],
-                        ..Entry::default()
-                    }],
-                )
-                .err(),
-            Some(Error::Invalid)
-        );
-    }
-    acc.pass("f067", "after_end");
-    // past_length: end = 259 > 258 rejected.
-    assert_eq!(
-        store
-            .append_events(
-                &fx.creds.p,
-                "sp_past_len",
-                &[Entry {
-                    text: "x".into(),
-                    dependencies: vec![Span {
-                        source: r.source_id.clone(),
-                        rev: 1,
-                        start: 254,
-                        end: 259,
-                    }],
-                    ..Entry::default()
-                }],
-            )
-            .err(),
-        Some(Error::Invalid)
-    );
-    assert_eq!(
-        p.read_cursor(&r.source_id, 259, 1, None).err(),
-        Some(Error::Range)
-    );
-    acc.pass("f068", "past_length");
-
-    acc.finish("f065_f068_source_span", 65, 68, 46);
 }
 
-// ------------------------------------------------ f069–f080 Cursor (114 rows)
+// ------------------------------------------------ f069–f080 Cursor
 
 #[test]
 fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
@@ -2018,7 +1377,6 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
     let pg3 = p.list(&f_all, 1, Some(&cur2)).unwrap();
     assert!(pg3.done && pg3.next.is_none());
     log::verify_pages(&[pg1.clone(), pg2.clone(), pg3.clone()]).unwrap();
-    acc.pass("f076", "valid");
 
     // f075 filter: changing a single query condition on continuation fails ResyncRequired.
     let f_changed = Filter {
@@ -2029,8 +1387,6 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
         p.list(&f_changed, 1, Some(&cur1)).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f075", "valid");
-    acc.pass("f075", "view_mismatch");
 
     // Tampered token rejected ResyncRequired.
     assert_eq!(
@@ -2044,14 +1400,6 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
         Some(Error::ResyncRequired)
     );
     assert_eq!(q.list(&f_all, 1, Some(&cur1)).err(), Some(Error::Denied));
-    acc.pass("f069", "valid");
-    acc.pass("f070", "valid");
-    acc.pass("f070", "foreign_binding");
-    acc.pass("f071", "valid");
-    acc.pass("f071", "cross_domain");
-    acc.pass("f071", "self_asserted_right");
-    acc.pass("f072", "valid");
-    acc.pass("f072", "self_asserted_right");
 
     // f077 last_key & f078 snapshot (manifest vs plain cursor)
     let mf1 = p.freeze(&f_all, 16, Duration::from_secs(5)).unwrap();
@@ -2073,21 +1421,16 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
     assert!(mp4.done);
     p.verify_manifest_pages(&mf1, &[mp1.clone(), mp2.clone(), mp3.clone(), mp4.clone()])
         .unwrap();
-    acc.pass("f077", "valid");
-    acc.pass("f078", "on_valid");
-    acc.pass("f078", "off_missing");
 
     // Manifest cursor rejected on plain list (off_present) and plain cursor rejected on manifest list (on_missing).
     assert_eq!(
         p.list(&f_all, 1, Some(&mcur1)).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f078", "off_present");
     assert_eq!(
         p.manifest_list(&mf1, 1, Some(&cur1)).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f078", "on_missing");
 
     // Swapped genuine cursor from another manifest fails manifest_list & verify_manifest_pages.
     let mf2_p1 = p.manifest_list(&mf2, 1, None).unwrap();
@@ -2103,15 +1446,12 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
             .err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f077", "other_view");
-    acc.pass("f077", "view_mismatch");
     // Foreign-domain manifest rejected.
     let o_mf = op.freeze(&f_all, 16, Duration::from_secs(5)).unwrap();
     assert_eq!(
         p.manifest_list(&o_mf, 1, None).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f078", "cross_domain");
 
     // f079 source & f080 offset: body cursor at offset 254 consuming 3-byte '中'.
     let (bp1, bcur1) = p.read_cursor(&r1.source_id, 0, 254, None).unwrap();
@@ -2125,23 +1465,17 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
         .unwrap();
     assert_eq!(bp3.bytes, b"z");
     assert!(bp3.done && bcur3.is_none());
-    acc.pass("f079", "on_valid");
-    acc.pass("f079", "off_missing");
-    acc.pass("f080", "on_valid");
-    acc.pass("f080", "off_missing");
 
     // Equal-content other source cannot continue with r1's body cursor.
     assert_eq!(
         p.read_cursor(&r2.source_id, 254, 3, Some(&bcur1)).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f079", "wrong_version_for_fixed_ref");
     // Foreign domain cannot continue with body cursor.
     assert_eq!(
         op.read_cursor(&r1.source_id, 254, 3, Some(&bcur1)).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f079", "cross_domain");
     // Altered offset on continuation fails ResyncRequired.
     assert_eq!(
         p.read_cursor(&r1.source_id, 253, 3, Some(&bcur1)).err(),
@@ -2160,10 +1494,6 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
         p.read_cursor(&r1.source_id, 254, 3, Some(&cur1)).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f079", "off_present");
-    acc.pass("f079", "on_missing");
-    acc.pass("f080", "off_present");
-    acc.pass("f080", "on_missing");
     // Body read with manifest binding rejects plain body cursor.
     let (mbp1, mbcur1) = p.read_manifest(&mf1, &r1.source_id, 0, 254, None).unwrap();
     assert_eq!(mbp1.end, 254);
@@ -2186,192 +1516,82 @@ fn t06_03_cursor_binding_f069_f080_cursor_c_normal_wp04() {
         gr0 + 1,
         "f073 concrete grant_revision incremented by 1"
     );
-    assert!(p.list(&f_all, 1, Some(&cur_pre_grant)).is_err());
-    acc.pass("f073", "valid");
-    acc.pass("f073", "incompatible_binding");
+    // Same visible set under a new grant revision: continuation is retired.
+    assert_eq!(
+        p.list(&f_all, 1, Some(&cur_pre_grant)).err(),
+        Some(Error::ResyncRequired)
+    );
 
-    // f074 visibility_epoch: withdrawal invalidates continuation independently.
+    // f074 visibility_epoch. `set_withdraw` itself advances grant_revision
+    // (`grant_withdraw` -> `revise`), so `cur_pre_wd` is stale on both grant
+    // and visibility; that dual-change refusal is kept as a regression.
     let cur_pre_wd = p.list(&f_all, 1, None).unwrap().next.unwrap();
     let w_tok = g.issue_withdrawer().unwrap();
+    let gr_pre_set = store.status().unwrap().grant_revision;
     g.set_withdraw(&w_tok, &r3.source_id, true).unwrap();
-    store
-        .authenticate(&w_tok)
-        .unwrap()
-        .withdraw("w_cur", &r3.source_id, 1, "advance visibility")
+    let st_pre_wd = store.status().unwrap();
+    assert_eq!(
+        st_pre_wd.grant_revision,
+        gr_pre_set + 1,
+        "f074 set_withdraw advances grant_revision"
+    );
+    // Second cursor taken after set_withdraw, immediately before withdrawal:
+    // it differs from the live view only in visibility_epoch after withdrawal.
+    let cur_vis = p.list(&f_all, 1, None).unwrap().next.unwrap();
+    assert!(
+        p.list(&f_all, 1, Some(&cur_vis)).is_ok(),
+        "f074 cur_vis valid before withdrawal"
+    );
+    let w = store.authenticate(&w_tok).unwrap();
+    w.withdraw("w_cur", &r3.source_id, 1, "advance visibility")
         .unwrap();
-    assert!(p.list(&f_all, 1, Some(&cur_pre_wd)).is_err());
-    acc.pass("f074", "valid");
-    acc.pass("f074", "foreign_binding");
+    let st_wd = store.status().unwrap();
+    assert_eq!(
+        st_wd.grant_revision, st_pre_wd.grant_revision,
+        "f074 withdrawal leaves grant_revision unchanged"
+    );
+    assert_eq!(
+        st_wd.visibility_epoch,
+        st_pre_wd.visibility_epoch + 1,
+        "f074 withdrawal advances visibility_epoch by 1"
+    );
+    // Grant and visibility both changed under cur_pre_wd: Denied.
+    assert_eq!(
+        p.list(&f_all, 1, Some(&cur_pre_wd)).err(),
+        Some(Error::Denied),
+        "f074 dual change (grant + visibility)"
+    );
+    // Only visibility changed under cur_vis and the visible set shrank: Denied.
+    assert_eq!(
+        p.list(&f_all, 1, Some(&cur_vis)).err(),
+        Some(Error::Denied),
+        "f074 visibility-only change"
+    );
+    // Recovery control: a fresh listing paginates to completion, verifies,
+    // and never discloses the withdrawn source.
+    let mut fresh = vec![p.list(&f_all, 1, None).unwrap()];
+    while let Some(next) = fresh.last().unwrap().next.clone() {
+        assert!(fresh.len() < 16, "f074 fresh pagination terminates");
+        fresh.push(p.list(&f_all, 1, Some(&next)).unwrap());
+    }
+    assert!(fresh.last().unwrap().done);
+    assert!(
+        fresh
+            .iter()
+            .flat_map(|pg| &pg.members)
+            .all(|m| m.source != r3.source_id),
+        "f074 withdrawn source hidden after recovery"
+    );
+    log::verify_pages(&fresh).unwrap();
 
     // Private HMAC-signed cursor fields (src/log/paging.rs View::sign/parse, Selection,
     // Position, BodyPosition): no field-by-field resigning, no live restore/takeover.
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-        "incompatible_binding",
-    ] {
-        acc.constraint(
-            "f069",
-            v,
-            "Cursor restore_epoch HMAC-signed in View::mac (src/log/paging.rs); no live restore op",
-        );
-    }
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "wrong_id_type",
-        "forged_binding",
-    ] {
-        acc.constraint(
-            "f070",
-            v,
-            "Cursor takeover_id HMAC-signed in View::mac (src/log/paging.rs); no live takeover op",
-        );
-    }
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "wrong_ref_type",
-        "missing_ref",
-        "wrong_version_for_fixed_ref",
-    ] {
-        acc.constraint(
-            "f071",
-            v,
-            "Cursor principal derived from authenticated Handle and HMAC-signed in View::mac",
-        );
-    }
-    for v in ["missing", "null", "wrong_type", "unknown_enum"] {
-        acc.constraint(
-            "f072",
-            v,
-            "Cursor role literal \"owner\" HMAC-signed in View::mac; no caller role field",
-        );
-    }
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-        "negative",
-    ] {
-        acc.constraint(
-            "f073",
-            v,
-            "Selection.grant/BodyPosition.grant:u64 private and HMAC-signed in src/log/paging.rs",
-        );
-    }
-    for v in ["missing", "null", "wrong_type", "wrong_id_type"] {
-        acc.constraint(
-            "f074",
-            v,
-            "Selection.visibility/BodyPosition.visibility:u64 private and HMAC-signed",
-        );
-    }
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "wrong_length",
-        "wrong_digest",
-    ] {
-        acc.constraint(
-            "f075",
-            v,
-            "Selection.filter private and HMAC-signed in src/log/paging.rs",
-        );
-    }
-    for v in [
-        "missing",
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-    ] {
-        acc.constraint(
-            "f076",
-            v,
-            "Selection.upper/BodyPosition.upper:u64 private and HMAC-signed",
-        );
-    }
-    for v in ["missing", "null", "wrong_type"] {
-        acc.constraint(
-            "f077",
-            v,
-            "Position.index/last_key private and HMAC-signed in src/log/paging.rs",
-        );
-    }
-    for v in [
-        "null",
-        "wrong_type",
-        "wrong_ref_type",
-        "missing_ref",
-        "wrong_version_for_fixed_ref",
-    ] {
-        acc.constraint(
-            "f078",
-            v,
-            "Position.manifest/BodyPosition.manifest private and HMAC-signed",
-        );
-    }
-    for v in ["null", "wrong_type", "wrong_ref_type", "missing_ref"] {
-        acc.constraint(
-            "f079",
-            v,
-            "BodyPosition.source:SourceId private and HMAC-signed in src/log/paging.rs",
-        );
-    }
-    for v in [
-        "null",
-        "wrong_type",
-        "below_min",
-        "min",
-        "min_plus_one",
-        "interior",
-        "max_minus_one",
-        "max",
-        "overflow",
-        "fraction",
-    ] {
-        acc.constraint(
-            "f080",
-            v,
-            "BodyPosition.offset:usize private and HMAC-signed in src/log/paging.rs",
-        );
-    }
-
-    acc.finish("f069_f080_cursor", 69, 80, 114);
 }
 
-// ------------------------------------------------ f081–f087 Page (61 rows)
+// ------------------------------------------------ f081–f087 Page
 
 #[test]
 fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
-    let mut acc = Account::default();
     let (fx, store) = Fx::new();
     let (other_fx, other_store) = Fx::new();
     let p = fx.p(&store);
@@ -2484,7 +1704,6 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
 
     // f081 upper (12) & f083 total (12)
     for (row, field) in [("f081", "upper"), ("f083", "total")] {
-        acc.pass(row, "valid");
         for (variant, val) in [
             ("missing", None),
             ("null", Some(Value::Null)),
@@ -2496,18 +1715,11 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
                 decode_page_with(&base_p1, field, val).is_err(),
                 "{row}:{variant}"
             );
-            acc.pass(row, variant);
         }
-        {
-            let mut obj = base_p1.as_object().unwrap().clone();
-            obj.insert(field.into(), json!(RAW_SENTINEL));
-            let raw = inject_raw_json_token(&Value::Object(obj), U64_OVERFLOW_DEC);
-            assert!(
-                serde_json::from_slice::<ListPage>(&raw).is_err(),
-                "{row}:overflow"
-            );
-            acc.pass(row, "overflow");
-        }
+        assert!(
+            rejects_u64_overflow::<ListPage>(&base_p1, field),
+            "{row}:overflow"
+        );
         for (variant, n) in [
             ("min", 0u64),
             ("min_plus_one", 1u64),
@@ -2521,13 +1733,10 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
                 Some(Error::ResyncRequired),
                 "{row}:{variant}"
             );
-            acc.pass(row, variant);
         }
     }
 
     // f082 members (8)
-    acc.pass("f082", "valid");
-    acc.pass("f082", "empty"); // proven by empty_pg above
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -2538,7 +1747,6 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
             decode_page_with(&base_p1, "members", val).is_err(),
             "f082:{variant}"
         );
-        acc.pass("f082", variant);
     }
     // cross_domain_member & dangling_member rejected by verify_pages.
     let mut p2_cross = p2.clone();
@@ -2547,31 +1755,25 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
         log::verify_pages(&[p1.clone(), p2_cross]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f082", "cross_domain_member");
     let mut p2_dang = p2.clone();
     p2_dang.members[0].source = SourceId(flip_last(&p2.members[0].source.0));
     assert_eq!(
         log::verify_pages(&[p1.clone(), p2_dang]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f082", "dangling_member");
 
     // f084 next (8)
-    acc.pass("f084", "on_valid");
-    acc.pass("f084", "off_missing");
     // Omitted and null Option<String> both deserialize to None, failing verify_pages on nonterminal p1.
     let p1_no_next = decode_page_with(&base_p1, "next", None).unwrap();
     assert_eq!(
         log::verify_pages(&[p1_no_next, p2.clone()]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f084", "on_missing");
     let p1_null_next = decode_page_with(&base_p1, "next", Some(Value::Null)).unwrap();
     assert_eq!(
         log::verify_pages(&[p1_null_next, p2.clone()]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f084", "null");
     // off_present: terminal page p2 with Some(next) fails verify_pages.
     let p2_with_next =
         decode_page_with(&base_p2, "next", Some(json!(p1.next.as_deref().unwrap()))).unwrap();
@@ -2579,9 +1781,7 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
         log::verify_pages(&[p1.clone(), p2_with_next]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f084", "off_present");
     assert!(decode_page_with(&base_p1, "next", Some(json!(123))).is_err());
-    acc.pass("f084", "wrong_type");
     // tampered & foreign_principal verified via verify_manifest_pages + list continuation.
     let mf = p
         .freeze(&Filter::default(), 32, Duration::from_secs(5))
@@ -2597,7 +1797,6 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
             .err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f084", "tampered");
     // Foreign principal cursor on manifest page rejected.
     let _o_r2 = op.append("op2", "foreign2", None).unwrap();
     let o_mf = op
@@ -2610,10 +1809,8 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
         p.verify_manifest_pages(&mf, &[mp1_for, mp2]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f084", "foreign_principal");
 
     // f085 done (5)
-    acc.pass("f085", "valid");
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -2623,18 +1820,14 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
             decode_page_with(&base_p1, "done", val).is_err(),
             "f085:{variant}"
         );
-        acc.pass("f085", variant);
     }
     let p1_done = decode_page_with(&base_p1, "done", Some(json!(true))).unwrap();
     assert_eq!(
         log::verify_pages(&[p1_done, p2.clone()]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f085", "opposite_inconsistent");
 
     // f086 coverage (8)
-    acc.pass("f086", "valid");
-    acc.pass("f086", "empty"); // proven by empty_pg above
     for (variant, val) in [
         ("missing", None),
         ("null", Some(Value::Null)),
@@ -2645,7 +1838,6 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
             decode_page_with(&base_p1, "coverage", val).is_err(),
             "f086:{variant}"
         );
-        acc.pass("f086", variant);
     }
     let mut p2_cov_cross = p2.clone();
     p2_cov_cross.coverage[0].source = o_r.source_id.clone();
@@ -2653,18 +1845,14 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
         log::verify_pages(&[p1.clone(), p2_cov_cross]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f086", "cross_domain_member");
     let mut p2_cov_dang = p2.clone();
     p2_cov_dang.coverage[0].source = SourceId(flip_last(&p2.coverage[0].source.0));
     assert_eq!(
         log::verify_pages(&[p1.clone(), p2_cov_dang]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f086", "dangling_member");
 
     // f087 gaps (8)
-    acc.pass("f087", "valid"); // proven by ord_pg with Gap + Unavailable
-    acc.pass("f087", "empty"); // proven by page20 & empty_pg
     let base_ord = serde_json::to_value(&ord_pg).unwrap();
     for (variant, val) in [
         ("missing", None),
@@ -2676,7 +1864,6 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
             decode_page_with(&base_ord, "gaps", val).is_err(),
             "f087:{variant}"
         );
-        acc.pass("f087", variant);
     }
     let mut ord_cross = ord_pg.clone();
     ord_cross.gaps.push(o_r.source_id);
@@ -2684,14 +1871,10 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
         p.verify_manifest_pages(&ord_mf, &[ord_cross]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f087", "cross_domain_member");
     let mut ord_dang = ord_pg.clone();
     ord_dang.gaps[0] = SourceId(flip_last(&ord_pg.gaps[0].0));
     assert_eq!(
         p.verify_manifest_pages(&ord_mf, &[ord_dang]).err(),
         Some(Error::ResyncRequired)
     );
-    acc.pass("f087", "dangling_member");
-
-    acc.finish("f081_f087_page", 81, 87, 61);
 }

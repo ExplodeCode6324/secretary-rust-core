@@ -5190,3 +5190,8 @@ fn fx_30_manifest_damage_c30_proof_read_edges_c_fixture_wp04() {
         .must(&c, "evidence read");
     ensure!(&c, !p.gap, "non-.trace file caused gap in Proof::read");
 }
+
+// 6741/6742 and 7720 hook windows (#12 package 4). Declared last so the
+// helpers and macros above are in scope.
+#[path = "rotation_windows.rs"]
+mod rotation_windows;

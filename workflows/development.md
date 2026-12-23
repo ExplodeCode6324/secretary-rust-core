@@ -16,7 +16,7 @@
    - 阶段交付须对照完整目标列出已覆盖和未完成的能力。工具流程跑通或样例满分，只证明该阶段验收，不得替代完整 benchmark 的能力覆盖。
    - 调度 agent 在所有工作包完成后按计划做整体验收，核对交付物、覆盖范围和测试证据；具体集成运行由执行 agent 完成并交付证据。
 
-设计已定的实施单按[分工](../docs/architecture/acceptance/index.zh-CN.md)优先由独立于功能开发的执行 agent 写测试。分别交付逐条件证据和整条系统路径的验证。
+设计已定的实施单按[分工](../docs/architecture/acceptance/index.zh-CN.md)优先由独立于功能开发的执行 agent 写测试。测试作者先读[分层测试](testing.md)，冻结预期，分别交付风险证据和系统路径结果。按 Master 的指派及备用顺序分工，在本轮记录写明实际作者和切换原因。
 
 5. 使用当前 issue 或已批准计划列明的实际入口验证，记录命令、环境、版本、结果与覆盖范围。
 
@@ -29,7 +29,7 @@
 
 ### 隔离 benchmark
 
-Core 的逐条件和系统正确性验证可独立开展。需要运行独立 benchmark 实验时，使用 secretary-rust-benchmark 中当前计划指定且实际存在的 runner 与命令，从非部署检出运行，并使用独立数据、缓存和证据目录。运行中的实验、部署实例及其配置保持独立。复现旧实现时记录旧仓库、确切 SHA 和该版本实际使用的入口与依赖。
+Core 的分层和系统正确性验证可独立开展。需要运行独立 benchmark 实验时，使用 secretary-rust-benchmark 中当前计划指定且实际存在的 runner 与命令，从非部署检出运行，并使用独立数据、缓存和证据目录。运行中的实验、部署实例及其配置保持独立。复现旧实现时记录旧仓库、确切 SHA 和该版本实际使用的入口与依赖。
 
 运行前核对数据归属、Core 与 runner 的冻结版本、实际 provider/model ID、窗口与预算、思考配置、请求及重试边界、运行与评分身份，分别配置工作负载和独立评分器。模型矩阵和对照条件以本轮批准的计划为准；真实派发按当轮授权执行。程序 fixture、端点探针和真实模型测量分别报告。额度不足时登记实际运行、用量和未测原因；保存请求 ID、日期及可获得的公布／返回服务身份，不同版本分列。连接故障先做有界端点检查，记录错误类别，保持全局路由与敏捷配置稳定。
 
@@ -51,7 +51,7 @@ Core 的逐条件和系统正确性验证可独立开展。需要运行独立 be
    - Stage deliveries state covered and unfinished capabilities against the complete objective. A working tool flow or perfect sample score proves only that stage's acceptance; it does not replace complete benchmark capability coverage.
    - After all packages finish, the coordinator performs overall acceptance against the plan, checking artifacts, coverage, and test evidence. Executors perform actual integration runs and provide the evidence.
 
-For settled implementations follow the [assignment guidance](../docs/architecture/acceptance/index.en.md) and prefer a separate test executor. Deliver evidence for individual conditions and complete system paths separately.
+For settled implementations follow the [assignment guidance](../docs/architecture/acceptance/index.en.md) and prefer a separate test executor. Test authors first read [Risk-based testing](testing.md), freeze expectations and report risk evidence and system paths separately. Follow Master's role assignments and fallback order. Record actual authors and reasons for any switch in the round record.
 
 5. Verify through actual entry points stated in the current issue or approved plan. Record commands, environment, versions, results, and coverage.
 
@@ -64,7 +64,7 @@ For settled implementations follow the [assignment guidance](../docs/architectur
 
 ### Isolated benchmarks
 
-Core condition and system correctness tests can proceed independently. For a separate benchmark experiment, use the runner and commands that actually exist in secretary-rust-benchmark and are specified by the current plan. Run from a checkout that is not deployed, with independent data, cache, and evidence directories. Keep ongoing experiments, deployed instances, and their configurations isolated. For reproduction of an old implementation, record its repository, exact SHA, and the entry points and dependencies actually used by that version.
+Risk-based and system correctness tests for Core can proceed independently. For a separate benchmark experiment, use the runner and commands that actually exist in secretary-rust-benchmark and are specified by the current plan. Run from a checkout that is not deployed, with independent data, cache, and evidence directories. Keep ongoing experiments, deployed instances, and their configurations isolated. For reproduction of an old implementation, record its repository, exact SHA, and the entry points and dependencies actually used by that version.
 
 Before running, check data ownership, frozen Core and runner versions, actual provider/model IDs, context window and budgets, reasoning configuration, request and retry boundaries, and execution and scoring identities. Configure the workload and independent evaluator separately. Use the model matrix and comparison conditions approved for this round; dispatch real work under the current authorization. Report program fixtures, endpoint probes, and real-model measurements separately. If quota is insufficient, record actual runs, usage, and untested coverage. Preserve request IDs, dates, and available advertised/returned service identities, with separate records for different versions. For connection failures, first perform bounded endpoint checks, classify the errors, and keep global routing and agile-instance configuration stable.
 

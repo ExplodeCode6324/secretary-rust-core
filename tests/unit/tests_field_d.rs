@@ -1,25 +1,29 @@
-//! WP04-fields F4 matrix: f125–f144 (Append, Withdraw, List, Read, Snapshot, Sync)
-//! plus executable Input & Call storage identity tests (`src/log/original.rs`).
+//! WP04-fields F4: f125–f144 (Append, Withdraw, List, Read, Snapshot, Sync), the
+//! Input & Call storage identities (`src/log/original.rs`), and host field assignment.
 //!
-//! Separate accounting for constraints / unavailable branches (never marked PASS):
-//! - `f127` (`Append.sources`, 5 negative/empty rows): production creates one
-//!   immutable text source per `Entry` (+ optional attachment on `p.append`);
-//!   no independent caller-supplied `sources: [Source]` parameter exists.
-//! - `f141` (`Snapshot.watermark`, 4 input-watermark rows): `Handle::snapshot`
-//!   (`src/log/sync.rs:48`) takes only `&Filter` and issues a fresh watermark;
-//!   it has no previous-watermark input parameter.
-//! - `f144` (`Sync.watermark`, `missing`/`null`/`wrong_type`): `Handle::sync`
-//!   (`src/log/sync.rs:53`) requires mandatory `watermark: &str`; empty `""` is
-//!   rejected with `ResyncRequired` (initial load must use `snapshot`).
-//! - Typed Rust call parameters (`&Binding`, `&[Entry]`, `&SourceId`, `&str`,
-//!   `usize`, `&Filter`, `Option<&str>`, `&Handle`) reject omitted arguments and
-//!   `null`/`wrong_type`/`overflow`/`fraction`/`negative`/`malformed_utf8` at
-//!   compile time; signed opaque `Manifest` tokens cannot carry an injectable
-//!   missing ref or wrong fixed revision without forging the server MAC;
-//!   `Handle::snapshot`/`Handle::sync` derive `subject` from `&self` rather
-//!   than a caller-supplied `Ref`. All such rows are accounted separately in
-//!   `F4_CONSTRAINTS` with adjacent runtime controls and never reported as
-//!   passing CSV variants.
+//! Each test uses its own disposable domain and the public handle and store routes.
+//!
+//! Type arguments (one per property; these are not executed variants):
+//! - Typed call parameters: `append_bound`, `append_events`, `withdraw`, `list_query`,
+//!   `read_cursor`, `snapshot` and `sync` take `&Binding`, `&[Entry]`, `&SourceId`,
+//!   `&str`, `usize`, `&Filter`, `Option<&str>` and `&Manifest`. An omitted required
+//!   argument, a non-number, a fraction, a negative number or non-UTF-8 `&str` cannot be
+//!   expressed. `Option<&str>` (the `list_query`/`read_cursor` cursor) can be `None`:
+//!   that is the legal "first page" input, exercised by every pagination test, not an
+//!   unrepresentable null. The only untrusted decoders here are serde for `Binding`, `Entry`,
+//!   `SourceId`, `Filter`, `Manifest`, `Snapshot`, `SyncBatch`, `InputRef` and
+//!   `CallId`/`InputId`, and those are tested. Wrong *values* of the right type (empty
+//!   or other-type ids, foreign or forged tokens, boundaries) are tested at runtime.
+//!   This argument stops holding if an untyped wire entry is added (WP06 tool mapping).
+//! - `snapshot`/`sync` take the subject from the authenticated `&self`, with no
+//!   caller-supplied subject reference (f139/f142 ref variants). The nearest control
+//!   is `f139_f142_constraint_authenticated_handle_subject_controls`.
+//! - `Manifest.token` is MAC-signed by the server. A validly signed manifest for a
+//!   missing source or a wrong fixed revision cannot be built without the key; the
+//!   nearest controls are in `f132_constraint_manifest_ref_and_version_controls`.
+//! - Unavailable (NOT_TESTED, never PASS): f127 caller-supplied `sources` list (one
+//!   text source per `Entry`); f141 previous watermark as snapshot input; f144
+//!   optional watermark (an empty watermark gets `ResyncRequired`).
 
 use crate::log::{
     Author, CallId, Entry, Filter, InputId, InputRef, ListPage, MAX_PAGE, Manifest, ManifestItem,
@@ -44,149 +48,6 @@ const REQ_ALT: &[u8] = b"\x00\xffwp04-synthetic-call-request-alt\xfe\x02";
 const BEFORE: &str = "before_commit";
 const AFTER: &str = "after_commit_before_receipt";
 const HIT_PREFIX: &str = "WP04-F4-HIT ";
-
-/// Reproducible accounting of unavailable / compile-time-constrained F4 rows
-/// (65 rows out of 134 total F4 rows; remaining 69 rows are live CSV-named tests).
-/// Columns: (row, variants, kind, source, nearest_control, unproved_scope).
-#[allow(dead_code)]
-const F4_CONSTRAINTS: &[(&str, &str, &str, &str, &str, &str)] = &[
-    (
-        "f125",
-        "missing,null,wrong_type",
-        "TYPED_RUST_PARAM",
-        "src/application.rs (Handle::append_bound(&Binding, key:&str, text:&str, Option<&[u8]>))",
-        "f125_constraint_typed_command_controls: single-field Binding omission + empty key Invalid + empty domain_id Denied",
-        "untyped wire Append.command envelope omitting or mistyping command object",
-    ),
-    (
-        "f126",
-        "missing,null,wrong_type",
-        "TYPED_RUST_PARAM",
-        "src/log.rs (Store::append_events(&str, &str, &[Entry]))",
-        "f126_constraint_typed_events_param: append_events(&[]) Invalid + empty key Invalid + single-field Entry serde omission",
-        "untyped wire Append.events parameter omitting or mistyping events slice",
-    ),
-    (
-        "f127",
-        "missing,null,wrong_type,empty,bad_element",
-        "UNAVAILABLE",
-        "src/log.rs (Batch::decide creates 1 text Object per Entry; no sources arg)",
-        "f127 valid + f127_constraint_no_independent_external_source_list",
-        "independent caller-supplied Append.sources array",
-    ),
-    (
-        "f128",
-        "missing,null,wrong_type",
-        "TYPED_RUST_PARAM",
-        "src/log.rs (Handle::withdraw(&str, &SourceId, u64, &str))",
-        "f128_constraint_typed_withdraw_command_controls: empty key Invalid + rev=0 Invalid + unauthorized p/q Denied",
-        "untyped wire Withdraw.command envelope omitting or mistyping command object",
-    ),
-    (
-        "f129",
-        "missing",
-        "TYPED_RUST_PARAM",
-        "src/log.rs (Handle::withdraw mandatory source: &SourceId)",
-        "f129_constraint_typed_source_id_controls: empty SourceId(\"\") Denied + valid withdraw recovery",
-        "omitting source_id parameter on untyped wire withdraw call",
-    ),
-    (
-        "f130",
-        "missing,null,wrong_type,malformed_utf8",
-        "TYPED_RUST_PARAM",
-        "src/log.rs (Handle::withdraw mandatory reason: &str UTF-8 invariant)",
-        "f130_constraint_typed_reason_controls: empty/blank reason Invalid + reason intent Conflict",
-        "omitted reason, non-string JSON, or non-UTF8 bytes for reason",
-    ),
-    (
-        "f132",
-        "missing_ref,wrong_version_for_fixed_ref",
-        "SIGNED_OPAQUE_TOKEN",
-        "src/log/paging.rs (Manifest { token } HMAC-signed Selection; freeze_ordered checks source visibility & rev==1)",
-        "f132_constraint_manifest_ref_and_version_controls: revoked member Denied, freeze_ordered absent source Denied & rev=2 ResyncRequired, stale grant_revision ResyncRequired, tampered token ResyncRequired",
-        "injecting a validly signed Manifest referencing a missing source or wrong fixed content revision directly into list_query",
-    ),
-    (
-        "f133",
-        "missing,null,wrong_type,overflow,fraction,negative",
-        "TYPED_RUST_PARAM",
-        "src/log/paging.rs (Handle::list_query limit: usize)",
-        "live limit 0 => Invalid; 1, 2, 16, usize::MAX-1, usize::MAX => Ok",
-        "untyped JSON omitted/numeric/non-numeric limit",
-    ),
-    (
-        "f134,f138",
-        "null,wrong_type",
-        "TYPED_RUST_PARAM",
-        "src/log/paging.rs (cursor: Option<&str>)",
-        "live None, valid token, tampered token, foreign principal token",
-        "non-string JSON cursor payload",
-    ),
-    (
-        "f135",
-        "missing",
-        "TYPED_RUST_PARAM",
-        "src/log/paging.rs (Handle::read_cursor mandatory source: &SourceId)",
-        "f135_constraint_typed_source_id_controls: empty SourceId(\"\") Denied + valid read recovery",
-        "omitting source_id parameter on untyped wire read call",
-    ),
-    (
-        "f136",
-        "missing,null,wrong_type,below_min,overflow,fraction",
-        "TYPED_RUST_PARAM",
-        "src/log/paging.rs (Handle::read_cursor offset: usize)",
-        "live offset 0, 1, interior, mid-UTF8 => Range, len => empty done, len+1/MAX => Range",
-        "omitted/negative/fractional/non-integer JSON offset",
-    ),
-    (
-        "f137",
-        "missing,null,wrong_type,fraction,negative",
-        "TYPED_RUST_PARAM",
-        "src/log/paging.rs (Handle::read_cursor max: usize, 1..=MAX_PAGE)",
-        "live max 0 => Invalid, 1..=MAX_PAGE, MAX_PAGE+1 => Invalid, Capacity(3)",
-        "omitted/fractional/negative/non-integer JSON max_bytes",
-    ),
-    (
-        "f139",
-        "missing,null,wrong_type,wrong_ref_type,cross_domain,missing_ref,wrong_version_for_fixed_ref",
-        "AUTHENTICATED_HANDLE_SUBJECT",
-        "src/log/sync.rs:48 (Handle::snapshot(&self, &Filter) derives subject from authenticated &self bound to Store)",
-        "f139_f142_constraint_authenticated_handle_subject_controls: q/g/w Denied, foreign/unknown credential authenticate Denied, other domain isolated empty snapshot",
-        "caller-supplied subject Ref parameter on snapshot (untyped, wrong ref type, cross-domain, missing, or stale version)",
-    ),
-    (
-        "f140,f143",
-        "missing",
-        "TYPED_RUST_PARAM",
-        "src/log/sync.rs (Handle::snapshot / Handle::sync mandatory filter: &Filter)",
-        "f140_f143_constraint_typed_filter_controls: Filter::default() live snapshot/sync + empty JSON decode failure separated",
-        "omitting filter parameter on untyped wire snapshot/sync call",
-    ),
-    (
-        "f141",
-        "valid,null,wrong_type,other_view",
-        "UNAVAILABLE",
-        "src/log/sync.rs:48 (Handle::snapshot(&self, &Filter) has no watermark arg)",
-        "f141 missing + f141_constraint_snapshot_has_no_input_watermark",
-        "snapshot taking a previous watermark parameter",
-    ),
-    (
-        "f142",
-        "missing,null,wrong_type,wrong_ref_type,missing_ref,wrong_version_for_fixed_ref",
-        "AUTHENTICATED_HANDLE_SUBJECT",
-        "src/log/sync.rs:53 (Handle::sync(&self, &Filter, watermark:&str, usize) derives subject from authenticated &self)",
-        "f139_f142_constraint_authenticated_handle_subject_controls + f142 cross_domain watermark ResyncRequired",
-        "caller-supplied subject Ref parameter on sync (untyped, wrong ref type, missing, or stale version)",
-    ),
-    (
-        "f144",
-        "missing,null,wrong_type",
-        "TYPED_MANDATORY",
-        "src/log/sync.rs:53 (Handle::sync(&self, &Filter, watermark: &str, usize))",
-        "f144_constraint_sync_watermark_mandatory: empty \"\" => ResyncRequired; fresh snapshot required first",
-        "optional/omitted/non-string watermark mode on sync",
-    ),
-];
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -578,16 +439,27 @@ fn f126_constraint_typed_events_param() {
 #[test]
 fn t01_04_tx_cut_f127_append_valid_none_c_normal_wp04() {
     let e = Env::new("f127");
+    // No caller-supplied sources list exists: each Entry yields exactly one text
+    // source (the attachment belongs to that source).
     let r = e.p().append("f127-single", TEXT, Some(b"bin")).unwrap();
     assert_eq!(
-        r.subjects.len(),
-        1,
-        "f127 valid: single append creates 1 source"
+        r.subjects,
+        vec![r.source_id.clone()],
+        "f127 valid: single append creates exactly its own source"
     );
     assert_eq!(
         e.p().attachment(&r.source_id).unwrap(),
         b"bin",
         "f127 valid: attachment readable"
+    );
+    let r1 = e
+        .store
+        .append_events(&e.creds.p, "f127-one", &[Entry::main("only")])
+        .unwrap();
+    assert_eq!(
+        r1.subjects,
+        vec![r1.source_id.clone()],
+        "f127 valid: one Entry, one source"
     );
     let rb = e
         .store
@@ -602,18 +474,6 @@ fn t01_04_tx_cut_f127_append_valid_none_c_normal_wp04() {
         rb.subjects[0], rb.subjects[1],
         "f127 valid: distinct sources"
     );
-}
-
-#[test]
-fn f127_constraint_no_independent_external_source_list() {
-    // Accounts for f127 missing/null/wrong_type/empty/bad_element:
-    // Store::append_events has no independent sources parameter; every Entry produces exactly 1 text source.
-    let e = Env::new("f127-constraint");
-    let r = e
-        .store
-        .append_events(&e.creds.p, "f127-c", &[Entry::main("only")])
-        .unwrap();
-    assert_eq!(r.subjects, vec![r.source_id.clone()]);
 }
 
 // ============================================================================
@@ -733,6 +593,7 @@ fn f129_withdraw_source_id(n: &str, variant: &str) {
             assert_progress(n, &e, "f129-valid-next");
             return;
         }
+        // SourceId decoding is shared by withdraw and read (former f135 null/wrong_type).
         "null" => {
             assert!(
                 serde_json::from_str::<SourceId>("null").is_err(),
@@ -740,13 +601,16 @@ fn f129_withdraw_source_id(n: &str, variant: &str) {
             );
         }
         "wrong_type" => {
-            assert!(
-                serde_json::from_str::<SourceId>("12345").is_err(),
-                "{n}: numeric SourceId"
-            );
+            for raw in ["12345", "99"] {
+                assert!(
+                    serde_json::from_str::<SourceId>(raw).is_err(),
+                    "{n}: numeric SourceId {raw}"
+                );
+            }
         }
         "wrong_id_type" => {
-            // Valid values of other real identity types in the same domain (not malformed strings).
+            // Valid values of other real identity types in the same domain, and the
+            // empty id (the nearest value to an omitted source).
             let m = e
                 .p()
                 .list(&Filter::default(), 8, None)
@@ -755,6 +619,7 @@ fn f129_withdraw_source_id(n: &str, variant: &str) {
                 .remove(0);
             let bp = e.p().binding().unwrap();
             let other_ids = [
+                ("empty", ""),
                 ("domain_id", before.domain_id.as_str()),
                 ("takeover_id", before.takeover_id.as_str()),
                 ("principal", bp.principal.as_str()),
@@ -821,29 +686,6 @@ cases! { f129_withdraw_source_id:
     t06_05_policy_each_page_f129_withdraw_wrong_type_none_c_normal_wp04("wrong_type");
     t06_05_policy_each_page_f129_withdraw_wrong_id_type_none_c_normal_wp04("wrong_id_type");
     t06_05_policy_each_page_f129_withdraw_foreign_binding_none_c_normal_wp04("foreign_binding");
-}
-
-#[test]
-fn f129_constraint_typed_source_id_controls() {
-    // Accounts for f129 missing: Handle::withdraw takes mandatory `&SourceId`.
-    let e = Env::new("f129-constraint");
-    let s = e.p().append("f129-src", TEXT, None).unwrap().source_id;
-    let (_tok, w) = e.withdrawer_for(&s);
-    let before = e.status();
-
-    assert_eq!(
-        w.withdraw("f129-empty", &SourceId(String::new()), 1, "ok"),
-        Err(Error::Denied),
-        "empty SourceId denied"
-    );
-    assert_eq!(e.status(), before, "unchanged");
-    assert_eq!(
-        e.p().read(&s, 0, TEXT.len()).unwrap().bytes,
-        TEXT.as_bytes(),
-        "original intact"
-    );
-    assert_eq!(w.withdraw("f129-ok", &s, 1, "ok").unwrap().source_id, s);
-    assert_progress("f129-constraint", &e, "f129-c-next");
 }
 
 #[test]
@@ -959,21 +801,23 @@ fn f131_list_filters(n: &str, variant: &str) {
             assert_eq!(e.status(), before, "{n}: read-only");
             return;
         }
+        // Filter decoding is shared by list, snapshot and sync (former f140/f143
+        // null/wrong_type and the empty-input check of their constraint test).
         "null" => {
-            assert!(
-                serde_json::from_str::<Filter>("null").is_err(),
-                "{n}: null Filter"
-            );
+            for raw in ["null", ""] {
+                assert!(
+                    serde_json::from_str::<Filter>(raw).is_err(),
+                    "{n}: {raw:?} is not a Filter"
+                );
+            }
         }
         "wrong_type" => {
-            assert!(
-                serde_json::from_str::<Filter>("123").is_err(),
-                "{n}: int Filter"
-            );
-            assert!(
-                serde_json::from_str::<Filter>("{\"unknown\":1}").is_err(),
-                "{n}: unknown Filter field"
-            );
+            for raw in ["123", "[1]", "{\"unknown\":1}", "{\"extra\":true}"] {
+                assert!(
+                    serde_json::from_str::<Filter>(raw).is_err(),
+                    "{n}: {raw} is not a Filter"
+                );
+            }
         }
         "both_modes" => {
             assert_eq!(
@@ -1187,7 +1031,8 @@ fn f133_list_limit(n: &str, variant: &str) {
     let f = Filter::default();
     let before = e.status();
     match variant {
-        "valid" | "interior" => {
+        // limit 16 is also the interior value.
+        "valid" => {
             let pg = p.list(&f, 16, None).unwrap();
             assert_eq!(pg.members.len(), rs.len(), "{n}");
             assert!(pg.done && pg.next.is_none(), "{n}");
@@ -1235,7 +1080,6 @@ cases! { f133_list_limit:
     t06_03_cursor_binding_f133_list_below_min_none_c_normal_wp04("below_min");
     t06_03_cursor_binding_f133_list_min_none_c_normal_wp04("min");
     t06_03_cursor_binding_f133_list_min_plus_one_none_c_normal_wp04("min_plus_one");
-    t06_03_cursor_binding_f133_list_interior_none_c_normal_wp04("interior");
     t06_03_cursor_binding_f133_list_max_minus_one_none_c_normal_wp04("max_minus_one");
     t06_03_cursor_binding_f133_list_max_none_c_normal_wp04("max");
 }
@@ -1320,14 +1164,9 @@ fn f135_read_source_id(n: &str, variant: &str) {
             assert_eq!(e.status(), before, "{n}");
             return;
         }
-        "null" => {
-            assert!(serde_json::from_str::<SourceId>("null").is_err(), "{n}");
-        }
-        "wrong_type" => {
-            assert!(serde_json::from_str::<SourceId>("99").is_err(), "{n}");
-        }
         "wrong_id_type" => {
-            // Valid values of other real identity types in the same domain (not malformed strings).
+            // Valid values of other real identity types in the same domain, and the
+            // empty id (the nearest value to an omitted source).
             let m = p
                 .list(&Filter::default(), 8, None)
                 .unwrap()
@@ -1335,6 +1174,7 @@ fn f135_read_source_id(n: &str, variant: &str) {
                 .remove(0);
             let bp = p.binding().unwrap();
             let other_ids = [
+                ("empty", ""),
                 ("domain_id", before.domain_id.as_str()),
                 ("takeover_id", before.takeover_id.as_str()),
                 ("principal", bp.principal.as_str()),
@@ -1380,32 +1220,8 @@ fn f135_read_source_id(n: &str, variant: &str) {
 
 cases! { f135_read_source_id:
     t06_01_utf8_offsets_f135_read_valid_none_c_normal_wp04("valid");
-    t06_01_utf8_offsets_f135_read_null_none_c_normal_wp04("null");
-    t06_01_utf8_offsets_f135_read_wrong_type_none_c_normal_wp04("wrong_type");
     t06_01_utf8_offsets_f135_read_wrong_id_type_none_c_normal_wp04("wrong_id_type");
     t06_01_utf8_offsets_f135_read_foreign_binding_none_c_normal_wp04("foreign_binding");
-}
-
-#[test]
-fn f135_constraint_typed_source_id_controls() {
-    // Accounts for f135 missing: Handle::read_cursor takes mandatory `&SourceId`.
-    let e = Env::new("f135-constraint");
-    let p = e.p();
-    let s = p.append("f135-k", UTF8_TEXT, None).unwrap().source_id;
-    let before = e.status();
-
-    assert_eq!(
-        p.read_cursor(&SourceId(String::new()), 0, 16, None),
-        Err(Error::Denied),
-        "empty SourceId denied"
-    );
-    assert_eq!(e.status(), before, "unchanged");
-    assert_eq!(
-        p.read_cursor(&s, 0, 16, None).unwrap().0.bytes,
-        UTF8_TEXT.as_bytes(),
-        "intact readback"
-    );
-    assert_progress("f135-constraint", &e, "f135-c-next");
 }
 
 fn f136_read_offset(n: &str, variant: &str) {
@@ -1415,7 +1231,8 @@ fn f136_read_offset(n: &str, variant: &str) {
     let len = UTF8_TEXT.len(); // 9
     let before = e.status();
     match variant {
-        "valid" | "min" => {
+        // offset 0 is also the min boundary.
+        "valid" => {
             let (pg, _) = p.read_cursor(&s, 0, 3, None).unwrap();
             assert_eq!(
                 (pg.start, pg.end, pg.bytes.as_slice()),
@@ -1494,7 +1311,6 @@ fn f136_read_offset(n: &str, variant: &str) {
 
 cases! { f136_read_offset:
     t06_01_utf8_offsets_f136_read_valid_none_c_normal_wp04("valid");
-    t06_01_utf8_offsets_f136_read_min_none_c_normal_wp04("min");
     t06_01_utf8_offsets_f136_read_min_plus_one_none_c_normal_wp04("min_plus_one");
     t06_01_utf8_offsets_f136_read_interior_none_c_normal_wp04("interior");
     t06_01_utf8_offsets_f136_read_max_minus_one_none_c_normal_wp04("max_minus_one");
@@ -1508,7 +1324,8 @@ fn f137_read_max_bytes(n: &str, variant: &str) {
     let before = e.status();
     let mut refused = false;
     match variant {
-        "valid" | "interior" => {
+        // max 256 is also the interior value.
+        "valid" => {
             let (pg, _) = p.read_cursor(&s, 0, 256, None).unwrap();
             assert_eq!(pg.bytes, UTF8_TEXT.as_bytes(), "{n}");
         }
@@ -1572,7 +1389,6 @@ cases! { f137_read_max_bytes:
     t06_01_utf8_offsets_f137_read_below_min_none_c_normal_wp04("below_min");
     t06_01_utf8_offsets_f137_read_min_none_c_normal_wp04("min");
     t06_01_utf8_offsets_f137_read_min_plus_one_none_c_normal_wp04("min_plus_one");
-    t06_01_utf8_offsets_f137_read_interior_none_c_normal_wp04("interior");
     t06_01_utf8_offsets_f137_read_max_minus_one_none_c_normal_wp04("max_minus_one");
     t06_01_utf8_offsets_f137_read_max_none_c_normal_wp04("max");
     t06_01_utf8_offsets_f137_read_overflow_none_c_normal_wp04("overflow");
@@ -1797,16 +1613,6 @@ fn f140_f143_filter(n: &str, op: &str, variant: &str) {
                 "{n}: changed filter invalidated"
             );
         }
-        (_, "null") => {
-            assert!(serde_json::from_str::<Filter>("null").is_err(), "{n}");
-        }
-        (_, "wrong_type") => {
-            assert!(serde_json::from_str::<Filter>("[1]").is_err(), "{n}");
-            assert!(
-                serde_json::from_str::<Filter>("{\"extra\":true}").is_err(),
-                "{n}"
-            );
-        }
         other => unreachable!("{other:?}"),
     }
     assert_eq!(e.status(), before, "{n}");
@@ -1821,35 +1627,7 @@ fn f140_f143_filter(n: &str, op: &str, variant: &str) {
 
 cases! { f140_f143_filter:
     t01_09_reconnect_scope_f140_snapshot_valid_none_c_normal_wp04("snapshot", "valid");
-    t01_09_reconnect_scope_f140_snapshot_null_none_c_normal_wp04("snapshot", "null");
-    t01_09_reconnect_scope_f140_snapshot_wrong_type_none_c_normal_wp04("snapshot", "wrong_type");
     t01_09_reconnect_scope_f143_sync_valid_none_c_normal_wp04("sync", "valid");
-    t01_09_reconnect_scope_f143_sync_null_none_c_normal_wp04("sync", "null");
-    t01_09_reconnect_scope_f143_sync_wrong_type_none_c_normal_wp04("sync", "wrong_type");
-}
-
-#[test]
-fn f140_f143_constraint_typed_filter_controls() {
-    // Accounts for f140/f143 missing: Handle::snapshot and Handle::sync take mandatory `&Filter`.
-    // Nearest controls: Filter::default() for unfiltered query, separated from invalid empty JSON decode.
-    let e = Env::new("f140-f143-constraint");
-    let p = e.p();
-    p.append("k1", TEXT, None).unwrap();
-    let before = e.status();
-
-    assert!(
-        serde_json::from_str::<Filter>("").is_err(),
-        "empty input is invalid JSON, not a Filter"
-    );
-    let snap = p.snapshot(&Filter::default()).unwrap();
-    assert_eq!(snap.members.len(), 1);
-    assert!(
-        !p.sync(&Filter::default(), &snap.watermark, 65_536)
-            .unwrap()
-            .invalidated
-    );
-    assert_eq!(e.status(), before);
-    assert_progress("f140-f143-constraint", &e, "f140-c-next");
 }
 
 #[test]
@@ -1863,17 +1641,17 @@ fn t01_09_reconnect_scope_f141_snapshot_missing_none_c_normal_wp04() {
         !snap.watermark.is_empty(),
         "f141 missing: snapshot issues fresh watermark"
     );
-}
-
-#[test]
-fn f141_constraint_snapshot_has_no_input_watermark() {
-    // Accounts for f141 valid/null/wrong_type/other_view:
-    // Handle::snapshot(&self, &Filter) takes no previous watermark parameter.
-    let e = Env::new("f141-constraint");
-    let s = e.p().snapshot(&Filter::default()).unwrap();
-    let raw = serde_json::to_string(&s).unwrap();
-    assert_eq!(serde_json::from_str::<Snapshot>(&raw).unwrap(), s);
-    assert!(serde_json::from_str::<Snapshot>("{\"members\":[],\"watermark\":null}").is_err());
+    // Snapshot takes no previous watermark; its own decoder needs a string watermark.
+    let raw = serde_json::to_string(&snap).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Snapshot>(&raw).unwrap(),
+        snap,
+        "f141: round trip"
+    );
+    assert!(
+        serde_json::from_str::<Snapshot>("{\"members\":[],\"watermark\":null}").is_err(),
+        "f141: null watermark does not decode"
+    );
 }
 
 fn f144_sync_watermark(n: &str, variant: &str) {
@@ -1936,10 +1714,18 @@ fn f144_sync_watermark(n: &str, variant: &str) {
         }
         "other_view" => {
             // Tampered, empty, grant-changed, visibility-changed, or filter-mismatched watermark fails ResyncRequired.
+            // The watermark is mandatory: empty is refused and a null one does not decode.
             assert_eq!(
                 p.sync(&f, "", 65_536),
                 Err(Error::ResyncRequired),
                 "{n}: empty watermark"
+            );
+            assert!(
+                serde_json::from_str::<SyncBatch>(
+                    "{\"transactions\":[],\"watermark\":null,\"invalidated\":false}"
+                )
+                .is_err(),
+                "{n}: null watermark does not decode"
             );
             assert_eq!(
                 p.sync(&f, &tamper(&snap.watermark), 65_536),
@@ -1967,21 +1753,111 @@ fn f144_sync_watermark(n: &str, variant: &str) {
                 Err(Error::ResyncRequired),
                 "{n}: restored grant rev still > old"
             );
+            // Combined refusal: this snapshot predates the withdraw grant, so both the
+            // grant revision and the visibility epoch differ at sync time.
             let fresh = p.snapshot(&f).unwrap();
             let (_tok, w) = e.withdrawer_for(&r1.source_id);
             w.withdraw("f144-w", &r1.source_id, 1, "withdraw").unwrap();
             assert_eq!(
                 p.sync(&f, &fresh.watermark, 65_536),
                 Err(Error::ResyncRequired),
-                "{n}: visibility_epoch changed"
+                "{n}: grant revision and visibility_epoch changed"
             );
+
+            // Isolated visibility guard: select only r2 and withdraw r3 (outside the
+            // selection). The snapshot is taken after the withdraw grant, so the grant
+            // revision, filter and filtered prefix stay equal; only visibility_epoch moves.
+            let r2 = p.append("f144-k2", TEXT, None).unwrap();
+            let r3 = p.append("f144-k3", TEXT, None).unwrap();
+            let f_sel = Filter {
+                source: Some(r2.source_id.clone()),
+                ..Filter::default()
+            };
+            let (_tok3, w3) = e.withdrawer_for(&r3.source_id);
+            let pre_status = e.status();
+            let pre = p.snapshot(&f_sel).unwrap();
+            assert_eq!(pre.members.len(), 1, "{n}: selection holds r2 only");
+            let ok = p.sync(&f_sel, &pre.watermark, 65_536).unwrap();
+            assert!(
+                !ok.invalidated && ok.transactions.is_empty(),
+                "{n}: watermark valid just before withdrawal"
+            );
+            w3.withdraw("f144-w3", &r3.source_id, 1, "withdraw")
+                .unwrap();
+            let post_status = e.status();
+            assert_eq!(
+                post_status.grant_revision, pre_status.grant_revision,
+                "{n}: withdrawal leaves grant revision unchanged"
+            );
+            assert_eq!(
+                post_status.visibility_epoch,
+                pre_status.visibility_epoch + 1,
+                "{n}: withdrawal advances visibility_epoch by 1"
+            );
+            assert_eq!(
+                p.snapshot(&f_sel).unwrap().members,
+                pre.members,
+                "{n}: filtered prefix unchanged"
+            );
+            assert_eq!(
+                p.sync(&f_sel, &pre.watermark, 65_536),
+                Err(Error::ResyncRequired),
+                "{n}: stale visibility_epoch alone denied"
+            );
+            let again = p.snapshot(&f_sel).unwrap();
+            let resumed = p.sync(&f_sel, &again.watermark, 65_536).unwrap();
+            assert!(
+                !resumed.invalidated && resumed.transactions.is_empty(),
+                "{n}: fresh watermark recovers"
+            );
+
             // Recovery via fresh snapshot after resync refusal + unrelated progress.
             let recovered = p.snapshot(&f).unwrap();
-            assert!(
-                recovered.members.is_empty(),
-                "{n}: fresh snapshot omits withdrawn source"
+            assert_eq!(
+                recovered.members.len(),
+                1,
+                "{n}: fresh snapshot omits withdrawn r1 and r3, keeps r2"
+            );
+            assert_eq!(
+                recovered.members, again.members,
+                "{n}: remaining member is r2"
             );
             assert_progress(n, &e, "f144-other-next");
+
+            // Mandatory watermark before the first append: a fresh empty domain still
+            // refuses an empty watermark, and its signed empty snapshot syncs.
+            let empty = Env::new("f144-empty");
+            let ep = empty.p();
+            let empty_before = empty.status();
+            assert_eq!(
+                ep.sync(&f, "", 65_536),
+                Err(Error::ResyncRequired),
+                "{n}: empty watermark on empty domain"
+            );
+            assert_eq!(empty.status(), empty_before, "{n}: refusal has no effect");
+            let empty_snap = ep.snapshot(&f).unwrap();
+            assert!(
+                empty_snap.members.is_empty() && !empty_snap.watermark.is_empty(),
+                "{n}: signed empty snapshot"
+            );
+            let first = ep.sync(&f, &empty_snap.watermark, 65_536).unwrap();
+            assert!(
+                !first.invalidated && first.transactions.is_empty(),
+                "{n}: empty snapshot watermark syncs"
+            );
+            ep.append("f144-empty-k1", TEXT, None).unwrap();
+            let progressed = ep.sync(&f, &empty_snap.watermark, 65_536).unwrap();
+            assert!(
+                !progressed.invalidated && progressed.transactions.len() == 1,
+                "{n}: sync from empty snapshot delivers the first append"
+            );
+            let mut empty_cache = Some(empty_snap);
+            assert_eq!(
+                ep.apply_sync(&f, &mut empty_cache, &progressed),
+                Ok(()),
+                "{n}: apply first append"
+            );
+            assert_eq!(empty_cache.unwrap().members.len(), 1, "{n}: progress");
         }
         other => unreachable!("{other}"),
     }
@@ -1990,30 +1866,6 @@ fn f144_sync_watermark(n: &str, variant: &str) {
 cases! { f144_sync_watermark:
     t01_09_reconnect_scope_f144_sync_valid_none_c_normal_wp04("valid");
     t01_09_reconnect_scope_f144_sync_other_view_none_c_normal_wp04("other_view");
-}
-
-#[test]
-fn f144_constraint_sync_watermark_mandatory() {
-    // Accounts for f144 missing/null/wrong_type: Handle::sync takes mandatory watermark:&str.
-    let e = Env::new("f144-constraint");
-    assert_eq!(
-        e.p().sync(&Filter::default(), "", 65_536),
-        Err(Error::ResyncRequired)
-    );
-    assert!(
-        serde_json::from_str::<SyncBatch>(
-            "{\"transactions\":[],\"watermark\":null,\"invalidated\":false}"
-        )
-        .is_err()
-    );
-    let snap = e.p().snapshot(&Filter::default()).unwrap();
-    assert!(
-        !e.p()
-            .sync(&Filter::default(), &snap.watermark, 65_536)
-            .unwrap()
-            .invalidated
-    );
-    assert_progress("f144-constraint", &e, "f144-c-next");
 }
 
 // ============================================================================
@@ -2263,62 +2115,68 @@ fn input_call_02_single_claim_mutations_task_stream_grants_and_serde_shape() {
 
     // 2. Single-claim mutations on InputRef (validly typed, wrong binding) must never install anything.
     let before = e.status();
-    let mut cases: Vec<(&str, InputRef)> = Vec::new();
-    let mut m = in1.clone();
-    m.id = in2.id.clone();
-    cases.push(("same_text_other_id", m));
-    let mut m = in1.clone();
-    m.session = tamper(&m.session);
-    cases.push(("session", m));
-    let mut m = in1.clone();
-    m.correlation = tamper(&m.correlation);
-    cases.push(("correlation", m));
-    let mut m = in1.clone();
-    m.length += 1;
-    cases.push(("length", m));
-    let mut m = in1.clone();
-    m.digest = tamper(&m.digest);
-    cases.push(("digest", m));
-    let mut m = in1.clone();
-    m.receipt.command_id = "ic2-in2".into();
-    cases.push(("command_id", m));
-    let mut m = in1.clone();
-    m.receipt.intent_digest = tamper(&m.receipt.intent_digest);
-    cases.push(("intent_digest", m));
-    let mut m = in1.clone();
-    m.receipt.tx_seq += 1;
-    cases.push(("tx_seq", m));
-    let mut m = in1.clone();
-    m.receipt.event_seq += 1;
-    cases.push(("event_seq", m));
-    let mut m = in1.clone();
-    m.receipt.source_id = in2.receipt.source_id.clone();
-    cases.push(("source_id", m));
-    let mut m = in1.clone();
-    m.receipt.domain_id = other.status().domain_id;
-    cases.push(("domain_id", m));
-    let mut m = in1.clone();
-    m.receipt.restore_epoch += 1;
-    cases.push(("restore_epoch", m));
-    let mut m = in1.clone();
-    m.receipt.takeover_id = other.status().takeover_id;
-    cases.push(("takeover_id", m));
-    let mut m = in1.clone();
-    m.receipt.principal = tamper(&m.receipt.principal);
-    cases.push(("principal", m));
-    cases.push(("foreign_domain_input", foreign_in));
+    let foreign = other.status();
     // Out-of-range receipt sequence numbers (i64::MAX + 1): each must be
     // refused on its own by the range guard in verify_input before any SQL bind.
     let over = i64::MAX as u64 + 1;
-    let mut m = in1.clone();
-    m.receipt.restore_epoch = over;
-    cases.push(("restore_epoch_over_i64", m));
-    let mut m = in1.clone();
-    m.receipt.tx_seq = over;
-    cases.push(("tx_seq_over_i64", m));
-    let mut m = in1.clone();
-    m.receipt.event_seq = over;
-    cases.push(("event_seq_over_i64", m));
+    fn one(base: &InputRef, change: impl FnOnce(&mut InputRef)) -> InputRef {
+        let mut m = base.clone();
+        change(&mut m);
+        m
+    }
+    let cases: Vec<(&str, InputRef)> = vec![
+        ("same_text_other_id", one(&in1, |m| m.id = in2.id.clone())),
+        ("session", one(&in1, |m| m.session = tamper(&m.session))),
+        (
+            "correlation",
+            one(&in1, |m| m.correlation = tamper(&m.correlation)),
+        ),
+        ("length", one(&in1, |m| m.length += 1)),
+        ("digest", one(&in1, |m| m.digest = tamper(&m.digest))),
+        (
+            "command_id",
+            one(&in1, |m| m.receipt.command_id = "ic2-in2".into()),
+        ),
+        (
+            "intent_digest",
+            one(&in1, |m| {
+                m.receipt.intent_digest = tamper(&m.receipt.intent_digest)
+            }),
+        ),
+        ("tx_seq", one(&in1, |m| m.receipt.tx_seq += 1)),
+        ("event_seq", one(&in1, |m| m.receipt.event_seq += 1)),
+        (
+            "source_id",
+            one(&in1, |m| {
+                m.receipt.source_id = in2.receipt.source_id.clone()
+            }),
+        ),
+        (
+            "domain_id",
+            one(&in1, |m| m.receipt.domain_id = foreign.domain_id.clone()),
+        ),
+        ("restore_epoch", one(&in1, |m| m.receipt.restore_epoch += 1)),
+        (
+            "takeover_id",
+            one(&in1, |m| {
+                m.receipt.takeover_id = foreign.takeover_id.clone()
+            }),
+        ),
+        (
+            "principal",
+            one(&in1, |m| m.receipt.principal = tamper(&m.receipt.principal)),
+        ),
+        ("foreign_domain_input", foreign_in),
+        (
+            "restore_epoch_over_i64",
+            one(&in1, |m| m.receipt.restore_epoch = over),
+        ),
+        ("tx_seq_over_i64", one(&in1, |m| m.receipt.tx_seq = over)),
+        (
+            "event_seq_over_i64",
+            one(&in1, |m| m.receipt.event_seq = over),
+        ),
+    ];
 
     for (idx, (label, bad_in)) in cases.into_iter().enumerate() {
         let ck = format!("ic2-bad-{idx}");
@@ -2688,6 +2546,139 @@ fn input_call_04_cold_reopen_revocation_withdrawal_foreign_and_cas_backup_repair
 }
 
 // ============================================================================
+// Host field assignment (fields-store contract): forged field names in content
+// ============================================================================
+
+#[test]
+fn host_assigns_fields_forged_text_cannot_set_author_route_key_or_permission() {
+    // WP04 has no model entry, so this covers only the host side: the program
+    // assigns author, stream, session, correlation and command keys from the call
+    // site, and content that spells those fields stays content. No model behaviour
+    // is claimed here.
+    let e = Env::new("host-assign");
+    let p = e.p();
+    let forged_corr = "forged-correlation-label";
+    let forged = json!({
+        "command_id": "ha-claimed-key",
+        "author": "Model",
+        "stream": "System",
+        "task": "t-forged",
+        "session": "forged-session",
+        "correlation": forged_corr,
+        "principal": e.q().binding().unwrap().principal,
+        "capability": "Admin",
+        "scope": "admin",
+    })
+    .to_string();
+    let control = p.append("ha-control", "plain control", None).unwrap();
+    let s0 = e.status();
+
+    // Generic append, dedicated input, and dedicated call with forged request bytes.
+    let r_app = p.append("ha-append", &forged, None).unwrap();
+    let r_in = e
+        .store
+        .record_input(&e.creds.p, "ha-input", &forged)
+        .unwrap();
+    let in_ref = p.input("ha-input").unwrap().expect("InputRef");
+    let r_call = e
+        .store
+        .record_call(
+            &e.creds.p,
+            "ha-call",
+            &in_ref,
+            &Stream::Main,
+            forged.as_bytes(),
+        )
+        .unwrap();
+    let s1 = e.status();
+    assert_eq!(
+        (s1.tx_head - s0.tx_head, s1.event_head - s0.event_head),
+        (3, 3),
+        "one host event per route, nothing extra"
+    );
+
+    let member = |s: &SourceId| {
+        let f = Filter {
+            source: Some(s.clone()),
+            ..Filter::default()
+        };
+        let mut pg = p.list(&f, 4, None).unwrap();
+        assert_eq!(pg.members.len(), 1, "one listed event for {s:?}");
+        pg.members.remove(0)
+    };
+    let host = member(&control.source_id);
+    assert_eq!(host.author, Author::Master, "control author");
+    for (route, src, author) in [
+        ("append", &r_app.source_id, Author::Master),
+        ("record_input", &r_in.source_id, Author::Master),
+        ("record_call", &r_call.source_id, Author::Environment),
+    ] {
+        let m = member(src);
+        assert_eq!(m.author, author, "{route}: host author");
+        assert_eq!(m.stream, Stream::Main, "{route}: host stream");
+        assert_eq!(m.session, host.session, "{route}: host session");
+        assert_ne!(m.correlation, forged_corr, "{route}: host correlation");
+    }
+    assert_eq!(in_ref.session, host.session, "input session from host");
+    assert_eq!(
+        member(&r_call.source_id).correlation,
+        in_ref.correlation,
+        "call correlation inherited from its input, not from bytes"
+    );
+
+    // Content is kept verbatim as content.
+    assert_eq!(
+        p.read(&r_app.source_id, 0, forged.len()).unwrap().bytes,
+        forged.as_bytes()
+    );
+    assert_eq!(p.input_original(&in_ref).unwrap(), forged.as_bytes());
+    let call_ref = p.call("ha-call").unwrap().expect("CallRef");
+    assert_eq!(call_ref.stream, Stream::Main, "call stream from argument");
+    assert_eq!(p.call_original(&call_ref).unwrap(), forged.as_bytes());
+
+    // The claimed key, correlation, principal and streams bind nothing.
+    assert_eq!(
+        p.receipt("ha-claimed-key").unwrap(),
+        None,
+        "claimed key unbound"
+    );
+    assert_eq!(
+        p.input("ha-claimed-key"),
+        Ok(None),
+        "claimed key not an input"
+    );
+    let by_corr = Filter {
+        correlation: Some(forged_corr.into()),
+        ..Filter::default()
+    };
+    assert!(
+        p.list(&by_corr, 16, None).unwrap().members.is_empty(),
+        "forged correlation matches no event"
+    );
+    for s in [&r_app.source_id, &r_in.source_id, &r_call.source_id] {
+        assert_eq!(e.q().read(s, 0, 16), Err(Error::Denied), "q named in text");
+    }
+    let forged_task = Stream::Task {
+        task: "t-forged".into(),
+        execution: None,
+    };
+    assert_eq!(
+        e.store
+            .record_call(&e.creds.p, "ha-task", &in_ref, &forged_task, REQ_BYTES),
+        Err(Error::Denied),
+        "task named in text is not granted"
+    );
+    assert_eq!(
+        e.store
+            .record_call(&e.creds.p, "ha-sys", &in_ref, &Stream::System, REQ_BYTES),
+        Err(Error::Invalid),
+        "System stream named in text stays unavailable"
+    );
+    assert_eq!(e.status(), s1, "refusals leave state unchanged");
+    assert_progress("host-assign", &e, "ha-next");
+}
+
+// ============================================================================
 // Real SIGKILL (signal 9) boundary tests for record_input & record_call
 // ============================================================================
 
@@ -2815,160 +2806,102 @@ fn maybe_run_child(full_name: &str, is_call: bool, target_key: &str) -> bool {
     true
 }
 
-fn sigkill_record_input(test_name: &str, cut: &str) {
+/// One dedicated route under a real SIGKILL at `cut`: `record_input`, or
+/// `record_call` (with a committed parent input) when `is_call`.
+fn sigkill_route(test_name: &str, cut: &str, is_call: bool) {
     let full = libtest_name(module_path!(), test_name);
-    let key = "sk-input";
-    if maybe_run_child(&full, false, key) {
-        return;
-    }
-    probe::observe(|_| {});
-    probe::on_boundary(|_, _| {});
-    let e = Env::new(test_name);
-    let s0 = e.status();
-    let Env {
-        store,
-        creds,
-        root,
-        _ws,
-    } = e;
-    drop(store);
-
-    let witness = run_sigkill_child(&full, cut, &root, key);
-
-    let store = Store::open(&root).expect("cold reopen after SIGKILL");
-    assert_eq!(
-        Store::open(&root).err(),
-        Some(Error::Busy),
-        "{test_name}: lock held"
-    );
-    let p = store.authenticate(&creds.p).unwrap();
-    let found = p.input(key).unwrap();
-    let s1 = store.status().unwrap();
-    let lookup_outcome = if cut == BEFORE {
-        assert_eq!(found, None, "{test_name}: rolled back before_commit");
-        assert_eq!(s1, s0, "{test_name}: status unchanged before_commit");
-        // Justified local replay on dedicated route (never generic append).
-        let r = store.record_input(&creds.p, key, TEXT).unwrap();
-        let in_ref = p.input(key).unwrap().expect("committed after replay");
-        assert_eq!(in_ref.receipt, r);
-        assert_eq!(p.input_original(&in_ref).unwrap(), TEXT.as_bytes());
-        "absent_reentered"
+    let (route, key, progress_key) = if is_call {
+        ("record_call", "sk-call", "sk-call-next")
     } else {
-        let in_ref = found.expect("committed after_commit_before_receipt");
-        assert_eq!(
-            (s1.tx_head - s0.tx_head, s1.event_head - s0.event_head),
-            (1, 1)
-        );
-        assert_eq!(p.input_original(&in_ref).unwrap(), TEXT.as_bytes());
-        assert_eq!(
-            store.record_input(&creds.p, key, TEXT),
-            Ok(in_ref.receipt),
-            "{test_name}: idempotent replay"
-        );
-        assert_eq!(
-            store.status().unwrap(),
-            s1,
-            "{test_name}: replay adds nothing"
-        );
-        assert_eq!(
-            store.record_input(&creds.p, key, "changed"),
-            Err(Error::Conflict)
-        );
-        "committed_reused"
+        ("record_input", "sk-input", "sk-in-next")
     };
-    let env_after = Env {
-        store,
-        creds,
-        root,
-        _ws,
-    };
-    assert_progress(test_name, &env_after, "sk-in-next");
-    let final_s = env_after.status();
-    emit_evidence(
-        test_name,
-        "sigkill_boundary",
-        json!({
-            "route": "record_input",
-            "witness": witness,
-            "signal": 9,
-            "lookup": lookup_outcome,
-            "tx_head": final_s.tx_head,
-            "event_head": final_s.event_head,
-            "progress_key": "sk-in-next",
-        }),
-    );
-}
-
-fn sigkill_record_call(test_name: &str, cut: &str) {
-    let full = libtest_name(module_path!(), test_name);
-    let key = "sk-call";
-    if maybe_run_child(&full, true, key) {
+    if maybe_run_child(&full, is_call, key) {
         return;
     }
     probe::observe(|_| {});
     probe::on_boundary(|_, _| {});
     let e = Env::new(test_name);
-    e.store
-        .record_input(&e.creds.p, "sk-parent-in", TEXT)
-        .unwrap();
-    let in_ref = e.p().input("sk-parent-in").unwrap().unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(e.root.with_extension("input_ref.json"))
-        .and_then(|mut f| f.write_all(&serde_json::to_vec(&in_ref).unwrap()))
-        .unwrap();
-    let s0 = e.status();
-    let Env {
-        store,
-        creds,
-        root,
-        _ws,
-    } = e;
-    drop(store);
-
-    let witness = run_sigkill_child(&full, cut, &root, key);
-
-    let store = Store::open(&root).expect("cold reopen after SIGKILL");
-    assert_eq!(
-        Store::open(&root).err(),
-        Some(Error::Busy),
-        "{test_name}: lock held"
-    );
-    let p = store.authenticate(&creds.p).unwrap();
-    let found = p.call(key).unwrap();
-    let s1 = store.status().unwrap();
-    let lookup_outcome = if cut == BEFORE {
-        assert_eq!(found, None, "{test_name}: rolled back before_commit");
-        assert_eq!(s1, s0, "{test_name}: status unchanged before_commit");
-        let r = store
-            .record_call(&creds.p, key, &in_ref, &Stream::Main, REQ_BYTES)
+    let parent = is_call.then(|| {
+        e.store
+            .record_input(&e.creds.p, "sk-parent-in", TEXT)
             .unwrap();
-        let call_ref = p.call(key).unwrap().expect("committed after replay");
-        assert_eq!(call_ref.receipt, r);
-        assert_eq!(p.call_original(&call_ref).unwrap(), REQ_BYTES);
+        let in_ref = e.p().input("sk-parent-in").unwrap().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(e.root.with_extension("input_ref.json"))
+            .and_then(|mut f| f.write_all(&serde_json::to_vec(&in_ref).unwrap()))
+            .unwrap();
+        in_ref
+    });
+    let s0 = e.status();
+    let Env {
+        store,
+        creds,
+        root,
+        _ws,
+    } = e;
+    drop(store);
+
+    let witness = run_sigkill_child(&full, cut, &root, key);
+
+    let store = Store::open(&root).expect("cold reopen after SIGKILL");
+    assert_eq!(
+        Store::open(&root).err(),
+        Some(Error::Busy),
+        "{test_name}: lock held"
+    );
+    let p = store.authenticate(&creds.p).unwrap();
+    let original: &[u8] = if is_call { REQ_BYTES } else { TEXT.as_bytes() };
+    // Dedicated route only (never generic append); `changed` alters the intent.
+    let record = |changed: bool| match &parent {
+        None => store.record_input(&creds.p, key, if changed { "changed" } else { TEXT }),
+        Some(in_ref) => {
+            let request = if changed { REQ_ALT } else { REQ_BYTES };
+            store.record_call(&creds.p, key, in_ref, &Stream::Main, request)
+        }
+    };
+    // Typed lookup on the same route: committed receipt and original bytes.
+    let lookup = || match &parent {
+        None => p
+            .input(key)
+            .unwrap()
+            .map(|r| (p.input_original(&r).unwrap(), r.receipt)),
+        Some(_) => p
+            .call(key)
+            .unwrap()
+            .map(|c| (p.call_original(&c).unwrap(), c.receipt)),
+    };
+    let found = lookup();
+    let s1 = store.status().unwrap();
+    let lookup_outcome = if cut == BEFORE {
+        assert_eq!(found, None, "{test_name}: rolled back before_commit");
+        assert_eq!(s1, s0, "{test_name}: status unchanged before_commit");
+        let r = record(false).unwrap();
+        assert_eq!(
+            lookup(),
+            Some((original.to_vec(), r)),
+            "{test_name}: committed after re-entry"
+        );
         "absent_reentered"
     } else {
-        let call_ref = found.expect("committed after_commit_before_receipt");
+        let (bytes, receipt) = found.expect("committed after_commit_before_receipt");
         assert_eq!(
             (s1.tx_head - s0.tx_head, s1.event_head - s0.event_head),
             (1, 1)
         );
-        assert_eq!(p.call_original(&call_ref).unwrap(), REQ_BYTES);
-        assert_eq!(
-            store.record_call(&creds.p, key, &in_ref, &Stream::Main, REQ_BYTES),
-            Ok(call_ref.receipt),
-            "{test_name}: idempotent replay"
-        );
+        assert_eq!(bytes, original, "{test_name}: original bytes");
+        assert_eq!(record(false), Ok(receipt), "{test_name}: idempotent replay");
         assert_eq!(
             store.status().unwrap(),
             s1,
             "{test_name}: replay adds nothing"
         );
         assert_eq!(
-            store.record_call(&creds.p, key, &in_ref, &Stream::Main, REQ_ALT),
-            Err(Error::Conflict)
+            record(true),
+            Err(Error::Conflict),
+            "{test_name}: changed intent"
         );
         "committed_reused"
     };
@@ -2978,45 +2911,55 @@ fn sigkill_record_call(test_name: &str, cut: &str) {
         root,
         _ws,
     };
-    assert_progress(test_name, &env_after, "sk-call-next");
+    assert_progress(test_name, &env_after, progress_key);
     let final_s = env_after.status();
     emit_evidence(
         test_name,
         "sigkill_boundary",
         json!({
-            "route": "record_call",
+            "route": route,
             "witness": witness,
             "signal": 9,
             "lookup": lookup_outcome,
             "tx_head": final_s.tx_head,
             "event_head": final_s.event_head,
-            "progress_key": "sk-call-next",
+            "progress_key": progress_key,
         }),
     );
 }
 
 #[test]
 fn input_call_05_sigkill_record_input_before_commit() {
-    sigkill_record_input("input_call_05_sigkill_record_input_before_commit", BEFORE);
+    sigkill_route(
+        "input_call_05_sigkill_record_input_before_commit",
+        BEFORE,
+        false,
+    );
 }
 
 #[test]
 fn input_call_06_sigkill_record_input_after_commit_before_receipt() {
-    sigkill_record_input(
+    sigkill_route(
         "input_call_06_sigkill_record_input_after_commit_before_receipt",
         AFTER,
+        false,
     );
 }
 
 #[test]
 fn input_call_07_sigkill_record_call_before_commit() {
-    sigkill_record_call("input_call_07_sigkill_record_call_before_commit", BEFORE);
+    sigkill_route(
+        "input_call_07_sigkill_record_call_before_commit",
+        BEFORE,
+        true,
+    );
 }
 
 #[test]
 fn input_call_08_sigkill_record_call_after_commit_before_receipt() {
-    sigkill_record_call(
+    sigkill_route(
         "input_call_08_sigkill_record_call_after_commit_before_receipt",
         AFTER,
+        true,
     );
 }

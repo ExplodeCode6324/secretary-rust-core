@@ -2,6 +2,8 @@
 
 [English](WP04-conditions.en.md) · [逐对清单](WP04-conditions.csv) · [A 存储](WP04-A.zh-CN.md) · [B Log](WP04-B.zh-CN.md) · [C 观测](WP04-C.zh-CN.md) · [D 应用](WP04.zh-CN.md) · [字段](WP04-fields.zh-CN.md) · [系统路径](../system-tests.zh-CN.md)
 
+**适用范围。** WP04 及后续单引用本页时，执行和验收遵循[分层测试](../../../../workflows/testing.md)。下文是设计时的模板索引和定向取证方法。选定要证明独立影响的判断后，再按下文逐项核实。
+
 以 WP02 v7 `c6eac53` 和本批合同为准。**全部 NOT_TESTED。** 先写可复现的条件对，再在 Rust 候选上核实际求值。测试输入的数量无法回答哪些条件已经测过。
 
 ## 先按编号取两端

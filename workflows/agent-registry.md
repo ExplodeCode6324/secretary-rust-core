@@ -14,6 +14,7 @@
 | --- | --- |
 | agy（Antigravity CLI） | 通过 Antigravity CLI 执行工作包。 |
 | Gemini 桌面应用 | 通过 `../gemini-app-cli` 项目提供的 CLI 调用桌面应用。 |
+| 本机 Claude Code | 可用独立 CLI 会话按[分层测试](testing.md)编写测试。与参考会话隔离。 |
 | 本机 Hermes | 使用本机 Hermes 的独立 session 执行工作包。 |
 | 本机 WorkBuddy CLI | 命令入口为 `codebuddy`；使用 MiniMax M4、最高思考强度、1M 上下文，显式传入 `codebuddy --model minimax-m4 --effort max --context-window 1m`；非交互任务追加 `-p` 和任务提示。 |
 | 子代理 | 调度agent支持的子代理 |
@@ -39,6 +40,7 @@ Master appoints the coordinator; there is no default coordinator.
 | --- | --- |
 | agy (Antigravity CLI) | Execute work packages through the Antigravity CLI. |
 | Gemini desktop application | Invoke the desktop application through the CLI provided by the `../gemini-app-cli` project. |
+| Local Claude Code | A separate CLI session can write tests under [Risk-based testing](testing.md). Keep it separate from advice. |
 | Local Hermes | Use an independent local Hermes session for the work package. |
 | Local WorkBuddy CLI | Use the `codebuddy` command with MiniMax M4, maximum reasoning effort, and a 1M context window. Pass `codebuddy --model minimax-m4 --effort max --context-window 1m` explicitly; add `-p` and the task prompt for non-interactive work. |
 | Subagents | Use subagents supported by the coordinator. |

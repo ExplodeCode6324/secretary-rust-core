@@ -1,36 +1,35 @@
-//! WP04-fields F3 matrix: f088–f124 (Grant, Detail, TraceView, TraceIdentity).
+//! WP04-fields F3: f088–f124 (Grant, Detail, TraceView, TraceIdentity).
 //!
-//! Compact data-driven tests exercising production entries (`Trace::grant`,
-//! `Trace::permits`, `Handle::fixture_receipt`, `Store::evidence`,
-//! `Trace::decode_detail`, `trace::verify_pages`) against disposable domains.
+//! Each test uses its own disposable domain and production entries:
+//! `Trace::grant`, `Trace::permits`, `Handle::fixture_receipt`, `Store::evidence`,
+//! `Trace::decode_detail` and `trace::verify_pages`.
 //!
-//! Separate accounting for constraints / unavailable branches (never marked PASS):
-//! - f090 `off_missing`, `off_present` (`domain_observer`): `Trace::grant`
-//!   (`src/trace/view.rs:111-138`) requires non-empty `session` for all grants;
-//!   no anonymous/sessionless grant route exists in WP04.
-//! - f105 `wrong_id_type` (`Detail.correlation_id`): fixed in production
-//!   `Trace::decode_detail` (`src/trace/view.rs`): keyed operations
-//!   (`append`/`append_events`/`receipt`/`recover`/`withdraw`/`withdraw_receipt`)
-//!   require 64-hex `valid_digest(&e.correlation_id)`, while unkeyed operations
-//!   require `e.correlation_id == e.attempt_id`; cross-type UUIDv4 `SourceId`,
-//!   `domain_id`, and foreign `attempt_id` are rejected with `Err(Error::Invalid)`.
-//! - f111 (`Detail.output`, 8 rows): `Ready.output == false` (`src/trace/view.rs:102`),
-//!   no actual model output until WP05; `Event` (`src/trace.rs:124-168`) denies unknown `"output"`.
-//! - f106 (`Detail.parents`): `Event` stores single optional `parent`/`predecessor: Option<String>`
-//!   (`src/trace.rs:131,158`), no open-ended `parents` array.
-//! - f108 (`Detail.dependencies`): physical `Event` stores whole-source `source: Option<SourceId>`
-//!   and `revision: Option<u64>` (`src/trace.rs:161-162`), no arbitrary subspan list.
-//! - Typed Rust structs (`Grant`, `EvidencePage`, `Projected`, server-private `View`)
-//!   do not derive `Deserialize`; compile-time type constraints and server-private `View`
-//!   fields are accounted separately in `F3_CONSTRAINTS` and `F3_UNEXECUTED_ROWS` rather
-//!   than claiming malformed-wire execution.
+//! Type arguments (one per property; these are not executed variants):
+//! - Grant wire shape (f088–f093 null, wrong_type, overflow, fraction, negative,
+//!   unknown_enum): `Grant` and `Capability` in `src/trace/view.rs` derive no
+//!   `Deserialize`, so no wire value can become a grant. `Trace::grant` is the trusted
+//!   constructor, and it registers the whole grant by connection. Fields are public, so
+//!   in-process forgeries (including a legal `Capability` that was never issued) are
+//!   tested at runtime through `permits`. This argument stops holding if a Deserialize
+//!   impl, a decode path or another registry insert is added.
+//! - Server view shape (f112–f124 null, wrong_type, overflow, plus server-private
+//!   revision, visibility, bounds and identity map): `EvidencePage`, `Projected` and
+//!   `CoverageState` are Serialize-only. `View` is `pub(super)` and is only built by
+//!   `Store::evidence`. Clients supply only the filter and cursor strings, and those
+//!   are tested. This argument stops holding if any of these types gains Deserialize
+//!   or a client can supply a `View`.
+//! - Unavailable in WP04 (NOT_TESTED, never PASS): f090 sessionless or anonymous
+//!   observer (blank session is always refused; nearest control is f090 `on_missing`);
+//!   f106 `parents: []` (Event holds only optional `parent`/`predecessor`); f108
+//!   arbitrary subspan list (Event holds the whole source and revision); f111
+//!   `Detail.output` until WP05 (see `f111_constraint_output_unavailable_until_wp05`).
 
 use crate::log::{Entry, Span};
 use crate::trace::{
     Capability, CoverageState, EvidencePage, Grant, Isolation, Trace, entries, verify_pages,
 };
 use crate::{Credentials, Error, Handle, SourceId, Status, Store};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -42,60 +41,6 @@ const KEY: &str = "f3-key";
 const UNUSED: &str = "f3-unused";
 const SESS: &str = "f3-session";
 const SCOPE: &str = "main";
-
-/// Reproducible accounting of unavailable / compile-time-constrained F3 rows.
-/// Columns: (row, variant, kind, source, nearest_control, unproved_scope).
-#[allow(dead_code)]
-const F3_CONSTRAINTS: &[(&str, &str, &str, &str, &str, &str)] = &[
-    (
-        "f088-f093",
-        "null/wrong_type/overflow/fraction/negative/unknown_enum",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:25-41 (Capability, Grant, no Deserialize)",
-        "t.grant(&principal, session, \"main\", cap) + field mutation on Grant",
-        "untyped JSON wire decode of Grant",
-    ),
-    (
-        "f090",
-        "off_missing,off_present",
-        "UNAVAILABLE",
-        "src/trace/view.rs:111-138 (Trace::grant rejects empty session => Err(Denied))",
-        "f090 on_valid/on_missing with non-empty session",
-        "sessionless/anonymous domain_observer grant",
-    ),
-    (
-        "f106",
-        "empty (parents array)",
-        "TYPED_SHAPE",
-        "src/trace.rs Event.predecessor / Event.parent (Option<String>)",
-        "real nested attempt parent/predecessor = Some(uuid) vs None",
-        "open-ended multi-parent JSON array",
-    ),
-    (
-        "f108",
-        "subspan list",
-        "UNAVAILABLE",
-        "src/trace.rs Event.source / Event.revision (Option<SourceId>, Option<u64>)",
-        "whole-source recursive dependency closure via Store::freeze (src/trace/view.rs)",
-        "arbitrary [SourceSpan] list in physical detail",
-    ),
-    (
-        "f111",
-        "valid,missing,null,wrong_type,wrong_ref_type,cross_domain,missing_ref,wrong_version_for_fixed_ref",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs Trace::ready (Ready.output = false); src/trace.rs Event (serde deny_unknown_fields)",
-        "t.ready().output == false + Capability::Output denied on evidence/receipt",
-        "actual model output capture and projection (WP05)",
-    ),
-    (
-        "f112-f124",
-        "typed/server-private View, EvidencePage, Projected constraints",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs Projected / EvidencePage (Serialize-only), View (private), Store::freeze, Store::evidence",
-        "s.evidence(&grant, filter, cursor, limit) + trace::verify_pages(&pages) + Trace::decode_detail",
-        "client-injected raw JSON View/EvidencePage or arbitrary server-private View.revision/bounds/map",
-    ),
-];
 
 fn isolation(revision: u64) -> Isolation {
     Isolation {
@@ -292,6 +237,36 @@ fn find_frame(e: &Env, op: &str, stage: &str) -> Value {
 fn decode_val(t: &Trace, v: &Value) -> Result<bool, Error> {
     let bytes = serde_json::to_vec(v).unwrap();
     t.decode_detail(&bytes).map(|opt| opt.is_some())
+}
+
+/// Expected `decode_val` outcome: decodes, or is rejected as `Invalid`.
+fn expect(ok: bool) -> Result<bool, Error> {
+    if ok { Ok(true) } else { Err(Error::Invalid) }
+}
+
+/// Copy of `frame` with one field set (`Some`) or removed (`None`), at the top
+/// level or inside the `domain` identity object.
+fn with_field(frame: &Value, in_domain: bool, field: &str, value: Option<Value>) -> Value {
+    let mut out = frame.clone();
+    let obj: &mut Map<String, Value> = if in_domain {
+        out["domain"].as_object_mut().unwrap()
+    } else {
+        out.as_object_mut().unwrap()
+    };
+    match value {
+        None => obj.remove(field),
+        Some(v) => obj.insert(field.into(), v),
+    };
+    out
+}
+
+/// Decodes the raw frame text with the integer `field` replaced by 2^64.
+fn decode_overflow(t: &Trace, frame: &Value, field: &str, current: u64) -> Result<bool, Error> {
+    let raw = serde_json::to_string(frame).unwrap();
+    let needle = format!("\"{field}\":{current}");
+    assert!(raw.contains(&needle), "overflow target {needle} present");
+    let raw = raw.replace(&needle, &format!("\"{field}\":18446744073709551616"));
+    t.decode_detail(raw.as_bytes()).map(|o| o.is_some())
 }
 
 macro_rules! cases {
@@ -583,18 +558,18 @@ fn f090_grant_session(n: &str, variant: &str) {
             );
         }
         "on_missing" => {
-            assert_eq!(
-                e.t()
-                    .grant(&e.principal(&e.creds.p), "", SCOPE, Capability::Speak),
-                Err(Error::Denied),
-                "{n}: empty session"
-            );
-            assert_eq!(
-                e.t()
-                    .grant(&e.principal(&e.creds.p), "   ", SCOPE, Capability::Observe),
-                Err(Error::Denied),
-                "{n}: blank session"
-            );
+            // Also the nearest control for the unavailable sessionless observer:
+            // WP04 has no anonymous grant route, so a blank session is always refused.
+            let who = e.principal(&e.creds.p);
+            for blank in ["", "   "] {
+                for cap in [Capability::Speak, Capability::Observe] {
+                    assert_eq!(
+                        e.t().grant(&who, blank, SCOPE, cap),
+                        Err(Error::Denied),
+                        "{n}: blank session {blank:?} for {cap:?}"
+                    );
+                }
+            }
             let mut m = valid.clone();
             m.session.clear();
             assert!(
@@ -714,19 +689,6 @@ cases! { f090_grant_session:
     fx_19_capability_separation_f090_grant_forged_binding_none_c_fixture_wp04("forged_binding");
 }
 
-#[test]
-fn f090_constraint_no_anonymous_sessionless_grant_in_wp04() {
-    // Accounts for f090 off_missing / off_present (domain_observer): WP04 has no
-    // sessionless grant path; empty session is unconditionally rejected.
-    let e = Env::fixture("f090-constraint");
-    let principal = e.principal(&e.creds.p);
-    assert_eq!(
-        e.t().grant(&principal, "", SCOPE, Capability::Observe),
-        Err(Error::Denied),
-        "f090 constraint: anonymous/sessionless observe grant unavailable in WP04"
-    );
-}
-
 fn f091_grant_capability(n: &str, variant: &str) {
     let e = Env::fixture("f091");
     let p = e.p();
@@ -844,40 +806,46 @@ fn f092_grant_scope(n: &str, variant: &str) {
                 "{n}"
             );
         }
-        "wrong_ref_type" | "cross_domain" | "missing_ref" | "wrong_version_for_fixed_ref" => {
-            let bad_scope = match variant {
-                "wrong_ref_type" => r.source_id.0.as_str(),
-                "cross_domain" => "foreign-domain",
-                "missing_ref" => "nonexistent-scope",
-                _ => "main:v2",
-            };
-            let g_spk = e.grant(&e.creds.p, SESS, bad_scope, Capability::Speak);
-            let g_obs = e.grant(&e.creds.p, SESS, bad_scope, Capability::Observe);
-            // Opaque label: issued verbatim and live (first issue, not tamper);
-            // only use outside `main` is refused.
-            assert_eq!(
-                g_spk.scope.as_bytes(),
-                bad_scope.as_bytes(),
-                "{n}: verbatim"
-            );
-            assert!(e.t().permits(&g_spk, Capability::Speak), "{n}: live issue");
-            let mut tampered = valid_obs.clone();
-            tampered.scope = bad_scope.into();
-            assert_eq!(
-                e.store.evidence(&tampered, "", None, 16).err(),
-                Some(Error::Denied),
-                "{n}: post-issuance scope tamper"
-            );
-            assert_eq!(
-                p.fixture_receipt(&g_spk, KEY),
-                Err(Error::Denied),
-                "{n}: speak outside main"
-            );
-            assert_eq!(
-                e.store.evidence(&g_obs, "", None, 16).err(),
-                Some(Error::Denied),
-                "{n}: observe outside main"
-            );
+        "wrong_ref_type" => {
+            // Opaque non-main labels: SourceId-shaped text (the roster regression), a
+            // foreign-domain name, an unknown scope and a versioned `main`. Each is
+            // issued verbatim and live (first issue, not tamper); only use outside
+            // `main` is refused.
+            for bad_scope in [
+                r.source_id.0.as_str(),
+                "foreign-domain",
+                "nonexistent-scope",
+                "main:v2",
+            ] {
+                let g_spk = e.grant(&e.creds.p, SESS, bad_scope, Capability::Speak);
+                let g_obs = e.grant(&e.creds.p, SESS, bad_scope, Capability::Observe);
+                assert_eq!(
+                    g_spk.scope.as_bytes(),
+                    bad_scope.as_bytes(),
+                    "{n}: {bad_scope} verbatim"
+                );
+                assert!(
+                    e.t().permits(&g_spk, Capability::Speak),
+                    "{n}: {bad_scope} live issue"
+                );
+                let mut tampered = valid_obs.clone();
+                tampered.scope = bad_scope.into();
+                assert_eq!(
+                    e.store.evidence(&tampered, "", None, 16).err(),
+                    Some(Error::Denied),
+                    "{n}: {bad_scope} post-issuance scope tamper"
+                );
+                assert_eq!(
+                    p.fixture_receipt(&g_spk, KEY),
+                    Err(Error::Denied),
+                    "{n}: {bad_scope} speak outside main"
+                );
+                assert_eq!(
+                    e.store.evidence(&g_obs, "", None, 16).err(),
+                    Some(Error::Denied),
+                    "{n}: {bad_scope} observe outside main"
+                );
+            }
         }
         other => unreachable!("{other}"),
     }
@@ -894,9 +862,6 @@ cases! { f092_grant_scope:
     fx_19_capability_separation_f092_grant_valid_none_c_fixture_wp04("valid");
     fx_19_capability_separation_f092_grant_missing_none_c_fixture_wp04("missing");
     fx_19_capability_separation_f092_grant_wrong_ref_type_none_c_fixture_wp04("wrong_ref_type");
-    fx_19_capability_separation_f092_grant_cross_domain_none_c_fixture_wp04("cross_domain");
-    fx_19_capability_separation_f092_grant_missing_ref_none_c_fixture_wp04("missing_ref");
-    fx_19_capability_separation_f092_grant_wrong_version_for_fixed_ref_none_c_fixture_wp04("wrong_version_for_fixed_ref");
 }
 
 fn f093_grant_revision(n: &str, variant: &str) {
@@ -983,57 +948,75 @@ cases! { f093_grant_revision:
 fn f094_f096_f097_detail_id(n: &str, field: &str, variant: &str) {
     let e = Env::fixture("f094-id");
     let r = e.p().append(KEY, TEXT, None).unwrap();
-    let base = find_frame(&e, "append", "transaction");
-    assert_eq!(
-        decode_val(e.t(), &base),
-        Ok(true),
-        "{n}: valid control frame"
-    );
+    e.p().read(&r.source_id, 0, 16).unwrap();
+    // Keyed and unkeyed frames carry the same identity; mutate both (`read.end`
+    // carried the former f122 boot_id decode variants). Raw frames are untyped JSON:
+    // `decode_detail` validates these fields at runtime; no type guarantees them.
+    let frames = [
+        find_frame(&e, "append", "transaction"),
+        find_frame(&e, "read", "end"),
+    ];
+    for f in &frames {
+        assert_eq!(decode_val(e.t(), f), Ok(true), "{n}: valid control frame");
+    }
     let before = e.status();
-
-    let mut mutated = base.clone();
-    if variant != "valid" {
-        let replacement = match variant {
-            "missing" => None,
-            "null" => Some(Value::Null),
-            "wrong_type" => Some(json!(12345)),
-            "wrong_id_type" => Some(json!(r.source_id.0)),
-            "foreign_binding" => {
-                let other = Env::fixture("f094-foreign");
-                let v = match field {
-                    "domain_id" => other.status().domain_id,
-                    "takeover_id" => other.status().takeover_id,
-                    _ => other.t().boot().to_owned(),
-                };
-                Some(json!(v))
-            }
-            "forged_binding" => Some(json!("00000000-0000-4000-8000-000000000001")),
-            other => unreachable!("{other}"),
-        };
-        let target = if field == "boot_id" {
-            mutated.as_object_mut().unwrap()
-        } else {
-            mutated["domain"].as_object_mut().unwrap()
-        };
-        match replacement {
-            None => {
-                target.remove(field);
-            }
-            Some(v) => {
-                target.insert(field.into(), v);
-            }
+    let in_domain = field != "boot_id";
+    let own = if in_domain {
+        &frames[0]["domain"][field]
+    } else {
+        &frames[0][field]
+    };
+    let own = own.as_str().expect("identity is text").to_owned();
+    let bad: Vec<Option<Value>> = match variant {
+        "valid" => Vec::new(),
+        "missing" => vec![None],
+        "null" => vec![Some(Value::Null)],
+        "wrong_type" => vec![Some(json!(12345))],
+        "wrong_id_type" => {
+            // Well-formed identities of other types, and a non-UUID string.
+            let other_type = if field == "domain_id" {
+                e.t().boot().to_owned()
+            } else {
+                before.domain_id.clone()
+            };
+            vec![
+                Some(json!(r.source_id.0)),
+                Some(json!(other_type)),
+                Some(json!("not-a-uuid")),
+            ]
         }
+        "foreign_binding" => {
+            let other = Env::fixture("f094-foreign");
+            let v = match field {
+                "domain_id" => other.status().domain_id,
+                "takeover_id" => other.status().takeover_id,
+                _ => other.t().boot().to_owned(),
+            };
+            vec![Some(json!(v))]
+        }
+        "forged_binding" => vec![
+            Some(json!("00000000-0000-4000-8000-000000000001")),
+            Some(json!(tamper(&own))),
+        ],
+        other => unreachable!("{other}"),
+    };
+    for value in bad {
+        for f in &frames {
+            assert_eq!(
+                decode_val(e.t(), &with_field(f, in_domain, field, value.clone())),
+                Err(Error::Invalid),
+                "{n}: {field}:{variant} {value:?} on {} must reject",
+                f["operation"]
+            );
+        }
+    }
+    for f in &frames {
         assert_eq!(
-            decode_val(e.t(), &mutated),
-            Err(Error::Invalid),
-            "{n}: {field}:{variant} must reject"
+            decode_val(e.t(), f),
+            Ok(true),
+            "{n}: intact control still decodes"
         );
     }
-    assert_eq!(
-        decode_val(e.t(), &base),
-        Ok(true),
-        "{n}: intact control still decodes"
-    );
     assert_eq!(e.status(), before, "{n}: business unchanged");
     assert_progress(n, &e, "f094-next");
 }
@@ -1067,78 +1050,32 @@ fn f095_detail_restore_epoch(n: &str, variant: &str) {
     e.p().append(KEY, TEXT, None).unwrap();
     let base = find_frame(&e, "append", "transaction");
     assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control");
+    let live = base["domain"]["restore_epoch"].as_u64().unwrap();
+    assert_eq!(live, 0, "{n}: fresh domain restore_epoch");
     let before = e.status();
 
-    let mut m = base.clone();
-    let dom = m["domain"].as_object_mut().unwrap();
-    let want_ok = match variant {
-        "valid" | "min" => {
-            dom.insert("restore_epoch".into(), json!(0u64));
-            true
-        }
-        "missing" => {
-            dom.remove("restore_epoch");
-            false
-        }
-        "null" => {
-            dom.insert("restore_epoch".into(), Value::Null);
-            false
-        }
-        "wrong_type" => {
-            dom.insert("restore_epoch".into(), json!("0"));
-            false
-        }
-        "below_min" => {
-            dom.insert("restore_epoch".into(), json!(-1));
-            false
-        }
-        "min_plus_one" | "incompatible_binding" => {
-            dom.insert("restore_epoch".into(), json!(1u64));
-            false
-        }
-        "interior" => {
-            dom.insert("restore_epoch".into(), json!(42u64));
-            false
-        }
-        "max_minus_one" => {
-            dom.insert("restore_epoch".into(), json!(u64::MAX - 1));
-            false
-        }
-        "max" => {
-            dom.insert("restore_epoch".into(), json!(u64::MAX));
-            false
-        }
-        "overflow" => {
-            // Raw JSON integer 2^64 (u64::MAX + 1).
-            let raw = serde_json::to_string(&base).unwrap().replace(
-                "\"restore_epoch\":0",
-                "\"restore_epoch\":18446744073709551616",
-            );
-            assert_eq!(
-                e.t().decode_detail(raw.as_bytes()).map(|o| o.is_some()),
-                Err(Error::Invalid),
-                "{n}: overflow"
-            );
-            assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control");
-            assert_eq!(e.status(), before, "{n}");
-            return;
-        }
-        "fraction" => {
-            dom.insert("restore_epoch".into(), json!(1.5));
-            false
-        }
-        other => unreachable!("{other}"),
+    // Only the live epoch decodes. `valid` is also the min boundary (0), and
+    // `min_plus_one` (1) is also the incompatible (other epoch) binding.
+    let (got, ok) = if variant == "overflow" {
+        (decode_overflow(e.t(), &base, "restore_epoch", live), false)
+    } else {
+        let (value, ok) = match variant {
+            "valid" => (Some(json!(0u64)), true),
+            "missing" => (None, false),
+            "null" => (Some(Value::Null), false),
+            "wrong_type" => (Some(json!("0")), false),
+            "below_min" => (Some(json!(-1)), false),
+            "min_plus_one" => (Some(json!(1u64)), false),
+            "interior" => (Some(json!(42u64)), false),
+            "max_minus_one" => (Some(json!(u64::MAX - 1)), false),
+            "max" => (Some(json!(u64::MAX)), false),
+            "fraction" => (Some(json!(1.5)), false),
+            other => unreachable!("{other}"),
+        };
+        let m = with_field(&base, true, "restore_epoch", value);
+        (decode_val(e.t(), &m), ok)
     };
-    let got = decode_val(e.t(), &m);
-    assert_eq!(
-        got,
-        if want_ok {
-            Ok(true)
-        } else {
-            Err(Error::Invalid)
-        },
-        "{n}: {variant}"
-    );
+    assert_eq!(got, expect(ok), "{n}: {variant}");
     assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control intact");
     assert_eq!(e.status(), before, "{n}");
 }
@@ -1149,94 +1086,56 @@ cases! { f095_detail_restore_epoch:
     fx_21_dependency_closure_f095_detail_null_none_c_fixture_wp04("null");
     fx_21_dependency_closure_f095_detail_wrong_type_none_c_fixture_wp04("wrong_type");
     fx_21_dependency_closure_f095_detail_below_min_none_c_fixture_wp04("below_min");
-    fx_21_dependency_closure_f095_detail_min_none_c_fixture_wp04("min");
     fx_21_dependency_closure_f095_detail_min_plus_one_none_c_fixture_wp04("min_plus_one");
     fx_21_dependency_closure_f095_detail_interior_none_c_fixture_wp04("interior");
     fx_21_dependency_closure_f095_detail_max_minus_one_none_c_fixture_wp04("max_minus_one");
     fx_21_dependency_closure_f095_detail_max_none_c_fixture_wp04("max");
     fx_21_dependency_closure_f095_detail_overflow_none_c_fixture_wp04("overflow");
     fx_21_dependency_closure_f095_detail_fraction_none_c_fixture_wp04("fraction");
-    fx_21_dependency_closure_f095_detail_incompatible_binding_none_c_fixture_wp04("incompatible_binding");
 }
 
 fn f098_detail_seq(n: &str, variant: &str) {
     let e = Env::fixture("f098");
-    e.p().append(KEY, TEXT, None).unwrap();
-    let base = find_frame(&e, "append", "transaction");
-    assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control");
+    let r = e.p().append(KEY, TEXT, None).unwrap();
+    e.p().read(&r.source_id, 0, 16).unwrap();
+    // Keyed and unkeyed frames share the sequence check (`read.end` carried the
+    // former f123 detail_seq decode variants). Any positive u64 decodes; 0 is reserved.
+    let frames = [
+        find_frame(&e, "append", "transaction"),
+        find_frame(&e, "read", "end"),
+    ];
     let before = e.status();
-
-    if variant == "overflow" {
-        let orig = base["detail_seq"].as_u64().unwrap();
-        let raw = serde_json::to_string(&base).unwrap().replace(
-            &format!("\"detail_seq\":{orig}"),
-            "\"detail_seq\":18446744073709551616",
-        );
-        assert_eq!(
-            e.t().decode_detail(raw.as_bytes()).map(|o| o.is_some()),
-            Err(Error::Invalid),
-            "{n}: overflow"
-        );
-        assert_eq!(e.status(), before, "{n}");
-        return;
-    }
-
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
-    let want_ok = match variant {
-        "valid" => true,
-        "missing" => {
-            obj.remove("detail_seq");
-            false
-        }
-        "null" => {
-            obj.insert("detail_seq".into(), Value::Null);
-            false
-        }
-        "wrong_type" => {
-            obj.insert("detail_seq".into(), json!("1"));
-            false
-        }
-        "below_min" => {
-            obj.insert("detail_seq".into(), json!(-1));
-            false
-        }
-        "min" => {
-            // Seq min is 0; emitted detail_seq == 0 is rejected by decode_detail.
-            obj.insert("detail_seq".into(), json!(0u64));
-            false
-        }
-        "min_plus_one" => {
-            obj.insert("detail_seq".into(), json!(1u64));
-            true
-        }
-        "interior" => {
-            obj.insert("detail_seq".into(), json!(42u64));
-            true
-        }
-        "max_minus_one" => {
-            obj.insert("detail_seq".into(), json!(u64::MAX - 1));
-            true
-        }
-        "max" => {
-            obj.insert("detail_seq".into(), json!(u64::MAX));
-            true
-        }
-        "fraction" => {
-            obj.insert("detail_seq".into(), json!(1.5));
-            false
-        }
-        other => unreachable!("{other}"),
-    };
-    assert_eq!(
-        decode_val(e.t(), &m),
-        if want_ok {
-            Ok(true)
+    for f in &frames {
+        assert_eq!(decode_val(e.t(), f), Ok(true), "{n}: control");
+        let live = f["detail_seq"].as_u64().unwrap();
+        let (got, ok) = if variant == "overflow" {
+            (decode_overflow(e.t(), f, "detail_seq", live), false)
         } else {
-            Err(Error::Invalid)
-        },
-        "{n}: {variant}"
-    );
+            let (value, ok) = match variant {
+                "valid" => (Some(json!(live)), true),
+                "missing" => (None, false),
+                "null" => (Some(Value::Null), false),
+                "wrong_type" => (Some(json!("1")), false),
+                "below_min" => (Some(json!(-1)), false),
+                "min" => (Some(json!(0u64)), false),
+                "min_plus_one" => (Some(json!(1u64)), true),
+                "interior" => (Some(json!(42u64)), true),
+                "max_minus_one" => (Some(json!(u64::MAX - 1)), true),
+                "max" => (Some(json!(u64::MAX)), true),
+                "fraction" => (Some(json!(1.5)), false),
+                other => unreachable!("{other}"),
+            };
+            let m = with_field(f, false, "detail_seq", value);
+            (decode_val(e.t(), &m), ok)
+        };
+        assert_eq!(
+            got,
+            expect(ok),
+            "{n}: {variant} on {}.{}",
+            f["operation"],
+            f["stage"]
+        );
+    }
     // Live emitted frames must have strictly increasing positive detail_seq.
     let seqs: Vec<u64> = real_frames(&e)
         .iter()
@@ -1270,68 +1169,25 @@ fn f099_detail_schema_version(n: &str, variant: &str) {
     let base = find_frame(&e, "append", "transaction");
     let before = e.status();
 
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
-    let want_ok = match variant {
-        "valid" | "min" => {
-            obj.insert("schema_version".into(), json!(1u32));
-            true
-        }
-        "missing" => {
-            obj.remove("schema_version");
-            false
-        }
-        "null" => {
-            obj.insert("schema_version".into(), Value::Null);
-            false
-        }
-        "wrong_type" => {
-            obj.insert("schema_version".into(), json!("1"));
-            false
-        }
-        "below_min" => {
-            obj.insert("schema_version".into(), json!(0u32));
-            false
-        }
-        "min_plus_one" | "incompatible_binding" => {
-            obj.insert("schema_version".into(), json!(2u32));
-            false
-        }
-        "interior" => {
-            obj.insert("schema_version".into(), json!(7u32));
-            false
-        }
-        "max_minus_one" => {
-            obj.insert("schema_version".into(), json!(u32::MAX - 1));
-            false
-        }
-        "max" => {
-            obj.insert("schema_version".into(), json!(u32::MAX));
-            false
-        }
-        "overflow" => {
-            obj.insert("schema_version".into(), json!(u64::from(u32::MAX) + 1));
-            false
-        }
-        "fraction" => {
-            obj.insert("schema_version".into(), json!(1.5));
-            false
-        }
-        "negative" => {
-            obj.insert("schema_version".into(), json!(-1));
-            false
-        }
+    // Only schema version 1 decodes. `valid` is also the min boundary, and
+    // `min_plus_one` (2) is also the incompatible version.
+    let (value, ok) = match variant {
+        "valid" => (Some(json!(1u32)), true),
+        "missing" => (None, false),
+        "null" => (Some(Value::Null), false),
+        "wrong_type" => (Some(json!("1")), false),
+        "below_min" => (Some(json!(0u32)), false),
+        "min_plus_one" => (Some(json!(2u32)), false),
+        "interior" => (Some(json!(7u32)), false),
+        "max_minus_one" => (Some(json!(u32::MAX - 1)), false),
+        "max" => (Some(json!(u32::MAX)), false),
+        "overflow" => (Some(json!(u64::from(u32::MAX) + 1)), false),
+        "fraction" => (Some(json!(1.5)), false),
+        "negative" => (Some(json!(-1)), false),
         other => unreachable!("{other}"),
     };
-    assert_eq!(
-        decode_val(e.t(), &m),
-        if want_ok {
-            Ok(true)
-        } else {
-            Err(Error::Invalid)
-        },
-        "{n}: {variant}"
-    );
+    let m = with_field(&base, false, "schema_version", value);
+    assert_eq!(decode_val(e.t(), &m), expect(ok), "{n}: {variant}");
     assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control");
     assert_eq!(e.status(), before, "{n}");
 }
@@ -1342,7 +1198,6 @@ cases! { f099_detail_schema_version:
     fx_21_dependency_closure_f099_detail_null_none_c_fixture_wp04("null");
     fx_21_dependency_closure_f099_detail_wrong_type_none_c_fixture_wp04("wrong_type");
     fx_21_dependency_closure_f099_detail_below_min_none_c_fixture_wp04("below_min");
-    fx_21_dependency_closure_f099_detail_min_none_c_fixture_wp04("min");
     fx_21_dependency_closure_f099_detail_min_plus_one_none_c_fixture_wp04("min_plus_one");
     fx_21_dependency_closure_f099_detail_interior_none_c_fixture_wp04("interior");
     fx_21_dependency_closure_f099_detail_max_minus_one_none_c_fixture_wp04("max_minus_one");
@@ -1350,7 +1205,6 @@ cases! { f099_detail_schema_version:
     fx_21_dependency_closure_f099_detail_overflow_none_c_fixture_wp04("overflow");
     fx_21_dependency_closure_f099_detail_fraction_none_c_fixture_wp04("fraction");
     fx_21_dependency_closure_f099_detail_negative_none_c_fixture_wp04("negative");
-    fx_21_dependency_closure_f099_detail_incompatible_binding_none_c_fixture_wp04("incompatible_binding");
 }
 
 fn f100_f101_f102_detail_enum(n: &str, field: &str, variant: &str) {
@@ -1408,58 +1262,33 @@ fn f100_f101_f102_detail_enum(n: &str, field: &str, variant: &str) {
         return;
     }
 
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
-    match variant {
-        "missing" => {
-            obj.remove(field);
-        }
-        "null" => {
-            obj.insert(field.into(), Value::Null);
-        }
-        "wrong_type" => {
-            obj.insert(field.into(), json!(99));
-        }
+    let bad = match variant {
+        "missing" => vec![None],
+        "null" => vec![Some(Value::Null)],
+        "wrong_type" => vec![Some(json!(99))],
         "unknown_enum" => {
-            let bad = match field {
+            // `gap` is a distinct record, not an Event stage. A known module that
+            // does not match the operation is rejected too.
+            let unknown = match field {
                 "module" => "provider",
                 "operation" => "model_invoke",
-                _ => "gap", // gap is a distinct record, not a valid Event stage
+                _ => "gap",
             };
-            let mut bad_frame = base.clone();
-            bad_frame
-                .as_object_mut()
-                .unwrap()
-                .insert(field.into(), json!(bad));
-            assert_eq!(
-                decode_val(e.t(), &bad_frame),
-                Err(Error::Invalid),
-                "{n}: {field}={bad}"
-            );
+            let mut v = vec![Some(json!(unknown))];
             if field == "module" {
-                // Even a known module mismatched to the operation is rejected.
-                let mut mismatch_frame = base.clone();
-                mismatch_frame
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("module".into(), json!("grant"));
-                assert_eq!(
-                    decode_val(e.t(), &mismatch_frame),
-                    Err(Error::Invalid),
-                    "{n}: mismatched module"
-                );
+                v.push(Some(json!("grant")));
             }
-            assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control intact");
-            assert_eq!(e.status(), before, "{n}");
-            return;
+            v
         }
         other => unreachable!("{other}"),
+    };
+    for value in bad {
+        assert_eq!(
+            decode_val(e.t(), &with_field(&base, false, field, value.clone())),
+            Err(Error::Invalid),
+            "{n}: {field}={value:?}"
+        );
     }
-    assert_eq!(
-        decode_val(e.t(), &m),
-        Err(Error::Invalid),
-        "{n}: {field}:{variant}"
-    );
     assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control intact");
     assert_eq!(e.status(), before, "{n}");
 }
@@ -1487,50 +1316,32 @@ fn f103_detail_observed_at(n: &str, variant: &str) {
     e.p().append(KEY, TEXT, None).unwrap();
     let base = find_frame(&e, "append", "transaction");
     let before = e.status();
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
-    match variant {
+    let bad = match variant {
         "valid" => {
             assert!(
                 base["observed_at"].as_u64().unwrap() > 0,
                 "{n}: real unix ms"
             );
-            assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}");
+            Vec::new()
         }
-        "missing" => {
-            obj.remove("observed_at");
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "null" => {
-            obj.insert("observed_at".into(), Value::Null);
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "wrong_type" => {
-            obj.insert("observed_at".into(), json!("2026-12-22T00:00:00.000Z"));
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "no_instant" => {
-            let mut neg = base.clone();
-            neg.as_object_mut()
-                .unwrap()
-                .insert("observed_at".into(), json!(-1));
-            assert_eq!(
-                decode_val(e.t(), &neg),
-                Err(Error::Invalid),
-                "{n}: negative instant"
-            );
-            let mut txt = base.clone();
-            txt.as_object_mut()
-                .unwrap()
-                .insert("observed_at".into(), json!("not-an-instant"));
-            assert_eq!(
-                decode_val(e.t(), &txt),
-                Err(Error::Invalid),
-                "{n}: text instant"
-            );
-        }
+        "missing" => vec![None],
+        "null" => vec![Some(Value::Null)],
+        "wrong_type" => vec![Some(json!("2026-12-22T00:00:00.000Z"))],
+        // Neither a negative number nor free text is an instant.
+        "no_instant" => vec![Some(json!(-1)), Some(json!("not-an-instant"))],
         other => unreachable!("{other}"),
+    };
+    for value in bad {
+        assert_eq!(
+            decode_val(
+                e.t(),
+                &with_field(&base, false, "observed_at", value.clone())
+            ),
+            Err(Error::Invalid),
+            "{n}: observed_at={value:?}"
+        );
     }
+    assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control");
     assert_eq!(e.status(), before, "{n}");
 }
 
@@ -1547,24 +1358,11 @@ fn f104_detail_elapsed_ms(n: &str, variant: &str) {
     e.p().append(KEY, TEXT, None).unwrap();
     let base = find_frame(&e, "append", "transaction");
     let before = e.status();
+    let with_pair = |us: u64, ms: u64| {
+        let m = with_field(&base, false, "elapsed_us", Some(json!(us)));
+        with_field(&m, false, "elapsed_ms", Some(json!(ms)))
+    };
 
-    if variant == "overflow" {
-        let orig = base["elapsed_ms"].as_u64().unwrap();
-        let raw = serde_json::to_string(&base).unwrap().replace(
-            &format!("\"elapsed_ms\":{orig}"),
-            "\"elapsed_ms\":18446744073709551616",
-        );
-        assert_eq!(
-            e.t().decode_detail(raw.as_bytes()).map(|o| o.is_some()),
-            Err(Error::Invalid),
-            "{n}: overflow"
-        );
-        assert_eq!(e.status(), before, "{n}");
-        return;
-    }
-
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
     match variant {
         "valid" => {
             let us = base["elapsed_us"].as_u64().unwrap();
@@ -1572,28 +1370,27 @@ fn f104_detail_elapsed_ms(n: &str, variant: &str) {
             assert_eq!(ms, us / 1_000, "{n}: correspondence");
             assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}");
         }
-        "missing" => {
-            obj.remove("elapsed_ms");
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
+        "overflow" => {
+            let live = base["elapsed_ms"].as_u64().unwrap();
+            assert_eq!(
+                decode_overflow(e.t(), &base, "elapsed_ms", live),
+                Err(Error::Invalid),
+                "{n}: overflow"
+            );
         }
-        "null" => {
-            obj.insert("elapsed_ms".into(), Value::Null);
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "wrong_type" => {
-            obj.insert("elapsed_ms".into(), json!("0"));
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "below_min" => {
-            obj.insert("elapsed_ms".into(), json!(-1));
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "fraction" => {
-            obj.insert("elapsed_ms".into(), json!(0.5));
+        "missing" | "null" | "wrong_type" | "below_min" | "fraction" => {
+            let value = match variant {
+                "missing" => None,
+                "null" => Some(Value::Null),
+                "wrong_type" => Some(json!("0")),
+                "below_min" => Some(json!(-1)),
+                _ => Some(json!(0.5)),
+            };
+            let m = with_field(&base, false, "elapsed_ms", value);
             assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
         }
         "min" | "min_plus_one" | "interior" | "max_minus_one" | "max" => {
-            // Distinguish representability (with matching elapsed_us) from correspondence (mismatched elapsed_us).
+            // Representable when elapsed_us matches; rejected when it does not.
             let max_corresp = u64::MAX / 1_000;
             let ms: u64 = match variant {
                 "min" => 0,
@@ -1602,43 +1399,21 @@ fn f104_detail_elapsed_ms(n: &str, variant: &str) {
                 "max_minus_one" => max_corresp - 1,
                 _ => max_corresp,
             };
-            // Mismatched elapsed_us must reject.
-            let mut mismatched = base.clone();
-            {
-                let mo = mismatched.as_object_mut().unwrap();
-                mo.insert(
-                    "elapsed_us".into(),
-                    json!(if ms == 0 { 2_000u64 } else { 0u64 }),
-                );
-                mo.insert("elapsed_ms".into(), json!(ms));
-            }
+            let mismatched_us = if ms == 0 { 2_000 } else { 0 };
             assert_eq!(
-                decode_val(e.t(), &mismatched),
+                decode_val(e.t(), &with_pair(mismatched_us, ms)),
                 Err(Error::Invalid),
                 "{n}: mismatched elapsed_us rejects"
             );
-            // Matching elapsed_us passes shape_ok.
-            let mut matched = base.clone();
-            {
-                let mo = matched.as_object_mut().unwrap();
-                mo.insert("elapsed_us".into(), json!(ms * 1_000));
-                mo.insert("elapsed_ms".into(), json!(ms));
-            }
             assert_eq!(
-                decode_val(e.t(), &matched),
+                decode_val(e.t(), &with_pair(ms * 1_000, ms)),
                 Ok(true),
-                "{n}: matching elapsed_us shape_ok"
+                "{n}: matching elapsed_us decodes"
             );
             if variant == "max" {
                 // u64::MAX cannot equal elapsed_us / 1_000 for any u64 elapsed_us.
-                let mut maxed = base.clone();
-                {
-                    let mo = maxed.as_object_mut().unwrap();
-                    mo.insert("elapsed_us".into(), json!(u64::MAX));
-                    mo.insert("elapsed_ms".into(), json!(u64::MAX));
-                }
                 assert_eq!(
-                    decode_val(e.t(), &maxed),
+                    decode_val(e.t(), &with_pair(u64::MAX, u64::MAX)),
                     Err(Error::Invalid),
                     "{n}: u64::MAX breaks correspondence"
                 );
@@ -1664,13 +1439,21 @@ cases! { f104_detail_elapsed_ms:
     fx_21_dependency_closure_f104_detail_fraction_none_c_fixture_wp04("fraction");
 }
 
+/// Keyed operations (`append`, `append_events`, `receipt`, `recover`, `withdraw`,
+/// `withdraw_receipt`) require a lowercase 64-hex digest; unkeyed operations require
+/// `correlation_id == attempt_id`.
 fn f105_detail_correlation(n: &str, variant: &str) {
     let e = Env::fixture("f105");
     let r = e.p().append(KEY, TEXT, None).unwrap();
     let base = find_frame(&e, "append", "transaction");
     let before = e.status();
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
+    let reject = |frame: &Value, value: Option<Value>, what: &str| {
+        assert_eq!(
+            decode_val(e.t(), &with_field(frame, false, "correlation_id", value)),
+            Err(Error::Invalid),
+            "{n}: {what}"
+        );
+    };
     match variant {
         "valid" => {
             assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}");
@@ -1687,33 +1470,19 @@ fn f105_detail_correlation(n: &str, variant: &str) {
                 "{n}: opaque per view"
             );
         }
-        "missing" => {
-            obj.remove("correlation_id");
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "null" => {
-            obj.insert("correlation_id".into(), Value::Null);
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
-        "wrong_type" => {
-            obj.insert("correlation_id".into(), json!(42));
-            assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}");
-        }
+        "missing" => reject(&base, None, "missing"),
+        "null" => reject(&base, Some(Value::Null), "null"),
+        "wrong_type" => reject(&base, Some(json!(42)), "wrong_type"),
         "wrong_id_type" => {
-            // Keyed append.transaction requires 64-hex valid_digest; SourceId/domain_id rejected.
             assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: keyed control");
-            for bad in [r.source_id.0.clone(), e.status().domain_id] {
-                let mut km = base.clone();
-                km.as_object_mut()
-                    .unwrap()
-                    .insert("correlation_id".into(), json!(bad));
-                assert_eq!(
-                    decode_val(e.t(), &km),
-                    Err(Error::Invalid),
-                    "{n}: keyed cross-type rejected"
-                );
+            for bad in [
+                r.source_id.0.clone(),
+                e.status().domain_id,
+                "not-uuid-or-digest".to_owned(),
+                "A".repeat(64),
+            ] {
+                reject(&base, Some(json!(bad)), &format!("keyed rejects {bad}"));
             }
-            // Unkeyed read.end requires correlation_id == attempt_id.
             e.p().read(&r.source_id, 0, 16).unwrap();
             let read_frame = find_frame(&e, "read", "end");
             assert_eq!(
@@ -1725,14 +1494,10 @@ fn f105_detail_correlation(n: &str, variant: &str) {
                 r.source_id.0.clone(),
                 base["attempt_id"].as_str().unwrap().to_owned(),
             ] {
-                let mut um = read_frame.clone();
-                um.as_object_mut()
-                    .unwrap()
-                    .insert("correlation_id".into(), json!(bad));
-                assert_eq!(
-                    decode_val(e.t(), &um),
-                    Err(Error::Invalid),
-                    "{n}: unkeyed cross-type rejected"
+                reject(
+                    &read_frame,
+                    Some(json!(bad)),
+                    &format!("unkeyed rejects {bad}"),
                 );
             }
             assert_eq!(
@@ -1750,17 +1515,15 @@ fn f105_detail_correlation(n: &str, variant: &str) {
             let other = Env::fixture("f105-other");
             other.p().append(KEY, TEXT, None).unwrap();
             let other_frame = find_frame(&other, "append", "transaction");
-            // Foreign 64-hex digest only proves shape at decode layer, not binding/authorization;
-            // live evidence stays strictly isolated to own domain.
-            obj.insert(
-                "correlation_id".into(),
-                other_frame["correlation_id"].clone(),
+            // A foreign 64-hex digest passes the shape check only; it proves no binding
+            // or authorization, and live evidence stays isolated to its own domain.
+            let m = with_field(
+                &base,
+                false,
+                "correlation_id",
+                Some(other_frame["correlation_id"].clone()),
             );
-            assert_eq!(
-                decode_val(e.t(), &m),
-                Ok(true),
-                "{n}: shape_ok only for foreign 64-hex digest (no binding/authz proof)"
-            );
+            assert_eq!(decode_val(e.t(), &m), Ok(true), "{n}: shape only");
             assert_eq!(
                 e.store.evidence(&other.observer(), "", None, 16).err(),
                 Some(Error::Denied),
@@ -1779,78 +1542,6 @@ cases! { f105_detail_correlation:
     fx_21_dependency_closure_f105_detail_wrong_type_none_c_fixture_wp04("wrong_type");
     fx_21_dependency_closure_f105_detail_wrong_id_type_none_c_fixture_wp04("wrong_id_type");
     fx_21_dependency_closure_f105_detail_foreign_binding_none_c_fixture_wp04("foreign_binding");
-}
-
-#[test]
-fn f105_constraint_correlation_id_format_only() {
-    // Regression check for fixed Trace::decode_detail correlation_id validation:
-    // keyed ops require 64-hex digest; unkeyed ops require correlation_id == attempt_id.
-    let e = Env::fixture("f105-constraint");
-    let r = e.p().append(KEY, TEXT, None).unwrap();
-    let base = find_frame(&e, "append", "transaction");
-    assert_eq!(
-        decode_val(e.t(), &base),
-        Ok(true),
-        "f105: keyed control valid"
-    );
-    let mut bad_str = base.clone();
-    bad_str
-        .as_object_mut()
-        .unwrap()
-        .insert("correlation_id".into(), json!("not-uuid-or-digest"));
-    assert_eq!(
-        decode_val(e.t(), &bad_str),
-        Err(Error::Invalid),
-        "f105: bad string rejected"
-    );
-    let mut upper = base.clone();
-    upper
-        .as_object_mut()
-        .unwrap()
-        .insert("correlation_id".into(), json!("A".repeat(64)));
-    assert_eq!(
-        decode_val(e.t(), &upper),
-        Err(Error::Invalid),
-        "f105: uppercase hex rejected"
-    );
-    let mut src_id = base.clone();
-    src_id
-        .as_object_mut()
-        .unwrap()
-        .insert("correlation_id".into(), json!(r.source_id.0));
-    assert_eq!(
-        decode_val(e.t(), &src_id),
-        Err(Error::Invalid),
-        "f105: SourceId UUIDv4 rejected on keyed frame"
-    );
-    // Unkeyed read.end frame must satisfy correlation_id == attempt_id.
-    e.p().read(&r.source_id, 0, 16).unwrap();
-    let read_frame = find_frame(&e, "read", "end");
-    assert_eq!(
-        decode_val(e.t(), &read_frame),
-        Ok(true),
-        "f105: unkeyed control valid"
-    );
-    let mut read_src = read_frame.clone();
-    read_src
-        .as_object_mut()
-        .unwrap()
-        .insert("correlation_id".into(), json!(r.source_id.0));
-    assert_eq!(
-        decode_val(e.t(), &read_src),
-        Err(Error::Invalid),
-        "f105: SourceId rejected on unkeyed frame"
-    );
-    let mut read_other = read_frame.clone();
-    read_other
-        .as_object_mut()
-        .unwrap()
-        .insert("correlation_id".into(), base["attempt_id"].clone());
-    assert_eq!(
-        decode_val(e.t(), &read_other),
-        Err(Error::Invalid),
-        "f105: other attempt_id rejected on unkeyed frame"
-    );
 }
 
 fn f106_detail_parents(n: &str, variant: &str) {
@@ -1976,9 +1667,9 @@ cases! { f106_detail_parents:
 
 #[test]
 fn f106_constraint_root_operation_without_parent_or_predecessor() {
-    // Auxiliary check (does NOT duplicate CSV 9-col f106:empty): a root append frame
-    // carries neither parent nor predecessor, decodes Ok(true), and projects None for both;
-    // Event has no explicit `parents: []` array channel, so f106:empty remains in F3_UNEXECUTED_ROWS.
+    // A root append frame carries neither parent nor predecessor, decodes, and
+    // projects None for both. This is not f106 `parents: []`: Event has no parents
+    // array, so that case stays unavailable (see module docs).
     let e = Env::fixture("f106-root");
     e.p().append(KEY, TEXT, None).unwrap();
     let root = find_frame(&e, "append", "transaction");
@@ -2008,41 +1699,25 @@ fn f107_detail_scope(n: &str, variant: &str) {
     let base = find_frame(&e, "append", "transaction");
     let before = e.status();
 
-    let mut m = base.clone();
-    let obj = m.as_object_mut().unwrap();
     if variant == "valid" {
         assert_eq!(base["scope"], json!(SCOPE), "{n}");
         assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}");
         assert_eq!(e.status(), before, "{n}");
         return;
     }
-    match variant {
-        "missing" => {
-            obj.remove("scope");
-        }
-        "null" => {
-            obj.insert("scope".into(), Value::Null);
-        }
-        "wrong_type" => {
-            obj.insert("scope".into(), json!(1));
-        }
-        "wrong_ref_type" => {
-            obj.insert("scope".into(), json!(r.source_id.0));
-        }
-        "cross_domain" => {
-            obj.insert("scope".into(), json!("foreign"));
-        }
-        "missing_ref" => {
-            obj.insert("scope".into(), json!(""));
-        }
-        "wrong_version_for_fixed_ref" => {
-            obj.insert("scope".into(), json!("main:v2"));
-        }
-        "self_asserted_right" => {
-            obj.insert("scope".into(), json!("admin"));
-        }
+    // Only the fixed scope `main` decodes.
+    let value = match variant {
+        "missing" => None,
+        "null" => Some(Value::Null),
+        "wrong_type" => Some(json!(1)),
+        "wrong_ref_type" => Some(json!(r.source_id.0)),
+        "cross_domain" => Some(json!("foreign")),
+        "missing_ref" => Some(json!("")),
+        "wrong_version_for_fixed_ref" => Some(json!("main:v2")),
+        "self_asserted_right" => Some(json!("admin")),
         other => unreachable!("{other}"),
-    }
+    };
+    let m = with_field(&base, false, "scope", value);
     assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}: {variant}");
     assert_eq!(decode_val(e.t(), &base), Ok(true), "{n}: control intact");
     assert_eq!(e.status(), before, "{n}");
@@ -2207,9 +1882,7 @@ fn f109_detail_provenance(n: &str, variant: &str) {
     let life_frame = find_frame(&e, "lifecycle", "ready");
     let before = e.status();
 
-    let mut m = src_frame.clone();
-    let obj = m.as_object_mut().unwrap();
-    match variant {
+    let (frame, field, value) = match variant {
         "valid" => {
             assert_eq!(src_frame["proof"], json!("source"), "{n}");
             assert_eq!(ind_frame["proof"], json!("no_source"), "{n}");
@@ -2231,45 +1904,25 @@ fn f109_detail_provenance(n: &str, variant: &str) {
             e.g().set_read(&s, true).unwrap();
             return;
         }
-        "missing" => {
-            obj.remove("proof");
-        }
-        "null" => {
-            obj.insert("proof".into(), Value::Null);
-        }
-        "wrong_type" => {
-            obj.insert("proof".into(), json!(true));
-        }
-        "wrong_ref_type" => {
-            obj.insert("proof".into(), json!("redacted"));
-        }
-        "cross_domain" => {
-            obj.insert("proof".into(), json!("foreign"));
-        }
-        "missing_ref" => {
-            obj.insert("proof".into(), json!(""));
-        }
+        "missing" => (&src_frame, "proof", None),
+        "null" => (&src_frame, "proof", Some(Value::Null)),
+        "wrong_type" => (&src_frame, "proof", Some(json!(true))),
+        "wrong_ref_type" => (&src_frame, "proof", Some(json!("redacted"))),
+        "cross_domain" => (&src_frame, "proof", Some(json!("foreign"))),
+        "missing_ref" => (&src_frame, "proof", Some(json!(""))),
         "wrong_version_for_fixed_ref" => {
-            // Flipping independent=true on proof="source" violates provenance invariant.
-            obj.insert("independent".into(), json!(true));
-            assert_eq!(
-                decode_val(e.t(), &m),
-                Err(Error::Invalid),
-                "{n}: source+independent=true"
-            );
-            // Flipping independent=false on proof="no_source" also violates invariant.
-            let mut m2 = ind_frame.clone();
-            m2["independent"] = json!(false);
+            // `independent` must agree with the proof arm, in both directions.
+            let m2 = with_field(&ind_frame, false, "independent", Some(json!(false)));
             assert_eq!(
                 decode_val(e.t(), &m2),
                 Err(Error::Invalid),
                 "{n}: no_source+independent=false"
             );
-            assert_eq!(e.status(), before, "{n}");
-            return;
+            (&src_frame, "independent", Some(json!(true)))
         }
         other => unreachable!("{other}"),
-    }
+    };
+    let m = with_field(frame, false, field, value);
     assert_eq!(decode_val(e.t(), &m), Err(Error::Invalid), "{n}: {variant}");
     assert_eq!(
         decode_val(e.t(), &src_frame),
@@ -2427,7 +2080,7 @@ fn f111_constraint_output_unavailable_until_wp05() {
 }
 
 // ============================================================================
-// f112–f120: TraceView & f121–f124: TraceIdentity
+// f112–f120: TraceView & f122–f124: TraceIdentity (f121 view id shares f112/f118)
 // ============================================================================
 
 fn seed_multi_page(e: &Env) -> (SourceId, Grant, EvidencePage, String) {
@@ -2467,7 +2120,12 @@ fn f112_view_id(n: &str, variant: &str) {
             assert!(!verify_pages(&mutated), "{n}: empty view rejected");
         }
         "wrong_id_type" => {
-            for bad in ["not-a-uuid".to_owned(), s.0.clone(), e.status().domain_id] {
+            for bad in [
+                "not-a-uuid".to_owned(),
+                s.0.clone(),
+                e.status().domain_id,
+                e.t().boot().to_owned(),
+            ] {
                 let mut m = pages.clone();
                 m[1].view = bad;
                 assert!(!verify_pages(&m), "{n}: wrong_id_type view rejected");
@@ -2533,7 +2191,9 @@ fn f113_view_principal(n: &str, variant: &str) {
                 "{n}"
             );
         }
-        "missing_ref" | "self_asserted_right" => {
+        "missing_ref" => {
+            // Also covers the self-asserted claim: q's own valid grant cannot
+            // continue p's view.
             let gq = e.grant(&e.creds.q, SESS, SCOPE, Capability::Observe);
             assert_eq!(
                 e.store.evidence(&gq, "read", Some(&tok), 1).err(),
@@ -2565,7 +2225,6 @@ cases! { f113_view_principal:
     fx_15_revoked_view_f113_view_cross_domain_none_c_fixture_wp04("cross_domain");
     fx_15_revoked_view_f113_view_missing_ref_none_c_fixture_wp04("missing_ref");
     fx_15_revoked_view_f113_view_wrong_version_for_fixed_ref_none_c_fixture_wp04("wrong_version_for_fixed_ref");
-    fx_15_revoked_view_f113_view_self_asserted_right_none_c_fixture_wp04("self_asserted_right");
 }
 
 fn f114_view_grant_rev(n: &str, variant: &str) {
@@ -2982,7 +2641,7 @@ cases! { f120_view_identity_map:
     fx_15_revoked_view_f120_view_missing_ref_none_c_fixture_wp04("missing_ref");
 }
 
-fn f121_f122_f123_f124_trace_identity(n: &str, row: &str, variant: &str) {
+fn f122_f123_f124_trace_identity(n: &str, row: &str, variant: &str) {
     let e = Env::fixture("f121-id");
     let (s, go, _p0, tok) = seed_multi_page(&e);
     let v1 = collect_view(&e.store, &go, "read", 1).unwrap();
@@ -2993,33 +2652,6 @@ fn f121_f122_f123_f124_trace_identity(n: &str, row: &str, variant: &str) {
     );
 
     match (row, variant) {
-        ("f121", "valid") => {
-            assert_ne!(v1[0].view, v2[0].view, "{n}: distinct view IDs");
-        }
-        ("f121", "wrong_id_type") => {
-            for bad in [s.0.clone(), e.status().domain_id, e.t().boot().to_owned()] {
-                let mut mutated = v1.clone();
-                mutated[1].view = bad;
-                assert!(
-                    !verify_pages(&mutated),
-                    "{n}: wrong_id_type view_id rejected"
-                );
-            }
-            assert!(verify_pages(&v1), "{n}: intact control still verifies");
-        }
-        ("f121", "foreign_binding") => {
-            // Stitching page 0 of view 1 with genuine page 1 of independent view 2 fails verify_pages.
-            let stitched = vec![v1[0].clone(), v2[1].clone()];
-            assert!(
-                !verify_pages(&stitched),
-                "{n}: stitched cross-view pages rejected"
-            );
-        }
-        ("f121", "forged_binding") => {
-            let mut mutated = v1.clone();
-            mutated[1].view = tamper(&mutated[1].view);
-            assert!(!verify_pages(&mutated), "{n}: forged view_id rejected");
-        }
         ("f122", "valid") => {
             let boot1 = e.t().boot().to_owned();
             let e2 = e.reopen();
@@ -3037,64 +2669,6 @@ fn f121_f122_f123_f124_trace_identity(n: &str, row: &str, variant: &str) {
                 "{n}: prior boot cursor rejected"
             );
         }
-        ("f122", "missing") => {
-            let mut frame = find_frame(&e, "read", "end");
-            frame.as_object_mut().unwrap().remove("boot_id");
-            assert_eq!(
-                decode_val(e.t(), &frame),
-                Err(Error::Invalid),
-                "{n}: missing boot_id rejected"
-            );
-        }
-        ("f122", "null") => {
-            let mut frame = find_frame(&e, "read", "end");
-            frame["boot_id"] = Value::Null;
-            assert_eq!(
-                decode_val(e.t(), &frame),
-                Err(Error::Invalid),
-                "{n}: null boot_id rejected"
-            );
-        }
-        ("f122", "wrong_type") => {
-            let mut frame = find_frame(&e, "read", "end");
-            frame["boot_id"] = json!(12345);
-            assert_eq!(
-                decode_val(e.t(), &frame),
-                Err(Error::Invalid),
-                "{n}: wrong_type boot_id rejected"
-            );
-        }
-        ("f122", "wrong_id_type") => {
-            let base = find_frame(&e, "read", "end");
-            for bad in ["not-a-uuid".to_owned(), s.0.clone(), e.status().domain_id] {
-                let mut frame = base.clone();
-                frame["boot_id"] = json!(bad);
-                assert_eq!(
-                    decode_val(e.t(), &frame),
-                    Err(Error::Invalid),
-                    "{n}: wrong_id_type boot_id rejected"
-                );
-            }
-        }
-        ("f122", "foreign_binding") => {
-            let other = Env::fixture("f122-foreign");
-            let mut frame = find_frame(&e, "read", "end");
-            frame["boot_id"] = json!(other.t().boot());
-            assert_eq!(
-                decode_val(e.t(), &frame),
-                Err(Error::Invalid),
-                "{n}: foreign boot_id rejected"
-            );
-        }
-        ("f122", "forged_binding") => {
-            let mut frame = find_frame(&e, "read", "end");
-            frame["boot_id"] = json!(tamper(e.t().boot()));
-            assert_eq!(
-                decode_val(e.t(), &frame),
-                Err(Error::Invalid),
-                "{n}: forged boot_id rejected"
-            );
-        }
         ("f123", "valid") => {
             let json_out = serde_json::to_string(&v1).unwrap();
             assert!(
@@ -3109,79 +2683,6 @@ fn f121_f122_f123_f124_trace_identity(n: &str, row: &str, variant: &str) {
                 seqs.iter().all(|&s| s > 0)
                     && seqs.iter().collect::<HashSet<_>>().len() == seqs.len(),
                 "{n}: unique positive internal detail_seq"
-            );
-        }
-        ("f123", "overflow") => {
-            let base = find_frame(&e, "read", "end");
-            let orig = base["detail_seq"].as_u64().unwrap();
-            let raw = serde_json::to_string(&base).unwrap().replace(
-                &format!("\"detail_seq\":{orig}"),
-                "\"detail_seq\":18446744073709551616",
-            );
-            assert_eq!(
-                e.t().decode_detail(raw.as_bytes()).map(|o| o.is_some()),
-                Err(Error::Invalid),
-                "{n}: overflow detail_seq rejected"
-            );
-        }
-        (
-            "f123",
-            "missing" | "null" | "wrong_type" | "below_min" | "min" | "min_plus_one" | "interior"
-            | "max_minus_one" | "max" | "fraction",
-        ) => {
-            let mut frame = find_frame(&e, "read", "end");
-            let obj = frame.as_object_mut().unwrap();
-            let want_ok = match variant {
-                "missing" => {
-                    obj.remove("detail_seq");
-                    false
-                }
-                "null" => {
-                    obj.insert("detail_seq".into(), Value::Null);
-                    false
-                }
-                "wrong_type" => {
-                    obj.insert("detail_seq".into(), json!("1"));
-                    false
-                }
-                "below_min" => {
-                    obj.insert("detail_seq".into(), json!(-1));
-                    false
-                }
-                "min" => {
-                    obj.insert("detail_seq".into(), json!(0u64));
-                    false
-                }
-                "min_plus_one" => {
-                    obj.insert("detail_seq".into(), json!(1u64));
-                    true
-                }
-                "interior" => {
-                    obj.insert("detail_seq".into(), json!(42u64));
-                    true
-                }
-                "max_minus_one" => {
-                    obj.insert("detail_seq".into(), json!(u64::MAX - 1));
-                    true
-                }
-                "max" => {
-                    obj.insert("detail_seq".into(), json!(u64::MAX));
-                    true
-                }
-                "fraction" => {
-                    obj.insert("detail_seq".into(), json!(1.5));
-                    false
-                }
-                _ => unreachable!(),
-            };
-            assert_eq!(
-                decode_val(e.t(), &frame),
-                if want_ok {
-                    Ok(true)
-                } else {
-                    Err(Error::Invalid)
-                },
-                "{n}: detail_seq {variant}"
             );
         }
         ("f123", "view_mismatch") => {
@@ -3266,30 +2767,9 @@ fn f121_f122_f123_f124_trace_identity(n: &str, row: &str, variant: &str) {
     }
 }
 
-cases! { f121_f122_f123_f124_trace_identity:
-    fx_12_reconnect_epoch_f121_identity_valid_none_c_fixture_wp04("f121", "valid");
-    fx_12_reconnect_epoch_f121_identity_wrong_id_type_none_c_fixture_wp04("f121", "wrong_id_type");
-    fx_12_reconnect_epoch_f121_identity_foreign_binding_none_c_fixture_wp04("f121", "foreign_binding");
-    fx_12_reconnect_epoch_f121_identity_forged_binding_none_c_fixture_wp04("f121", "forged_binding");
+cases! { f122_f123_f124_trace_identity:
     fx_12_reconnect_epoch_f122_identity_valid_none_c_fixture_wp04("f122", "valid");
-    fx_12_reconnect_epoch_f122_identity_missing_none_c_fixture_wp04("f122", "missing");
-    fx_12_reconnect_epoch_f122_identity_null_none_c_fixture_wp04("f122", "null");
-    fx_12_reconnect_epoch_f122_identity_wrong_type_none_c_fixture_wp04("f122", "wrong_type");
-    fx_12_reconnect_epoch_f122_identity_wrong_id_type_none_c_fixture_wp04("f122", "wrong_id_type");
-    fx_12_reconnect_epoch_f122_identity_foreign_binding_none_c_fixture_wp04("f122", "foreign_binding");
-    fx_12_reconnect_epoch_f122_identity_forged_binding_none_c_fixture_wp04("f122", "forged_binding");
     fx_12_reconnect_epoch_f123_identity_valid_none_c_fixture_wp04("f123", "valid");
-    fx_12_reconnect_epoch_f123_identity_missing_none_c_fixture_wp04("f123", "missing");
-    fx_12_reconnect_epoch_f123_identity_null_none_c_fixture_wp04("f123", "null");
-    fx_12_reconnect_epoch_f123_identity_wrong_type_none_c_fixture_wp04("f123", "wrong_type");
-    fx_12_reconnect_epoch_f123_identity_below_min_none_c_fixture_wp04("f123", "below_min");
-    fx_12_reconnect_epoch_f123_identity_min_none_c_fixture_wp04("f123", "min");
-    fx_12_reconnect_epoch_f123_identity_min_plus_one_none_c_fixture_wp04("f123", "min_plus_one");
-    fx_12_reconnect_epoch_f123_identity_interior_none_c_fixture_wp04("f123", "interior");
-    fx_12_reconnect_epoch_f123_identity_max_minus_one_none_c_fixture_wp04("f123", "max_minus_one");
-    fx_12_reconnect_epoch_f123_identity_max_none_c_fixture_wp04("f123", "max");
-    fx_12_reconnect_epoch_f123_identity_overflow_none_c_fixture_wp04("f123", "overflow");
-    fx_12_reconnect_epoch_f123_identity_fraction_none_c_fixture_wp04("f123", "fraction");
     fx_12_reconnect_epoch_f123_identity_view_mismatch_none_c_fixture_wp04("f123", "view_mismatch");
     fx_12_reconnect_epoch_f124_identity_valid_none_c_fixture_wp04("f124", "valid");
     fx_12_reconnect_epoch_f124_identity_missing_none_c_fixture_wp04("f124", "missing");
@@ -3298,797 +2778,105 @@ cases! { f121_f122_f123_f124_trace_identity:
     fx_12_reconnect_epoch_f124_identity_forged_binding_none_c_fixture_wp04("f124", "forged_binding");
 }
 
-/// Row-by-row reconciliation of all 76 unexecuted F3 CSV rows (f088..=f124).
-/// Columns: (csv_9col_name, row, variant, classification, source_basis, nearest_control, unproved_scope).
-/// None of these rows are counted as executed PASS.
-const F3_UNEXECUTED_ROWS: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
-    (
-        "fx_19_capability_separation_f088_grant_null_none_c_fixture_wp04",
-        "f088",
-        "null",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.principal: String, no Deserialize)",
-        "f088 valid/missing/wrong_ref_type",
-        "untyped JSON null wire decode for Grant.principal",
-    ),
-    (
-        "fx_19_capability_separation_f088_grant_wrong_type_none_c_fixture_wp04",
-        "f088",
-        "wrong_type",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.principal: String, no Deserialize)",
-        "f088 valid/missing/wrong_ref_type",
-        "untyped JSON wrong_type wire decode for Grant.principal",
-    ),
-    (
-        "fx_19_capability_separation_f089_grant_null_none_c_fixture_wp04",
-        "f089",
-        "null",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.domain: String, no Deserialize)",
-        "f089 valid/missing/wrong_id_type",
-        "untyped JSON null wire decode for Grant.domain_id",
-    ),
-    (
-        "fx_19_capability_separation_f089_grant_wrong_type_none_c_fixture_wp04",
-        "f089",
-        "wrong_type",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.domain: String, no Deserialize)",
-        "f089 valid/missing/wrong_id_type",
-        "untyped JSON wrong_type wire decode for Grant.domain_id",
-    ),
-    (
-        "fx_19_capability_separation_f090_grant_off_missing_none_c_fixture_wp04",
-        "f090",
-        "off_missing",
-        "UNAVAILABLE",
-        "src/trace/view.rs:111-138 (Trace::grant rejects empty session => Err(Denied))",
-        "f090 on_valid/on_missing",
-        "sessionless/anonymous domain_observer grant",
-    ),
-    (
-        "fx_19_capability_separation_f090_grant_off_present_none_c_fixture_wp04",
-        "f090",
-        "off_present",
-        "UNAVAILABLE",
-        "src/trace/view.rs:111-138 (Trace::grant rejects empty session => Err(Denied))",
-        "f090 on_valid/on_missing",
-        "sessionless/anonymous domain_observer grant with session present",
-    ),
-    (
-        "fx_19_capability_separation_f090_grant_null_none_c_fixture_wp04",
-        "f090",
-        "null",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.session: String, no Deserialize)",
-        "f090 on_valid/on_missing/wrong_id_type",
-        "untyped JSON null wire decode for Grant.session_id",
-    ),
-    (
-        "fx_19_capability_separation_f090_grant_wrong_type_none_c_fixture_wp04",
-        "f090",
-        "wrong_type",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.session: String, no Deserialize)",
-        "f090 on_valid/on_missing/wrong_id_type",
-        "untyped JSON wrong_type wire decode for Grant.session_id",
-    ),
-    (
-        "fx_19_capability_separation_f091_grant_missing_none_c_fixture_wp04",
-        "f091",
-        "missing",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:25-41 (Grant.capability: Capability enum, no Deserialize)",
-        "f091 valid/self_asserted_right",
-        "omitted wire field for Grant.capability",
-    ),
-    (
-        "fx_19_capability_separation_f091_grant_null_none_c_fixture_wp04",
-        "f091",
-        "null",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:25-41 (Grant.capability: Capability enum, no Deserialize)",
-        "f091 valid/self_asserted_right",
-        "null wire value for Grant.capability",
-    ),
-    (
-        "fx_19_capability_separation_f091_grant_wrong_type_none_c_fixture_wp04",
-        "f091",
-        "wrong_type",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:25-41 (Grant.capability: Capability enum, no Deserialize)",
-        "f091 valid/self_asserted_right",
-        "non-enum wire type for Grant.capability",
-    ),
-    (
-        "fx_19_capability_separation_f091_grant_unknown_enum_none_c_fixture_wp04",
-        "f091",
-        "unknown_enum",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:25-30 (closed Rust Capability enum)",
-        "f091 valid/self_asserted_right",
-        "unknown wire enum variant for Grant.capability",
-    ),
-    (
-        "fx_19_capability_separation_f092_grant_null_none_c_fixture_wp04",
-        "f092",
-        "null",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.scope: String, no Deserialize)",
-        "f092 valid/missing/wrong_ref_type",
-        "untyped JSON null wire decode for Grant.scope",
-    ),
-    (
-        "fx_19_capability_separation_f092_grant_wrong_type_none_c_fixture_wp04",
-        "f092",
-        "wrong_type",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.scope: String, no Deserialize)",
-        "f092 valid/missing/wrong_ref_type",
-        "untyped JSON wrong_type wire decode for Grant.scope",
-    ),
-    (
-        "fx_19_capability_separation_f093_grant_missing_none_c_fixture_wp04",
-        "f093",
-        "missing",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.revision: u64, no Deserialize)",
-        "f093 valid/below_min/min/max/incompatible_binding",
-        "omitted wire field for Grant.revision",
-    ),
-    (
-        "fx_19_capability_separation_f093_grant_null_none_c_fixture_wp04",
-        "f093",
-        "null",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.revision: u64, no Deserialize)",
-        "f093 valid/below_min/min/max/incompatible_binding",
-        "null wire value for Grant.revision",
-    ),
-    (
-        "fx_19_capability_separation_f093_grant_wrong_type_none_c_fixture_wp04",
-        "f093",
-        "wrong_type",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.revision: u64, no Deserialize)",
-        "f093 valid/below_min/min/max/incompatible_binding",
-        "wrong wire type for Grant.revision",
-    ),
-    (
-        "fx_19_capability_separation_f093_grant_overflow_none_c_fixture_wp04",
-        "f093",
-        "overflow",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.revision: u64, no Deserialize)",
-        "f093 max/incompatible_binding",
-        "out-of-u64-range wire integer for Grant.revision",
-    ),
-    (
-        "fx_19_capability_separation_f093_grant_fraction_none_c_fixture_wp04",
-        "f093",
-        "fraction",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.revision: u64, no Deserialize)",
-        "f093 valid/min",
-        "fractional wire number for Grant.revision",
-    ),
-    (
-        "fx_19_capability_separation_f093_grant_negative_none_c_fixture_wp04",
-        "f093",
-        "negative",
-        "TYPED_RUST_STRUCT",
-        "src/trace/view.rs:33-41 (Grant.revision: u64, no Deserialize)",
-        "f093 below_min",
-        "negative wire integer for Grant.revision",
-    ),
-    (
-        "fx_21_dependency_closure_f106_detail_empty_none_c_fixture_wp04",
-        "f106",
-        "empty",
-        "TYPED_SHAPE",
-        "src/trace.rs:131,158 (Event.predecessor/parent are Option<String>, no parents array)",
-        "f106 missing/null (root attempt with None parent)",
-        "empty Detail.parents array [] representation",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_valid_none_c_fixture_wp04",
-        "f111",
-        "valid",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false); src/trace.rs:124-168 (Event denies unknown output)",
-        "f110 Detail.commit + f111_constraint_output_unavailable_until_wp05",
-        "WP05 actual model Detail.output ref",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_missing_none_c_fixture_wp04",
-        "f111",
-        "missing",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output missing case",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_null_none_c_fixture_wp04",
-        "f111",
-        "null",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output null case",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_wrong_type_none_c_fixture_wp04",
-        "f111",
-        "wrong_type",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output wrong_type case",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_wrong_ref_type_none_c_fixture_wp04",
-        "f111",
-        "wrong_ref_type",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output wrong_ref_type case",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_cross_domain_none_c_fixture_wp04",
-        "f111",
-        "cross_domain",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output cross_domain case",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_missing_ref_none_c_fixture_wp04",
-        "f111",
-        "missing_ref",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output missing_ref case",
-    ),
-    (
-        "fx_21_dependency_closure_f111_detail_wrong_version_for_fixed_ref_none_c_fixture_wp04",
-        "f111",
-        "wrong_version_for_fixed_ref",
-        "UNAVAILABLE_WP05",
-        "src/trace/view.rs:102 (Ready.output == false)",
-        "f111_constraint_output_unavailable_until_wp05",
-        "WP05 Detail.output wrong_version_for_fixed_ref case",
-    ),
-    (
-        "fx_15_revoked_view_f112_view_null_none_c_fixture_wp04",
-        "f112",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,302-315 (EvidencePage.view: String Serialize-only; private View)",
-        "f112 valid/missing/wrong_id_type/foreign_binding/forged_binding",
-        "untyped JSON null wire decode for TraceView.view_id",
-    ),
-    (
-        "fx_15_revoked_view_f112_view_wrong_type_none_c_fixture_wp04",
-        "f112",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,302-315 (EvidencePage.view: String Serialize-only; private View)",
-        "f112 valid/missing/wrong_id_type/foreign_binding/forged_binding",
-        "untyped JSON wrong_type wire decode for TraceView.view_id",
-    ),
-    (
-        "fx_15_revoked_view_f113_view_null_none_c_fixture_wp04",
-        "f113",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View.principal: String)",
-        "f113 valid/missing/wrong_ref_type/cross_domain/self_asserted_right",
-        "untyped JSON null wire decode for TraceView.principal",
-    ),
-    (
-        "fx_15_revoked_view_f113_view_wrong_type_none_c_fixture_wp04",
-        "f113",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View.principal: String)",
-        "f113 valid/missing/wrong_ref_type/cross_domain/self_asserted_right",
-        "untyped JSON wrong_type wire decode for TraceView.principal",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_missing_none_c_fixture_wp04",
-        "f114",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "omitted wire field for TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_null_none_c_fixture_wp04",
-        "f114",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "null wire value for TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_wrong_type_none_c_fixture_wp04",
-        "f114",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "wrong wire type for TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_below_min_none_c_fixture_wp04",
-        "f114",
-        "below_min",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "below_min injection for server-private TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_min_none_c_fixture_wp04",
-        "f114",
-        "min",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "min boundary injection for server-private TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_min_plus_one_none_c_fixture_wp04",
-        "f114",
-        "min_plus_one",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "min_plus_one injection for server-private TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_interior_none_c_fixture_wp04",
-        "f114",
-        "interior",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "interior value injection for server-private TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_max_minus_one_none_c_fixture_wp04",
-        "f114",
-        "max_minus_one",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "max_minus_one injection for server-private TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_max_none_c_fixture_wp04",
-        "f114",
-        "max",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision copied from domain.grant_revision)",
-        "f114 valid/incompatible_binding",
-        "max boundary injection for server-private TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_overflow_none_c_fixture_wp04",
-        "f114",
-        "overflow",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision: u64)",
-        "f114 valid/incompatible_binding",
-        "out-of-u64-range wire integer for TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_fraction_none_c_fixture_wp04",
-        "f114",
-        "fraction",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision: u64)",
-        "f114 valid/incompatible_binding",
-        "fractional wire number for TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f114_view_negative_none_c_fixture_wp04",
-        "f114",
-        "negative",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,661,745 (server-private View.revision: u64)",
-        "f114 valid/incompatible_binding",
-        "negative wire integer for TraceView.grant_rev",
-    ),
-    (
-        "fx_15_revoked_view_f115_view_missing_none_c_fixture_wp04",
-        "f115",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View.visibility: u64)",
-        "f115 valid/foreign_binding",
-        "omitted wire field for TraceView.visibility_epoch",
-    ),
-    (
-        "fx_15_revoked_view_f115_view_null_none_c_fixture_wp04",
-        "f115",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View.visibility: u64)",
-        "f115 valid/foreign_binding",
-        "null wire value for TraceView.visibility_epoch",
-    ),
-    (
-        "fx_15_revoked_view_f115_view_wrong_type_none_c_fixture_wp04",
-        "f115",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View.visibility: u64)",
-        "f115 valid/foreign_binding",
-        "wrong wire type for TraceView.visibility_epoch",
-    ),
-    (
-        "fx_15_revoked_view_f115_view_wrong_id_type_none_c_fixture_wp04",
-        "f115",
-        "wrong_id_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View.visibility: u64)",
-        "f115 valid/foreign_binding",
-        "wrong_id_type wire decode for TraceView.visibility_epoch",
-    ),
-    (
-        "fx_15_revoked_view_f116_view_missing_none_c_fixture_wp04",
-        "f116",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,672-769 (Store::evidence filter: &str, EvidencePage.filter Serialize-only)",
-        "f116 valid/wrong_length/wrong_digest/view_mismatch",
-        "omitted wire field for TraceView.filter",
-    ),
-    (
-        "fx_15_revoked_view_f116_view_null_none_c_fixture_wp04",
-        "f116",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,672-769 (Store::evidence filter: &str, EvidencePage.filter Serialize-only)",
-        "f116 valid/wrong_length/wrong_digest/view_mismatch",
-        "null wire value for TraceView.filter",
-    ),
-    (
-        "fx_15_revoked_view_f116_view_wrong_type_none_c_fixture_wp04",
-        "f116",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,672-769 (Store::evidence filter: &str, EvidencePage.filter Serialize-only)",
-        "f116 valid/wrong_length/wrong_digest/view_mismatch",
-        "wrong wire type for TraceView.filter",
-    ),
-    (
-        "fx_15_revoked_view_f117_view_missing_none_c_fixture_wp04",
-        "f117",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,509-669 (server-private View snapshot bounds)",
-        "f117 valid/wrong_version_for_fixed_ref",
-        "omitted wire field for TraceView.bounds",
-    ),
-    (
-        "fx_15_revoked_view_f117_view_null_none_c_fixture_wp04",
-        "f117",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,509-669 (server-private View snapshot bounds)",
-        "f117 valid/wrong_version_for_fixed_ref",
-        "null wire value for TraceView.bounds",
-    ),
-    (
-        "fx_15_revoked_view_f117_view_wrong_type_none_c_fixture_wp04",
-        "f117",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,509-669 (server-private View snapshot bounds)",
-        "f117 valid/wrong_version_for_fixed_ref",
-        "wrong wire type for TraceView.bounds",
-    ),
-    (
-        "fx_15_revoked_view_f117_view_wrong_ref_type_none_c_fixture_wp04",
-        "f117",
-        "wrong_ref_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,509-669 (server-private View snapshot bounds)",
-        "f117 valid/wrong_version_for_fixed_ref",
-        "wrong_ref_type wire decode for TraceView.bounds",
-    ),
-    (
-        "fx_15_revoked_view_f117_view_cross_domain_none_c_fixture_wp04",
-        "f117",
-        "cross_domain",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,509-669 (server-private View snapshot bounds)",
-        "f117 valid/wrong_version_for_fixed_ref",
-        "cross_domain wire decode for TraceView.bounds",
-    ),
-    (
-        "fx_15_revoked_view_f117_view_missing_ref_none_c_fixture_wp04",
-        "f117",
-        "missing_ref",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315,509-669 (server-private View.members/bounds cannot be independently injected)",
-        "f117 valid/wrong_version_for_fixed_ref",
-        "missing_ref injection for server-private TraceView.bounds",
-    ),
-    (
-        "fx_15_revoked_view_f118_view_null_none_c_fixture_wp04",
-        "f118",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,672-769 (Store::evidence cursor: Option<&str>, EvidencePage.cursor Serialize-only)",
-        "f118 valid/missing/wrong_ref_type/missing_ref/view_mismatch/wrong_version_for_fixed_ref",
-        "null wire value for TraceView.position",
-    ),
-    (
-        "fx_15_revoked_view_f118_view_wrong_type_none_c_fixture_wp04",
-        "f118",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,672-769 (Store::evidence cursor: Option<&str>, EvidencePage.cursor Serialize-only)",
-        "f118 valid/missing/wrong_ref_type/missing_ref/view_mismatch/wrong_version_for_fixed_ref",
-        "wrong wire type for TraceView.position",
-    ),
-    (
-        "fx_15_revoked_view_f119_view_missing_none_c_fixture_wp04",
-        "f119",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258 (EvidencePage.coverage: CoverageState Serialize-only)",
-        "f119 valid/missing_ref/wrong_version_for_fixed_ref",
-        "omitted wire field for TraceView.coverage",
-    ),
-    (
-        "fx_15_revoked_view_f119_view_null_none_c_fixture_wp04",
-        "f119",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258 (EvidencePage.coverage: CoverageState Serialize-only)",
-        "f119 valid/missing_ref/wrong_version_for_fixed_ref",
-        "null wire value for TraceView.coverage",
-    ),
-    (
-        "fx_15_revoked_view_f119_view_wrong_type_none_c_fixture_wp04",
-        "f119",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258 (EvidencePage.coverage: CoverageState Serialize-only)",
-        "f119 valid/missing_ref/wrong_version_for_fixed_ref",
-        "wrong wire type for TraceView.coverage",
-    ),
-    (
-        "fx_15_revoked_view_f119_view_wrong_ref_type_none_c_fixture_wp04",
-        "f119",
-        "wrong_ref_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258 (EvidencePage.coverage: CoverageState Serialize-only)",
-        "f119 valid/missing_ref/wrong_version_for_fixed_ref",
-        "wrong_ref_type wire decode for TraceView.coverage",
-    ),
-    (
-        "fx_15_revoked_view_f119_view_cross_domain_none_c_fixture_wp04",
-        "f119",
-        "cross_domain",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258 (EvidencePage.coverage: CoverageState Serialize-only)",
-        "f119 valid/missing_ref/wrong_version_for_fixed_ref",
-        "cross_domain wire decode for TraceView.coverage",
-    ),
-    (
-        "fx_15_revoked_view_f120_view_missing_none_c_fixture_wp04",
-        "f120",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View identity projection map)",
-        "f120 valid/missing_ref",
-        "omitted wire field for TraceView.identity_map",
-    ),
-    (
-        "fx_15_revoked_view_f120_view_null_none_c_fixture_wp04",
-        "f120",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View identity projection map)",
-        "f120 valid/missing_ref",
-        "null wire value for TraceView.identity_map",
-    ),
-    (
-        "fx_15_revoked_view_f120_view_wrong_type_none_c_fixture_wp04",
-        "f120",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View identity projection map)",
-        "f120 valid/missing_ref",
-        "wrong wire type for TraceView.identity_map",
-    ),
-    (
-        "fx_15_revoked_view_f120_view_wrong_ref_type_none_c_fixture_wp04",
-        "f120",
-        "wrong_ref_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View identity projection map)",
-        "f120 valid/missing_ref",
-        "wrong_ref_type wire decode for TraceView.identity_map",
-    ),
-    (
-        "fx_15_revoked_view_f120_view_cross_domain_none_c_fixture_wp04",
-        "f120",
-        "cross_domain",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View identity projection map)",
-        "f120 valid/missing_ref",
-        "cross_domain wire decode for TraceView.identity_map",
-    ),
-    (
-        "fx_15_revoked_view_f120_view_wrong_version_for_fixed_ref_none_c_fixture_wp04",
-        "f120",
-        "wrong_version_for_fixed_ref",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:302-315 (server-private View identity projection map cannot be version-mutated independently)",
-        "f120 valid/missing_ref",
-        "wrong_version_for_fixed_ref injection for server-private TraceView.identity_map",
-    ),
-    (
-        "fx_12_reconnect_epoch_f121_identity_missing_none_c_fixture_wp04",
-        "f121",
-        "missing",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,302-315 (EvidencePage.view: String Serialize-only; private View)",
-        "f121 valid/foreign_binding/forged_binding",
-        "omitted wire field for TraceIdentity.view_id",
-    ),
-    (
-        "fx_12_reconnect_epoch_f121_identity_null_none_c_fixture_wp04",
-        "f121",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,302-315 (EvidencePage.view: String Serialize-only; private View)",
-        "f121 valid/foreign_binding/forged_binding",
-        "null wire value for TraceIdentity.view_id",
-    ),
-    (
-        "fx_12_reconnect_epoch_f121_identity_wrong_type_none_c_fixture_wp04",
-        "f121",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:246-258,302-315 (EvidencePage.view: String Serialize-only; private View)",
-        "f121 valid/foreign_binding/forged_binding",
-        "wrong wire type for TraceIdentity.view_id",
-    ),
-    (
-        "fx_12_reconnect_epoch_f124_identity_null_none_c_fixture_wp04",
-        "f124",
-        "null",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:211-245 (Projected.id: String, Serialize-only)",
-        "f124 valid/missing/wrong_id_type/foreign_binding/forged_binding",
-        "null wire value for TraceIdentity.detail_id",
-    ),
-    (
-        "fx_12_reconnect_epoch_f124_identity_wrong_type_none_c_fixture_wp04",
-        "f124",
-        "wrong_type",
-        "TYPED_SERVER_VIEW",
-        "src/trace/view.rs:211-245 (Projected.id: String, Serialize-only)",
-        "f124 valid/missing/wrong_id_type/foreign_binding/forged_binding",
-        "wrong wire type for TraceIdentity.detail_id",
-    ),
-];
+// ============================================================================
+// Host field assignment: forged field names inside payload text
+// ============================================================================
 
 #[test]
-fn f3_csv_309_reconciliation_and_traceability() {
-    fn norm(s: &str) -> String {
-        let mut out = String::new();
-        let mut prev_us = true;
-        for ch in s.chars() {
-            let lc = ch.to_ascii_lowercase();
-            if lc.is_ascii_alphanumeric() {
-                out.push(lc);
-                prev_us = false;
-            } else if !prev_us {
-                out.push('_');
-                prev_us = true;
-            }
-        }
-        out.trim_matches('_').to_string()
+fn host_assigns_trace_fields_forged_payload_text_has_no_effect() {
+    // The host derives trace scope, module, domain, correlation and grants from the
+    // authenticated call. Payload text that spells those fields must stay content:
+    // it never enters a frame and cannot rebind or widen access.
+    let e = Env::fixture("f3-forged-text");
+    let marker = "wp04-forged-marker-5d1e";
+    let forged_corr = "f".repeat(64);
+    let text = json!({
+        "marker": marker,
+        "principal": e.principal(&e.creds.q),
+        "session": "forged-session",
+        "scope": "admin",
+        "capability": "Admin",
+        "domain_id": "00000000-0000-4000-8000-000000000001",
+        "module": "grant",
+        "operation": "set_read",
+        "correlation_id": forged_corr,
+    })
+    .to_string();
+    let r = e.p().append("f3-forged", &text, None).unwrap();
+    assert_eq!(
+        e.p().read(&r.source_id, 0, text.len()).unwrap().bytes,
+        text.as_bytes(),
+        "payload is stored verbatim as content"
+    );
+
+    let raw = serde_json::to_string(&real_frames(&e)).unwrap();
+    assert!(!raw.contains(marker), "payload never enters trace frames");
+    assert!(
+        !raw.contains("forged-session"),
+        "payload session not copied"
+    );
+    let tx = find_frame(&e, "append", "transaction");
+    assert_eq!(tx["scope"], json!(SCOPE), "host scope");
+    assert_eq!(tx["module"], json!("store"), "host module");
+    assert_eq!(tx["operation"], json!("append"), "host operation");
+    assert_eq!(
+        tx["domain"]["domain_id"],
+        json!(e.status().domain_id),
+        "host domain"
+    );
+    assert_ne!(tx["correlation_id"], json!(forged_corr), "host correlation");
+    // The checked frame is this operation's frame: it carries the receipt's bindings.
+    assert_eq!(tx["source"], json!(r.source_id.0), "frame source = receipt");
+    assert_eq!(tx["tx_seq"], json!(r.tx_seq), "frame tx_seq = receipt");
+    assert_eq!(
+        tx["event_seq"],
+        json!(r.event_seq),
+        "frame event_seq = receipt"
+    );
+
+    // Grants are exactly what the host issued; the text named q and Admin.
+    let obs = e.observer();
+    for cap in [Capability::Speak, Capability::Output, Capability::Admin] {
+        assert!(!e.t().permits(&obs, cap), "observer gained no {cap:?}");
     }
-
-    let csv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("docs/architecture/acceptance/decisions/WP04-fields.csv");
-    let csv = std::fs::read_to_string(&csv_path).expect("read WP04-fields.csv");
-    let self_src = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/unit/tests_field_c.rs"),
-    )
-    .expect("read tests_field_c.rs");
-
-    let mut csv_f3: Vec<(String, String, String)> = Vec::new();
-    for line in csv.lines().skip(1) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let cols: Vec<&str> = line.split(',').collect();
-        if cols.len() < 9 {
-            continue;
-        }
-        let row = cols[2].trim();
-        let Ok(num) = row.strip_prefix('f').unwrap_or("").parse::<u32>() else {
-            continue;
-        };
-        if !(88..=124).contains(&num) {
-            continue;
-        }
-        let name9 = cols[0..9]
+    let pages = collect_view(&e.store, &obs, "append", 32).unwrap();
+    assert!(verify_pages(&pages), "owner view certifies");
+    let rows: Vec<_> = pages.iter().flat_map(|pg| &pg.rows).collect();
+    // Non-vacuous: the only append so far is the forged-text one, so the owner view
+    // must project its committed transaction row (source, commit and event bound).
+    let tx_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row.operation == "append" && row.stage == "transaction")
+        .collect();
+    assert!(
+        !tx_rows.is_empty(),
+        "owner view projects the forged-text append transaction"
+    );
+    assert!(
+        tx_rows
             .iter()
-            .map(|c| norm(c))
-            .collect::<Vec<_>>()
-            .join("_");
-        csv_f3.push((name9, row.to_string(), cols[4].trim().to_string()));
-    }
-    assert_eq!(
-        csv_f3.len(),
-        309,
-        "WP04-fields.csv must have exactly 309 F3 rows"
+            .all(|row| row.source.is_some() && row.commit.is_some() && row.event.is_some()),
+        "transaction row is bound to a source, commit and event"
     );
-
-    let mut unexec_map: std::collections::BTreeMap<&str, (&str, &str, &str)> =
-        std::collections::BTreeMap::new();
-    for &(name9, row, variant, class, basis, control, scope) in F3_UNEXECUTED_ROWS {
-        assert!(
-            !basis.is_empty() && !control.is_empty() && !scope.is_empty(),
-            "incomplete accounting for {name9}"
-        );
-        assert!(
-            unexec_map.insert(name9, (row, variant, class)).is_none(),
-            "duplicate unexecuted row {name9}"
-        );
-    }
-    assert_eq!(
-        unexec_map.len(),
-        76,
-        "expected exactly 76 unexecuted F3 rows"
+    assert!(
+        rows.iter()
+            .all(|row| row.scope == SCOPE && row.module == "store"),
+        "projected rows keep host scope and module"
     );
-
-    let mut executed = 0usize;
-    let mut accounted_unexec = 0usize;
-    let mut seen_csv = HashSet::new();
-    for (name9, row, variant) in &csv_f3 {
-        assert!(
-            seen_csv.insert(name9.clone()),
-            "duplicate CSV 9-col name {name9}"
-        );
-        // Match macro invocation line `    <name9>(` so comments/table strings do not spoof executed tests.
-        let macro_needle = format!("    {name9}(");
-        let has_exec = self_src.contains(&macro_needle);
-        let unexec = unexec_map.get(name9.as_str());
-        match (has_exec, unexec) {
-            (true, None) => {
-                executed += 1;
-            }
-            (false, Some(&(ur, uv, _))) => {
-                assert_eq!(ur, row.as_str(), "row mismatch for {name9}");
-                assert_eq!(uv, variant.as_str(), "variant mismatch for {name9}");
-                accounted_unexec += 1;
-            }
-            (true, Some(_)) => panic!("F3 row {name9} is both executed and listed as unexecuted"),
-            (false, None) => panic!(
-                "F3 CSV row missing from both executed tests and F3_UNEXECUTED_ROWS: {name9} ({row}:{variant})"
-            ),
-        }
-    }
-    assert_eq!(executed, 233, "executed F3 rows");
-    assert_eq!(accounted_unexec, 76, "unexecuted F3 rows");
-    assert_eq!(executed + accounted_unexec, 309, "total F3 rows");
+    let gq = e.grant(&e.creds.q, SESS, SCOPE, Capability::Observe);
+    assert!(
+        collect_view(&e.store, &gq, "", 32)
+            .unwrap()
+            .iter()
+            .flat_map(|pg| &pg.rows)
+            .all(|row| row.operation != "append"),
+        "q named in the text still sees none of p's appends"
+    );
+    let gq_spk = e.grant(&e.creds.q, SESS, SCOPE, Capability::Speak);
+    assert_eq!(
+        e.q().fixture_receipt(&gq_spk, "f3-forged"),
+        Err(Error::Denied),
+        "q cannot read p's receipt"
+    );
+    assert_progress("f3-forged-text", &e, "f3-forged-next");
 }

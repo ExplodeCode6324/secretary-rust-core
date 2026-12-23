@@ -385,6 +385,10 @@ impl Proof {
         }
         ensure_same(&dir, &path)?;
         names.sort_unstable();
+        // Clone before invoking user code so a reader can rotate this
+        // trace or disarm the hook without holding a RefCell borrow.
+        #[cfg(test)]
+        let hook = trace.proof_hook.borrow().clone();
         let mut proof = Self::default();
         let mut prev = None;
         for (seq, name) in names {
@@ -393,10 +397,18 @@ impl Proof {
             }
             // The writer may seal and rename between listing and open.
             // Only follow that exact transition for this boot and sequence.
+            #[cfg(test)]
+            if let Some(f) = &hook {
+                f(trace, "listed", &name);
+            }
             let (name, file) = match at(&dir, &name, false) {
                 Ok(file) => (name, file),
                 Err(e) if e.kind() == ErrorKind::NotFound && name.ends_with(".open.trace") => {
                     let sealed = format!("{seq:020}.{}.sealed.trace", trace.boot);
+                    #[cfg(test)]
+                    if let Some(f) = &hook {
+                        f(trace, "retry", &sealed);
+                    }
                     let file = at(&dir, &sealed, false)?;
                     (sealed, file)
                 }
@@ -633,6 +645,10 @@ pub(super) struct Controls {
     pub witness: Mutex<Option<WitnessHook>>,
 }
 impl Controls {
+    #[cfg(test)]
+    pub(super) fn worker_cut(&self, stage: &'static str) {
+        self.cut(stage);
+    }
     fn cut(&self, _stage: &'static str) {
         #[cfg(test)]
         let hook = lock(&self.cut).clone();

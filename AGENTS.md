@@ -10,6 +10,7 @@ agent 按职责分为调度、执行、复核。调度 agent 由 Master 指定�
 
 | 工作内容或资源目录 | 阅读入口 | 交付点 |
 | --- | --- | --- |
+| 编写、精简与验收测试 | [分层测试](workflows/testing.md) | 行为、风险、证明方式与结果 |
 | 从 issue 或 Master 指定要求出发的常规改动 | [常规开发](workflows/development.md) | 按计划给出产物、验证证据和候选提交 |
 | 唯一持久实例的敏捷迭代 | [敏捷迭代](workflows/agile.md) | 专题编号、agile PR、同域验收及恢复运行 |
 | 计划复核、候选验收或合并 | [复核与验收](workflows/review.md) | 记录审查范围、准确提交、适用 CI 和 Master 决定 |
@@ -37,6 +38,7 @@ Agents serve as coordinators, executors, or reviewers. Master appoints the coord
 
 | Work or resource | Entry point | Deliverable |
 | --- | --- | --- |
+| Writing, simplifying and accepting tests | [Risk-based testing](workflows/testing.md) | Behavior, risk, evidence method and result |
 | Regular changes requested by an issue or Master | [Regular development](workflows/development.md) | Planned artifacts, verification evidence, and a candidate commit |
 | Agile work on the single persistent instance | [Agile iteration](workflows/agile.md) | Topic ID, agile PR, validation in the same data domain, and resumed operation |
 | Plan review, candidate acceptance, or merging | [Review and acceptance](workflows/review.md) | Review scope, exact commit, applicable CI, and Master's decision |

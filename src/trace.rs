@@ -524,6 +524,9 @@ pub(crate) fn committed(receipt: &Receipt) {
     transaction(receipt.tx_seq, receipt.event_seq, &receipt.source_id)
 }
 
+#[cfg(test)]
+type ProofHook = Arc<dyn Fn(&Trace, &'static str, &str) + Send + Sync>;
+
 pub struct Trace {
     identity: Identity,
     boot: String,
@@ -532,6 +535,8 @@ pub struct Trace {
     security: RefCell<Security>,
     attempts: RefCell<HashMap<String, (u64, String)>>,
     views: RefCell<HashMap<String, view::View>>,
+    #[cfg(test)]
+    proof_hook: RefCell<Option<ProofHook>>,
     root: PathBuf,
 }
 impl Store {
@@ -567,6 +572,8 @@ impl Trace {
             security: RefCell::default(),
             attempts: RefCell::default(),
             views: RefCell::default(),
+            #[cfg(test)]
+            proof_hook: RefCell::default(),
             root,
         };
         if this.worker.is_none() {
@@ -765,6 +772,20 @@ impl Trace {
         *lock(&self.sender.shared.controls.cut) = f;
     }
     #[cfg(test)]
+    pub(crate) fn on_proof_open(&self, hook: Option<ProofHook>) {
+        self.proof_hook.replace(hook);
+    }
+    // Fill the real queue while the worker is parked. Unlike a frame,
+    // a flush barrier cannot consume a pending loss before Rotate or Finish.
+    #[cfg(test)]
+    pub(crate) fn try_queue_flush(&self) -> bool {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        self.sender
+            .tx
+            .try_send(Task::Barrier(Barrier::Flush, tx))
+            .is_ok()
+    }
+    #[cfg(test)]
     pub(crate) fn witness_preflight(&self, f: Option<volume::WitnessHook>) {
         *lock(&self.sender.shared.controls.witness) = f;
     }
@@ -784,6 +805,8 @@ impl Trace {
 impl Drop for Trace {
     fn drop(&mut self) {
         self.lifecycle("shutdown");
+        #[cfg(test)]
+        self.sender.shared.controls.worker_cut("before_finish");
         // Drain and seal while the Store still holds its writer lease.
         // Only the separate process-wide alert sink can wait on stderr.
         let _ = self.sender.tx.send(Task::Finish);
@@ -835,6 +858,8 @@ fn run(rx: Receiver<Task>, mut writer: volume::Writer, shared: Arc<Shared>) {
             && matches!(task, Task::Finish | Task::Barrier(Barrier::Rotate, _))
         {
             seq = seq.saturating_add(1);
+            #[cfg(test)]
+            shared.controls.worker_cut("final_gap");
             if writer
                 .append(&gap(&snapshot, lost, seq), seq, batch, false)
                 .is_ok()
