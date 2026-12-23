@@ -174,6 +174,14 @@ fn find_forbidden<'a>(code: &str, patterns: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
+fn find_forbidden_idents<'a>(code: &str, idents: &[&'a str]) -> Vec<&'a str> {
+    idents
+        .iter()
+        .copied()
+        .filter(|ident| contains_ident(code, ident))
+        .collect()
+}
+
 /// Positive self-check ensuring our static scanner actually catches a real
 /// violation before trusting any negative result.
 fn assert_scanner_catches(sample_violation: &str, patterns: &[&str], label: &str) {
@@ -454,10 +462,13 @@ const SQL_ADAPTERS: [&str; 4] = [
     CALL_SQL_FILE,
 ];
 /// Call core files that must reach storage only through `CallPort`.
-const CALL_CORE_FILES: [&str; 4] = [
+const CALL_CORE_FILES: [&str; 7] = [
     "src/call.rs",
     "src/call/host.rs",
     "src/call/provider.rs",
+    "src/call/provider/json.rs",
+    "src/call/provider/tools.rs",
+    "src/call/recovery.rs",
     TRANSPORT_FILE,
 ];
 
@@ -1013,7 +1024,7 @@ fn audit_call_boundary(call_raw: &str, files: &[(String, String)]) -> Result<(),
     check_private_struct_fields(
         &code,
         "pub struct Transmission",
-        &["slot", "attempt_id", "raw", "outcome"],
+        &["slot", "attempt_id", "raw", "outcome", "facts"],
     )
     .map_err(|e| format!("Transmission: {e}"))?;
     for (header, banned) in [
@@ -1430,6 +1441,7 @@ pub struct Transmission {
     attempt_id: String,
     raw: Vec<u8>,
     outcome: Outcome,
+    facts: Option<TransferFacts>,
 }
 
 pub(crate) struct Dispatch {
@@ -1486,6 +1498,13 @@ pub(crate) struct Dispatch {
             LEGAL_CALL_SAMPLE.replace(
                 "pub struct Transmission",
                 "#[derive(serde::Deserialize)]\npub struct Transmission",
+            ),
+        ),
+        (
+            "pub_facts",
+            LEGAL_CALL_SAMPLE.replace(
+                "    facts: Option<TransferFacts>,",
+                "    pub facts: Option<TransferFacts>,",
             ),
         ),
         (
@@ -1550,16 +1569,60 @@ pub(crate) struct Dispatch {
 #[test]
 fn t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04() {
     const V: &str = "t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04";
-    let forbidden = [
+    // Keep substring checks for SQL/FFI prefixes (so e.g. `sqlite3_open` is caught);
+    // apply exact identifier boundaries solely to `Connection` to avoid false positives
+    // on transport error variants such as `ConnectionFailed`.
+    let forbidden_substr = [
         "rusqlite",
         "crate::sqlite",
         "Transaction",
-        "Connection",
         "OpenFlags",
         "sqlite3",
         "PRAGMA",
     ];
-    assert_scanner_catches("use rusqlite::Connection;", &forbidden, V);
+    let forbidden_idents = ["Connection"];
+    let scan_sql = |code: &str| {
+        let mut hits = find_forbidden(code, &forbidden_substr);
+        hits.extend(find_forbidden_idents(code, &forbidden_idents));
+        hits
+    };
+    let check_sql_clean = |rel: &str| {
+        let raw = read_src(rel);
+        let code = strip_comments_and_strings(&raw);
+        let hits = scan_sql(&code);
+        assert!(
+            hits.is_empty(),
+            "{V}: forbidden SQL reference {hits:?} found in {rel}"
+        );
+    };
+    // Positive controls: transport error variants sharing the `Connection` prefix,
+    // comments, and string literals must pass.
+    for ok_sample in [
+        "ConnectionFailed | ConnectionRefused | ConnectionAborted | ConnectionReset",
+        "// use rusqlite::Connection;",
+        "let msg = \"sqlite3_open\";",
+    ] {
+        let stripped = strip_comments_and_strings(ok_sample);
+        assert!(
+            scan_sql(&stripped).is_empty(),
+            "{V}: SQL boundary scan must allow {ok_sample:?}"
+        );
+    }
+    // Negative controls: real SQL identifiers and `sqlite3_*` FFI calls must be rejected.
+    for bad_sample in [
+        "use rusqlite::Connection;",
+        "use crate::sqlite::open;",
+        "let tx: Transaction;",
+        "let db: Connection;",
+        "extern \"C\" { fn sqlite3_open(p: *const u8); }",
+        "sqlite3_exec(db, sql);",
+    ] {
+        let stripped = strip_comments_and_strings(bad_sample);
+        assert!(
+            !scan_sql(&stripped).is_empty(),
+            "{V}: SQL boundary scan must reject {bad_sample:?}"
+        );
+    }
     for rel in [
         "src/domain.rs",
         "src/log.rs",
@@ -1568,12 +1631,12 @@ fn t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04() {
         "src/log/sync.rs",
         "src/log/wal.rs",
     ] {
-        check_file_clean(rel, &forbidden, V);
+        check_sql_clean(rel);
     }
-    // WP05: the Call core decides through CallPort only; the transport thread holds
-    // no SQL or write connection.
+    // WP05: the Call core (including recovery and provider submodules) decides through
+    // CallPort only; the transport thread holds no SQL or write connection.
     for rel in CALL_CORE_FILES {
-        check_file_clean(rel, &forbidden, V);
+        check_sql_clean(rel);
     }
     // Also verify no raw SQL keywords in string literals inside src/domain.rs.
     let domain_raw = read_src("src/domain.rs").to_uppercase();
@@ -1951,6 +2014,12 @@ fn t01_04_tx_cut_d04_build_model_dependency_none_c_normal_wp04() {
     }
     let files = prod_rs_files();
     for required in CALL_CORE_FILES {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: scanner must enumerate {required}"
+        );
+    }
+    for required in ["src/sqlite/call.rs", "src/sqlite/call/recovery.rs"] {
         assert!(
             files.iter().any(|(rel, _)| rel == required),
             "{V}: scanner must enumerate {required}"
@@ -2499,6 +2568,18 @@ fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
             );
         }
     }
+    for required in CALL_CORE_FILES {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: SQL scanner must enumerate {required}"
+        );
+    }
+    assert!(
+        files
+            .iter()
+            .any(|(rel, _)| rel == "src/sqlite/call/recovery.rs"),
+        "{V}: SQL scanner must enumerate src/sqlite/call/recovery.rs"
+    );
     let violations = sql_violations(&files);
     assert!(
         violations.is_empty(),

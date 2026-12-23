@@ -1,19 +1,21 @@
 # WP05 · 方案复核与执行记录
 
-[English](record.en.md) · [#14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14) · [冻结方案](plan.zh-CN.md) · [测试预期](cases.zh-CN.md) · [路由](route.zh-CN.md) · [接口](interfaces.zh-CN.md)
+[English](record.en.md) · [#14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14) · [冻结方案](plan.zh-CN.md) · [测试预期](cases.zh-CN.md) · [路由](route.zh-CN.md) · [接口](interfaces.zh-CN.md) · [覆盖与交接](coverage.zh-CN.md)
 
-**2026-12-24，Master 已批准实施。** 首演前正在核验 K0。协议和计量以路由增量为准。2026-12-23 方案复核通过时，产品与用例均为 `NOT_TESTED`，冻结稿保留送审时的措辞。
+**2026-12-24，Master 已批准实施。** 首演提交 `8a358cc9` 通过 K0 和实服 K1 步 1–8。4C 开发版在禁网副本复用首演原件，通过步 9–13。最终候选的验证和复核另记在[本分支 PR](https://github.com/ExplodeCode6324/secretary-rust-core/pulls?q=is%3Apr+head%3Acodex%2Fissue14-wp05-provider+base%3Amain)。冻结稿保留送审时的状态。协议和计量以路由增量为准，实发授权按下文最新决定执行。
 
 ## 范围和证据
 
 - 已领取 `ExplodeCode6324/secretary-rust-core` 的 #14。`git ls-remote` 首次返回 `SSL_ERROR_SYSCALL`。改用 `gh api repos/ExplodeCode6324/secretary-rust-core/branches/main` 核对，远端与当时本地 HEAD、origin/main 均为 `be9e3276d954d23bc32a1ebc5d7506cc7112022c`。从此建立 `codex/issue14-wp05-provider`，目标 `main`。
-- Master 指定 Codex 调度与验收。子代理分别核对接口、写方案、校核文档和冻结版本。独立 Claude Code 会话先冻结预期再写用例文档，未切换 Gemini。按[复核流程](../../../workflows/review.md)，两轮均先由新的只读 Claude Code 会话提供参考。另向独立本机 agy 披露测试作者，先保存其独立判断，再交参考意见逐项核实，由 agy 出具综合结论。
+- Master 指定 Codex 调度与验收。子代理分别核对接口、写方案、校核文档和冻结版本。独立 Claude Code 会话先冻结预期再写用例文档。按[复核流程](../../../workflows/review.md)，两轮均先由新的只读 Claude Code 会话提供参考。另向独立本机 agy 披露测试作者，先保存其独立判断，再交参考意见逐项核实，由 agy 出具综合结论。
 - 对照 [#14 引用版](https://github.com/ExplodeCode6324/secretary-rust-core/tree/053c49e1215ea3330c5773de68d70796cb2ba7db/docs/architecture/acceptance)、两条承接评论、现行[归属](../../architecture/acceptance/routes.md)、[分层测试](../../../workflows/testing.md)和 WP04 存储、日志、队列、权限及相关回归。核对 24 族首验、3 族接续和 5 族跨模块复验。校核了双语方案与用例、索引、相对链接、表格、编号、行内标识和 `git diff --check`，未发现断链或双语判据冲突。模板及配对统计仅用于定位风险。
 
 ## 两轮处置
 
 1. `a9051ee33852c0f9ca29c6a918d0ee727e9fe088`，`CHANGES_REQUIRED`。首轮八条参考意见中，采纳 2、4、5、7，区分本地提交未明的整域停写和远端未明的单次隔离，统一 v2 写入与越界回归，明确备份责任，在意图提交前阻断再次发送。部分采纳 1、3、6、8。已有事件可提供历史原件，保留原件接口但只按 Call 槽复用。细化同连接独立双授权，共享等价断点，当时尚未获准核实端点能力。
 2. `76b9bc4288d8c0ff465e2e6d57f8b397685aea97`，`PASS_PENDING_CI`。复核四份修订稿与受影响源码，首轮阻断项均已解决。来源撤权沿用现有读权接口，包 3 先交 K1 步 1–8，包 4C 以原保存结果验步 9–13，意图、尝试、扣次和出站均零新增。补齐 a38、c29、首步续办和逐指标累计用量。两条增量建议分别落实为首演边界与备份过渡条件。
+
+发布前改用 GitHub 隐私邮箱。两轮原提交分别对应 `4aac2a262c9c9509baa078e0ed66a176941581ef`、`60b6e07798cd8f3d9977a17df97bd12d2be74122`。逐对核对 Git 树相同，树前缀为 `5237bbbd`、`19ef9cf3`。
 
 ## 获批后的执行条件
 
@@ -22,7 +24,7 @@
 
 ## 2026-12-24 · Master 决定与交付边界
 
-1. 默认采用 OpenCode API 的 DeepSeek Flash。包 3 仅获准一次能力查询和至多一次生成。先验 K0，缺证停发。遇到请求问题先查新版路径、认证及格式，保留首错，不切换旧接口或补发。4A、4B、4S 若改变计量、布局、冷开等真实路径或不能证明等价，包 5 另请授权实发。
+1. 默认采用 OpenCode API 的 DeepSeek Flash。P1 首错后，Master 取消本轮必要调试和复测的预算与次数限制，覆盖重新查询及包 5 新候选实发。OpenCode 额度不足时通知 Master。保留单次运行的安全条件。先验 K0，每个实服试验域只执行一次 P1 和至多一次生成，缺证停发。先查新版路径、认证及格式，保留首错，不切换旧接口。已发未明时只查原尝试。
 2. 用宿主见证的切点、SIGKILL 和两次冷开验证进程中断。物理断电保留 `NOT_TESTED`。首演实证具备真人试用条件后通知 Master 验收。按冻结方案追踪真实未存片段采集、轮与工具联验及 a18 异步消费者归属。
 
 ## OpenCode 增量复核
@@ -34,7 +36,7 @@
 
 ## 首演前的实施与验证快照
 
-独立子代理分别承担 1A（存储、原件、同槽重拟）、1B（OpenCode 编解码与传输）、1C（宿主、单写队列、观测）。1T 由单独的 Claude Code 会话编写和修订，未切换 Gemini。集成与实际验证另派子代理。按[接口](interfaces.zh-CN.md)保留无 Call 域的备份回归。与 [WP04 a04](../../architecture/acceptance/decisions/WP04-A.zh-CN.md) 假定其他版本兼容时允许更低写者下限的规则有出入。按本轮批准的唯一可写组合 `2/2/1/2/2`，v2 标记中单改 `writer_floor=1` 视为混版，拒绝写入。
+独立子代理分别承担 1A（存储、原件、同槽重拟）、1B（OpenCode 编解码与传输）、1C（宿主、单写队列、观测）。1T 由独立 Claude Code 会话起草。触及额度上限后，改派 Gemini App 在隔离副本编写流式用例、修订首演与目录用例，并接续 4T。集成与实际验证另派子代理。按[接口](interfaces.zh-CN.md)保留无 Call 域的备份回归。与 [WP04 a04](../../architecture/acceptance/decisions/WP04-A.zh-CN.md) 假定其他版本兼容时允许更低写者下限的规则有出入。按本轮批准的唯一可写组合 `2/2/1/2/2`，v2 标记中单改 `writer_floor=1` 视为混版，拒绝写入。
 
 以下均为基于 `76b9bc4` 的工作树中途证据。各批输入不同，不合计为候选成绩。私有清单以 SHA-256 前缀定位。环境为 macOS arm64、Rust 1.97.1。执行过 `cargo clippy --locked --offline --lib -- -D warnings` 和 `cargo test --offline --locked --lib -- <filter> --test-threads=1`。
 
@@ -46,4 +48,66 @@
 | `44bce319` | E15 双向实编。以 `be9e3276` 和 30 项新版输入各建域、写入、备份、重开并核对原回执。双方检查异版标记均不可写，两方向共 12 次打开、创建、激活或回收均返回 `Err(Domain)`，逐步核对文件清单与摘要不变。 |
 | `94e81fa9` | 隔离副本 15 个正常对照通过，18/18 个单点变异命中预期断言。d04 占 5 项，版本、备份与缺表占 13 项。16 项单独编译，2 项由已编译的扫描器检查改动后的依赖清单和锁文件。恢复后 57 项输入摘要一致。脚本未就绪与并行编辑时的编译失败均未计入。 |
 
-**本快照止于 K0 排错。** 尚无真实 P1 查询或 K1 生成。须按冻结提交复验并核查证据，补齐系统路径与未测项。接收次数、外部成本和实返版本缺独立证据时保留 `UNKNOWN`。PR、[CI](../../../.github/workflows/rust.yml)、候选独立复核及 Master 终审待办。合并另需授权。
+## 2026-12-24 · K0 与真实 K1
+
+**K0 通过。** 独立执行者逐文件核对 `8a358cc9508dbc77d9ecad59756a5a6929ca70b7` 的隔离归档，仅用合成凭据和回环。76 个 Call、7 个 d04 和 278 个 v2 回归，共 361 通过、0 失败，另忽略 1 个手动实服用例。全核 36 份 WP05 索引、1,169 项断言，清单摘要前缀 `63d0c88aaf469a0f`。
+
+- b07 直接验算 `U=12976`。端到端固定 `E=530`，可用量 531/530/529 时通过、通过、拒发，缩小后成功。只证相对边界，未逐发 12975/12976/12977。
+- C2 在意图前、意图后传输前、接收后保存前、保存后回执前分别见证 SIGKILL。受控接收数 0/0/1/1，冷开依次为 `Prepared/Uncertain/Uncertain/Saved`，扣次 0/1/1/1。未明时核查原尝试，已保存时复用。物理断电 `NOT_TESTED`。
+- 已通知 Master 可手动复演受控用例。排演 30 项通过，另核两次冷开。以下命令仅验回环。
+
+```sh
+cargo test --offline --locked --lib -- tests_call_live::t02_02_send_save_cut_a01_save_rehearsal_after_save_c_normal_wp05 --exact
+```
+
+**K1 首错。** 同版 06:07:18–24 HKT，目标为 OpenCode `deepseek-v4.1-flash`。本地记录一次 P1 `GET /inference/v1/models` 调用前事件，随后返回 `Transport`，未取得可用目录。已复核新版路径、Bearer 和 Accept。该次运行未换路或重试。保留隔离域与首错回执，摘要前缀 `07038b23838ab5e1`。
+
+生成 POST、意图、尝试、扣次和保存均为零。离线只读核对 SQLite 完整，文件摘要未变，Call 回执、引用和来源均为空。调用前记录无法证明请求到达。接收次数、HTTP 状态、实返模型、用量与费用均为 `UNKNOWN`。后续细分传输错误仍不能追判本次根因。
+
+**K1 步 1–8 通过。** 另行诊断时，同一目标的 TLS 校验成功，能力查询返回 117 项。07:04:30–33 HKT 以同版、新隔离域运行 [a01 手动入口](../../../tests/unit/tests_call_live.rs) `tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05`。P1 确认目标唯一。P2 按冻结的五条纯文本消息发出一次 `POST /inference/openai/v1/chat/completions`。一次尝试、一次扣次。保存提交后、回执前见证 SIGKILL，两次冷开均按原槽复用，意图、尝试、扣次和出站均零新增。无关工作 U 只走回环。
+
+结束状态 `End`。实返用量为输入 69、输出 12、缓存读取和推理均 0。网关返回报价，最终结算和网关接收次数均 `UNKNOWN`。共 27 项通过、4 项备注、上述 2 项未知。封存回执摘要前缀 `a2adedb16677442a`。已通知 Master 查验首演。交互客户端归 [WP07 #17](https://github.com/ExplodeCode6324/secretary-rust-core/issues/17)。
+
+## 包 4 · 分工与预验
+
+- [4A](../../../src/sqlite/call/recovery.rs) 接入过期、续办、暂停、取消、迟到结果及原尝试核查。只有确认未受理才可重试。OpenCode 未声明查单与取消能力，不向其发出此类请求。[4B](../../../src/call/provider.rs) 核预算、工具配对和传输，仅记录脱敏错误类别。
+- [4S](../../../src/backup.rs) 恢复含 Call 的完整对象备份、反向引用核查、回收保护与受限修复。[4C](../../../src/trace/output.rs) 接入观测和输出双授权、来源逐页复核及已存结果复用。未存片段仅验合成输入。
+- [观测](../../../src/trace.rs) 增加传输阶段、首错类别、重试前驱和生产序号，来源证据不全时限制披露。[传输](../../../src/call/transport.rs) 保留响应前检查凭据回显，分通道拼接内容、推理和工具参数，同时检查转义、嵌套 JSON 和 HTTP 错误流。
+- Gemini App CLI 独立编写和修订 4T，集成代理负责接线、编译修正与 CI 登记，执行代理另验。沿用单线程命令，依次按职责筛选 `tests_call::recovery::`、`tests_call_backup::`、`tests_call_budget::`、`tests_static::`。输出用 `tests_call_output:: --skip tests_lockloss::`，再单跑 `tests_call_output::tests_lockloss::`。以下为不同工作树快照，不累加，不代表最终候选。
+
+| 快照 | 首错与处置 |
+|---|---|
+| 旧回归 `7b8cb166` | 隔离副本排除 115 个 Call 用例，1,682 个库测试和 8 个集成测试均通过，库测试含压力 157 个、失锁 5 个。 |
+| `first-pass` 至 `fix2` | 先补 9 个恢复用例的 `_wp05` 后缀。修正只读状态误触发过期的预期、负余额与溢出混淆、静态检查误中网络标识及备份历史乱序。分批复验恢复 9/9、备份 10/10、预算 10/10、静态 7/7。 |
+| `output-first` 至 `gemcuts` | 输出初测 7/9。纠正不可逆撤回、独立授权、历史配对和序号篡改预期，普通 12/12、单列失锁 1/1。扩展恢复 17/20。重拟先赢时用例误要求发送先赢，控制和续办提交后强退误要求已释放的写保护仍在。 |
+| `system-first` · `1954c1f3` | `tests_call::system::` 12/13。慢观测用例单跑 10.12 秒再次返回 `Unknown`。启动后安装的建卷钩子可能错过事件，内外超时相同且未验命中。B03 四臂冷开后的缓存读取量依次为 `8448/0/0/512`。 |
+| `gemc5` · `b53b7b5d` | 528/529。排空启动事件，在队列期限外核对 `half_frame` 命中并限量填满，系统 14/14。日志恢复后权威存储仍停写，未派发。d07 用两份分页结果组装历史，d06 仅合成验证。静态检查漏列私有字段 `Transmission.facts`。 |
+| `gemrace2` · `9e4840b3` | 恢复 20/21。d01 三切点、续办与控制提交前后强退均通过。a37 两方先后放行时，预期漏计 `finish_drop` 证据。 |
+| `gemhard5` · `d9efa3ad` | 51/55。补证据基数、实查 d03 请求和尝试标识、补私有字段正反例后，恢复 21/21、静态 7/7。回显反例均拒存。预算 10/12、输出 13/15。四项失败均能复现，分别涉及历史前缀不一致、测试线程与写者时钟不一致、误将 429 视为确证未受理、误将失权视为不支持。 |
+| `gemhard6` · `db8278a3` | 27/28。统一历史和时钟，重试改验明确未受理，分验失权和缺失步骤。输出 16/16，预算 11/12。[长历史用例](../../../tests/unit/tests_call_budget.rs)该版第 2150 行误将短 5 字节的请求当作等长，实际允许重拟。WAL 文件名错误，该轮空间数据作废。 |
+| `gemhard7` · `eb1468cc` | `tests_call_budget::` 加 `--nocapture`，12/12。遇到 `400 context_length_exceeded` 后明确校验请求未缩短且输出上限不变，重拟返回 `Conflict`。缩短历史后保存为 `Saved`。改读 `core.sqlite3-wal`。 |
+
+### 长历史回环实测
+
+`plan_adapter2_long_history_prefix_comparison_c_normal_wp05` 一次受控样本，四份实收体逐一匹配冻结字节。左右两次共享六对历史，稳定末端为 3865 字节，首差偏移 3917 位于动态受信块。合成回复的缓存读取量左侧未知，右侧 900，右侧输入 1200、输出 16。
+
+| 请求 | 实收 B | 发送开始至完成 μs | 发送返回至完成 μs | WAL 增量 B | CAS 增量 B |
+|---|---:|---:|---:|---:|---:|
+| 左 | 4106 | 31228 | 26761 | 214272 | 12014 |
+| 右 | 4101 | 29709 | 25276 | 210120 | 11742 |
+| 容量拒绝 | 4110 | 25668 | 21235 | 210120 | 10927 |
+| 缩短后 | 3048 | 24983 | 19254 | 226600 | 8498 |
+
+完成以 `finish_call` 返回为准。空间增量按文件逻辑长度差，含准备或重拟。首字节与首个可见输出仅记录是否出现，耗时、准确末帧时点及其尾延迟均为 `UNKNOWN`。该样本未测实服性能或真实缓存命中。
+
+## K1 步 9–13 · 真实保存结果的禁网复用
+
+快照 `a8a86fb4` 先验读取兼容性，原域 28 项摘要未变。4C 手动入口 `tests_call_live::t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05` 首轮误期待读者 q/g 得空值，实际拒绝。校正权限修订后，次轮在步 11 复用失效视图被拒。撤销输出权也使未投递视图失效，改验旧视图拒绝，再取新视图。
+
+07:41 HKT，`gemoffline6`（源码清单 `70c35646`）在两个独立禁网副本分别通过普通和终态撤回用例，私证清单 `a9038776` 核对 129/129。移除实发凭据，核对意图前守卫、默认关闭、双授权、五页复用、逐页来源及整体摘要。分别撤销与恢复输出、观察和来源权限。仅第二个副本做终态撤回，撤回后持续拒读。Call 三表、事件及九个对象未变，意图、尝试、扣次和出站零新增。受检出口未见泄露。未验真实未存片段、采纳或公开答复。
+
+## 补验和交接
+
+- 故障恢复须区分观测缺失与权威存储失写。后者停派发，保留故障副本，修复后冷开先查原键和效果，再验新工作。详见[覆盖与交接](coverage.zh-CN.md)。WP04-A a18 的异步消费者交 [WP06 #16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16)，WP05-A a18 的原尝试核查仍属本轮。
+- 计量、布局、传输和冷开路径已有变动。包 5 在新提交重跑 K0，另用新隔离域和新槽通过 P1/P2 后再验实服，并在该次保存结果的禁网副本复验 f111。
+- Master 已要求向 `main` 提 PR 并完成 [CI](../../../.github/workflows/rust.yml)。最终提交、独立复核、CI 与 Master 终审见 PR。尚未授权合并。

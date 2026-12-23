@@ -1,6 +1,10 @@
 //! The host authenticates and accounts for calls on the Store's single writer.
 //! Network I/O and its credential never enter a transaction or a queued job.
 use super::{
+    AttemptAdapter, CallStatus, Control, Observation, Outcome, Probe, Reading, Verification,
+    VerificationReply, transport,
+};
+use super::{
     CallSlot, CallState, Calls, Endpoint, Frozen, RequestPlan, Resolved, SendPermit, Snapshot,
     Transmission, now_ms, provider,
 };
@@ -10,6 +14,7 @@ use crate::{Error, Handle, trace};
 
 impl Handle<'_> {
     /// Resolve only this original command's local receipt after reopening.
+    /// A renewal may be queried with its original or successor slot.
     /// Neither a hit nor a miss grants permission to transmit.
     pub fn reconcile_call(&self, key: &str, slot: &CallSlot) -> Result<Option<Snapshot>> {
         let _scope = self
@@ -65,13 +70,23 @@ impl Handle<'_> {
     }
 }
 
+fn observe_status(status: &CallStatus) {
+    trace::call_state(&status.snapshot);
+    trace::observed_revision(status.revision);
+}
+
 fn observe_lookup(found: &Option<Snapshot>) {
     if let Some(snapshot) = found {
         trace::call_state(snapshot);
     }
 }
 
-fn request_size(plan: &RequestPlan) -> Result<usize> {
+fn binding(input: &impl serde::Serialize) -> Result<(usize, String)> {
+    let bytes = serde_json::to_vec(input).map_err(|_| Error::Invalid)?;
+    Ok((bytes.len(), crate::types::digest(&bytes)))
+}
+
+fn encoded_size(plan: &impl serde::Serialize) -> Result<usize> {
     serde_json::to_vec(plan)
         .map(|bytes| bytes.len())
         .map_err(|_| Error::Invalid)
@@ -93,6 +108,9 @@ fn submit<T: Send + 'static>(
     let token = token.to_owned();
     let name = match job {
         CallJob::Prepare => "call_prepare",
+        CallJob::Renew => "call_renew",
+        CallJob::Control => "call_control",
+        CallJob::Meter => "call_meter",
         CallJob::Begin => "call_begin",
         CallJob::Finish => "call_finish",
         CallJob::Read => return Err(Error::Invalid),
@@ -132,12 +150,12 @@ impl Calls for Queue {
             CallJob::Prepare,
             token,
             key,
-            request_size(&plan)?,
+            encoded_size(&plan)?,
             move |host, id| {
                 let (resolved, frozen) = host.assemble(plan)?;
                 host.store
                     .io
-                    .prepare_call_tx(&host.actor, id, &resolved, &frozen, None)
+                    .prepare_call_tx(&host.actor, id, &resolved, &frozen, None, None)
                     .inspect(trace::call_state)
             },
         )
@@ -150,17 +168,14 @@ impl Calls for Queue {
         expected: &Snapshot,
         replacement: RequestPlan,
     ) -> Result<Snapshot> {
-        if expected.state != CallState::Prepared
-            || expected.attempts != 0
-            || expected.debits != 0
+        if !matches!(expected.state, CallState::Prepared | CallState::Closed)
             || expected.saved.is_some()
-            || expected.current_attempt.is_some()
             || expected.slot.owner != replacement.slot().owner
         {
             return Err(Error::Conflict);
         }
         let expected = expected.clone();
-        let size = request_size(&replacement)?
+        let size = encoded_size(&replacement)?
             .checked_add(expected.request_id.len())
             .and_then(|n| n.checked_add(expected.wire_digest.len()))
             .ok_or(Error::Busy)?;
@@ -168,8 +183,109 @@ impl Calls for Queue {
             let (resolved, frozen) = host.assemble(replacement)?;
             host.store
                 .io
-                .prepare_call_tx(&host.actor, id, &resolved, &frozen, Some(&expected))
+                .prepare_call_tx(&host.actor, id, &resolved, &frozen, Some(&expected), None)
                 .inspect(trace::call_state)
+        })
+    }
+
+    fn call_status(&self, token: &str, slot: &CallSlot) -> Result<CallStatus> {
+        read(self, "call_status", token, slot, |host, slot| {
+            host.store
+                .io
+                .call_status(&host.actor, slot)
+                .inspect(observe_status)
+        })
+    }
+
+    fn renew_call(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        basis: &str,
+        plan: RequestPlan,
+    ) -> Result<Snapshot> {
+        if basis.trim().is_empty()
+            || key.trim().is_empty()
+            || !plan.tools.is_empty()
+            || expected.snapshot.slot.owner != plan.slot().owner
+            || expected.revision == 0
+        {
+            return Err(Error::Invalid);
+        }
+        let expected = expected.clone();
+        let size = encoded_size(&plan)?
+            .checked_add(encoded_size(&expected)?)
+            .and_then(|n| n.checked_add(basis.len()))
+            .ok_or(Error::Busy)?;
+        let basis = crate::types::digest(basis.as_bytes());
+        submit(self, CallJob::Renew, token, key, size, move |host, id| {
+            trace::expected_revision(expected.revision);
+            if let Some(original) =
+                host.store
+                    .io
+                    .renew_replay(&host.actor, id, &expected, &basis, &plan)?
+            {
+                trace::call_state(&original);
+                return Ok(original);
+            }
+            let (resolved, frozen) = host.assemble(plan)?;
+            host.store
+                .io
+                .prepare_call_tx(
+                    &host.actor,
+                    id,
+                    &resolved,
+                    &frozen,
+                    Some(&expected.snapshot),
+                    Some((&expected, &basis)),
+                )
+                .inspect(trace::call_state)
+        })
+    }
+
+    fn control_call(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        action: Control,
+    ) -> Result<CallStatus> {
+        let (size, binding) = binding(&(expected, &action))?;
+        let observation = match action {
+            Control::Lookup => {
+                return self.check_attempt(
+                    token,
+                    key,
+                    expected,
+                    Probe::Lookup,
+                    &super::recovery::Unavailable,
+                );
+            }
+            Control::Cancel => {
+                return self.check_attempt(
+                    token,
+                    key,
+                    expected,
+                    Probe::Cancel,
+                    &super::recovery::Unavailable,
+                );
+            }
+            Control::Park => Observation::Park(true),
+            Control::Resume => Observation::Park(false),
+            Control::Timeout => Observation::Timeout,
+            Control::Abandon(text) if !text.trim().is_empty() => {
+                Observation::Abandon(crate::types::digest(text.as_bytes()))
+            }
+            Control::Abandon(_) => return Err(Error::Invalid),
+        };
+        let expected = expected.clone();
+        submit(self, CallJob::Control, token, key, size, move |host, id| {
+            trace::expected_revision(expected.revision);
+            host.store
+                .io
+                .review_call(&host.actor, id, &expected, binding, observation)
+                .inspect(observe_status)
         })
     }
 
@@ -197,14 +313,14 @@ impl Calls for Queue {
             CallJob::Begin,
             token,
             key,
-            request_size(&current)?,
+            encoded_size(&current)?,
             move |host, id| {
+                host.store.io.check_deadline(&host.actor, &current.slot())?;
                 let (resolved, frozen) = host.assemble(current)?;
                 let dispatch = host
                     .store
                     .io
                     .begin_send_tx(&host.actor, id, &resolved, &frozen)?;
-                trace::call_intent(&dispatch.attempt_id);
                 Ok((host.actor.clone(), dispatch))
             },
         )?;
@@ -234,12 +350,7 @@ impl Calls for Queue {
             token,
             key,
             result.raw().len(),
-            move |host, id| {
-                host.store
-                    .io
-                    .finish_call_tx(&host.actor, id, &result)
-                    .inspect(trace::call_state)
-            },
+            move |host, id| host.store.io.finish_call_tx(&host.actor, id, &result),
         )
     }
 
@@ -260,4 +371,147 @@ impl Calls for Queue {
                 .inspect(|_| trace::record("reused"))
         })
     }
+}
+
+impl Queue {
+    /// Never invoke a provider inside the writer. A second authorization and
+    /// version check protects the commit if other work progressed meanwhile.
+    pub(crate) fn check_attempt(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        op: Probe,
+        adapter: &impl AttemptAdapter,
+    ) -> Result<CallStatus> {
+        let (size, binding) = binding(&(expected, op))?;
+        let preflight = expected.clone();
+        let check = binding.clone();
+        let command = key.to_owned();
+        if let Some(hit) = read(
+            self,
+            "call_probe",
+            token,
+            &expected.snapshot.slot,
+            move |host, slot| {
+                let io = &host.store.io;
+                if let Some(hit) =
+                    io.review_replay(&host.actor, CommandId::new(&command)?, slot, &check)?
+                {
+                    return Ok(Some(hit));
+                }
+                if io.call_status(&host.actor, slot)? != preflight {
+                    return Err(Error::Conflict);
+                }
+                Ok(None)
+            },
+        )? {
+            return Ok(hit);
+        }
+        let snapshot = &expected.snapshot;
+        let attempt = snapshot.current_attempt.as_deref().ok_or(Error::Conflict)?;
+        if !matches!(snapshot.state, CallState::Sending | CallState::Uncertain)
+            && !(op == Probe::Lookup
+                && (snapshot.state == CallState::Saved
+                    || expected.disposition == Some(super::Disposition::Abandoned)))
+        {
+            return Err(Error::Conflict);
+        }
+        let (verification, proof) = match adapter.supported(op) {
+            None => (Verification::Unknown, None),
+            Some(false) => (Verification::Unsupported, None),
+            Some(true) => verify_reply(&snapshot.slot, attempt, op, adapter.check(op, attempt)),
+        };
+        let payload = size
+            .checked_add(proof.as_ref().map_or(0, |t| t.raw().len()))
+            .ok_or(Error::Busy)?;
+        let observation = Observation::Probe(op, verification, proof.map(Box::new));
+        let expected = expected.clone();
+        submit(
+            self,
+            CallJob::Control,
+            token,
+            key,
+            payload,
+            move |host, id| {
+                trace::expected_revision(expected.revision);
+                host.store
+                    .io
+                    .review_call(&host.actor, id, &expected, binding, observation)
+                    .inspect(observe_status)
+            },
+        )
+    }
+
+    /// Only trusted adapters can attach a delayed usage observation. No
+    /// independent billing feed is declared for the live backend yet.
+    #[allow(dead_code)]
+    pub(crate) fn record_usage(
+        &self,
+        token: &str,
+        key: &str,
+        slot: &CallSlot,
+        reading: Reading,
+    ) -> Result<CallStatus> {
+        let (size, binding) = binding(&(slot, &reading))?;
+        let slot = slot.clone();
+        submit(self, CallJob::Meter, token, key, size, move |host, id| {
+            let io = &host.store.io;
+            let expected = io.call_status(&host.actor, &slot)?;
+            io.review_call(
+                &host.actor,
+                id,
+                &expected,
+                binding,
+                Observation::Meter(reading),
+            )
+            .inspect(observe_status)
+        })
+    }
+}
+
+fn verify_reply(
+    slot: &CallSlot,
+    attempt: &str,
+    op: Probe,
+    reply: VerificationReply,
+) -> (Verification, Option<Transmission>) {
+    use VerificationReply::*;
+    let (verification, raw, outcome) = match reply {
+        Failed => return (Verification::Failed, None),
+        Inconclusive => return (Verification::Inconclusive, None),
+        ConfirmedCancel { attempt: id } if id == attempt && op == Probe::Cancel => {
+            return (Verification::Confirmed, None);
+        }
+        NotAccepted {
+            attempt: id,
+            status,
+            body,
+        } if id == attempt && op == Probe::Lookup => {
+            (Verification::Confirmed, body, Outcome::Rejected(status))
+        }
+        Stream { attempt: id, raw } if id == attempt && op == Probe::Lookup => {
+            let outcome = transport::probe_stream(&raw);
+            let result = if matches!(outcome, Outcome::Complete { .. }) {
+                Verification::Confirmed
+            } else {
+                Verification::Inconclusive
+            };
+            (result, raw, outcome)
+        }
+        _ => return (Verification::Conflict, None),
+    };
+    (
+        verification,
+        Some(Transmission {
+            slot: slot.clone(),
+            attempt_id: attempt.to_owned(),
+            facts: None,
+            raw: super::RawResponse {
+                bytes: raw,
+                event_stream: false,
+            },
+            outcome,
+        }),
+    )
 }

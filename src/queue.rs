@@ -172,6 +172,9 @@ enum Operation {
 /// The call host chooses which work can use the reserved receipt seats.
 pub(crate) enum CallJob {
     Prepare,
+    Renew,
+    Control,
+    Meter,
     Begin,
     Finish,
     Read,
@@ -343,8 +346,6 @@ impl Shared {
         }
     }
     fn run(&self, store: Store) {
-        #[cfg(test)]
-        self.config.observe("writer_started");
         while let Some(item) = self.take() {
             #[cfg(test)]
             self.config.observe("before_dispatch");
@@ -484,6 +485,9 @@ impl Queue {
             .spawn(move || {
                 let opened = Store::open(&path).and_then(|store| {
                     store.require_ready()?;
+                    #[cfg(test)]
+                    config.observe("writer_started");
+                    store.io.reopen_calls()?;
                     let shared = Arc::new(Shared::bind(&store, path.canonicalize()?, config)?);
                     let target = Arc::downgrade(&shared);
                     store
@@ -581,8 +585,12 @@ impl Shared {
         work: impl FnOnce(&Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (lane, op) = match job {
-            CallJob::Prepare | CallJob::Begin => (Lane::Normal, Operation::Mutation),
-            CallJob::Finish => (Lane::Receipt, Operation::Mutation),
+            CallJob::Prepare | CallJob::Begin | CallJob::Renew => {
+                (Lane::Normal, Operation::Mutation)
+            }
+            CallJob::Finish | CallJob::Control | CallJob::Meter => {
+                (Lane::Receipt, Operation::Mutation)
+            }
             CallJob::Read => (Lane::Receipt, Operation::Read),
         };
         // Dropping a timed-out reply never cancels a write or reissues a permit.

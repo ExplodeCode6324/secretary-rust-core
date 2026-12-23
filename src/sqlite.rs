@@ -440,6 +440,31 @@ impl UnitOfWork for Local {
         crate::backup::capture(&self.dir, repository)
     }
 
+    fn repair_call(
+        &self,
+        actor: &Principal,
+        backup: &crate::Backup,
+        expected: &crate::call::Snapshot,
+    ) -> Result<()> {
+        use crate::call::CallPort;
+        let authorize = || {
+            self.check()?;
+            self.dir.no_hold()?;
+            if self.call_snapshot(actor, &expected.slot)?.as_ref() != Some(expected) {
+                return Err(Error::Conflict);
+            }
+            Ok(())
+        };
+        authorize()?;
+        let repair = backup.call_repair(&self.dir, &self.db, &self.status()?, &expected.slot)?;
+        self.write(|| repair.restore(&self.dir, authorize))?;
+        for source in repair.sources() {
+            let key = ReaderHealth::key(source, false);
+            self.readers.lock().repaired(&key, self.readers.now());
+        }
+        Ok(())
+    }
+
     fn backup_object(
         &self,
         actor: &Principal,

@@ -62,6 +62,10 @@ mod fixture;
 mod receiver;
 #[path = "call_controlled/recover.rs"]
 mod recover;
+#[path = "call_controlled/recovery.rs"]
+mod recovery;
+#[path = "call_controlled/system.rs"]
+mod system;
 
 use fixture::{
     CURRENT, Fixture, HISTORY, KB, KF, KP, RULES, TRUSTED, arrival, check, close, dispatch, domain,

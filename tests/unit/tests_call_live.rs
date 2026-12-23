@@ -2394,3 +2394,791 @@ fn controlled_u(l: &Ledger) {
         Err(e) => l.check("u_controlled", Err(e)),
     }
 }
+
+// ----------------------------------------- offline K1 steps 9-13 (4C copy)
+
+const K1_4C_NAME: &str = "t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05";
+const ENV_K1_4C: &str = "SECRETARY_WP05_K1_4C";
+const K1_4C_SWITCH: &str = "steps-9-13-offline";
+const ENV_K1_4C_DIR: &str = "SECRETARY_WP05_K1_4C_DIR";
+const ENV_K1_4C_WITHDRAW_COPY: &str = "SECRETARY_WP05_K1_4C_WITHDRAW_COPY";
+const K1_4C_COPY_MARKER: &str = "wp05-k1-4c.copy-only";
+const K1_4C_COPY_MARKER_VALUE: &str = "disposable-offline-copy";
+const K1_4C_WITHDRAW_MARKER: &str = "wp05-k1-4c.withdraw-copy-only";
+const K1_4C_WITHDRAW_MARKER_VALUE: &str = "disposable-withdraw-copy";
+const K1_4C_FORBIDDEN_ENVS: [&str; 8] = [
+    ENV_SWITCH,
+    ENV_DIR,
+    ENV_KEY,
+    "OPENCODE_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "API_KEY",
+];
+
+#[test]
+#[ignore = "manual offline K1 steps 9-13 on a private copy: SECRETARY_WP05_K1_4C=steps-9-13-offline and SECRETARY_WP05_K1_4C_DIR=<0700 copy with wp05-k1-4c.copy-only>; no credentials or outbound"]
+fn t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05() {
+    k1_4c::run();
+}
+
+mod k1_4c {
+    use super::*;
+    use crate::trace::{
+        Capability, Grant, Isolation, OutputKind, OutputPage, OutputStage, entries,
+        verify_output_pages,
+    };
+    use crate::{Error, Status};
+
+    const SESS: &str = "wp05-k1-4c-session";
+    const SCOPE: &str = "main";
+    const OUT_DIR: &str = "evidence-4c";
+    const MAX_PAGE_BYTES: usize = 10;
+
+    /// Finite a priori trusted short-answer allowlist for the frozen `CUR`
+    /// question ("Which planet is the largest in the solar system?").
+    /// Matched byte-for-byte without stripping so digests stay exact and
+    /// arbitrary model output is never reflected into `approved`.
+    const TRUSTED_ANSWERS: [&[u8]; 14] = [
+        b"Jupiter",
+        b"Jupiter\n",
+        b"Jupiter.",
+        b"Jupiter.\n",
+        b"Jupiter is the largest in the solar system.",
+        b"Jupiter is the largest in the solar system.\n",
+        b"Jupiter is the largest planet.",
+        b"Jupiter is the largest planet.\n",
+        b"Jupiter is the largest planet in the solar system.",
+        b"Jupiter is the largest planet in the solar system.\n",
+        b"The largest planet is Jupiter.",
+        b"The largest planet is Jupiter.\n",
+        b"The largest planet in the solar system is Jupiter.",
+        b"The largest planet in the solar system is Jupiter.\n",
+    ];
+
+    fn match_trusted_answer(bytes: &[u8]) -> Option<&'static [u8]> {
+        TRUSTED_ANSWERS
+            .iter()
+            .copied()
+            .find(|candidate| *candidate == bytes)
+    }
+
+    fn isolation(revision: u64) -> Isolation {
+        Isolation {
+            storage: true,
+            credentials: true,
+            session: true,
+            target: true,
+            until_ms: u64::MAX,
+            revision,
+        }
+    }
+
+    fn require_marker(dir: &Path, name: &str, expected: &str) {
+        let path = dir.join(name);
+        assert!(
+            fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o600),
+            "{name} must be a regular 0600 file inside {ENV_K1_4C_DIR} proving a disposable copy"
+        );
+        let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let value = raw.strip_suffix('\n').unwrap_or(&raw);
+        assert_eq!(value, expected, "{name} content mismatch");
+    }
+
+    fn gate() -> (PathBuf, bool) {
+        for var in K1_4C_FORBIDDEN_ENVS {
+            assert!(
+                std::env::var_os(var).is_none(),
+                "{var} must be unset for offline K1 4C run"
+            );
+        }
+        assert!(
+            std::env::var(ENV_K1_4C).is_ok_and(|v| v == K1_4C_SWITCH),
+            "{ENV_K1_4C} must equal {K1_4C_SWITCH}"
+        );
+        let dir = PathBuf::from(
+            std::env::var_os(ENV_K1_4C_DIR)
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| panic!("{ENV_K1_4C_DIR} is required")),
+        );
+        assert!(dir.is_absolute(), "{ENV_K1_4C_DIR} must be absolute");
+        assert!(
+            fs::symlink_metadata(&dir)
+                .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0),
+            "{ENV_K1_4C_DIR} must be a real directory with mode 0700"
+        );
+        require_marker(&dir, K1_4C_COPY_MARKER, K1_4C_COPY_MARKER_VALUE);
+        let withdraw_copy = match std::env::var(ENV_K1_4C_WITHDRAW_COPY).ok().as_deref() {
+            None | Some("0") | Some("") => false,
+            Some("1") => true,
+            Some(other) => panic!("{ENV_K1_4C_WITHDRAW_COPY} must be 0 or 1, got {other}"),
+        };
+        if withdraw_copy {
+            require_marker(&dir, K1_4C_WITHDRAW_MARKER, K1_4C_WITHDRAW_MARKER_VALUE);
+        }
+        (dir, withdraw_copy)
+    }
+
+    fn principal(store: &Store, token: &str) -> String {
+        store
+            .authenticate(token)
+            .expect("authenticate")
+            .binding()
+            .expect("binding")
+            .principal
+    }
+
+    fn dual_grant(store: &Store, token: &str) -> (Grant, Grant) {
+        let who = principal(store, token);
+        let obs = store
+            .trace()
+            .grant(&who, SESS, SCOPE, Capability::Observe)
+            .expect("grant Observe");
+        let out = store.trace().grant_output(&obs).expect("grant Output");
+        (obs, out)
+    }
+
+    fn collect_pages(
+        store: &Store,
+        obs: &Grant,
+        out: &Grant,
+        view: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<OutputPage>, Error> {
+        let mut pages = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = store.output_page(obs, out, view, cursor.as_deref(), max_bytes)?;
+            assert!(pages.len() < 1024, "output paging did not terminate");
+            cursor = page.next.clone();
+            pages.push(page);
+            if cursor.is_none() {
+                return Ok(pages);
+            }
+        }
+    }
+
+    fn joined_bytes(pages: &[OutputPage]) -> Vec<u8> {
+        pages.iter().flat_map(|p| p.bytes.iter().copied()).collect()
+    }
+
+    fn cross_check_reopen(
+        ev_dir: &Path,
+        file: &str,
+        expected_snap: &Snapshot,
+        expected_digest: &str,
+        expected_len: usize,
+    ) {
+        let rec: Value = read_json(&ev_dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let snap: Snapshot = serde_json::from_value(rec["snapshot"].clone())
+            .unwrap_or_else(|e| panic!("{file} snapshot: {e}"));
+        assert_eq!(&snap, expected_snap, "{file} snapshot disagrees with store");
+        assert_eq!(
+            rec["output_sha256"].as_str(),
+            Some(expected_digest),
+            "{file} output_sha256 disagrees with store"
+        );
+        assert_eq!(
+            rec["output_len"].as_u64(),
+            Some(u64::try_from(expected_len).expect("output len")),
+            "{file} output_len disagrees with store"
+        );
+    }
+
+    fn withdraw_source(store: &Store, creds: &Credentials, src: &crate::SourceId, key: &str) {
+        let g = store.authenticate(&creds.g).expect("auth g");
+        let w_tok = g.issue_withdrawer().expect("issue_withdrawer");
+        g.set_withdraw(&w_tok, src, true).expect("set_withdraw");
+        store
+            .authenticate(&w_tok)
+            .expect("auth withdrawer")
+            .withdraw(key, src, 1, "wp05 k1 4C offline withdraw copy")
+            .expect("withdraw");
+    }
+
+    pub fn run() {
+        let (dir, withdraw_copy) = gate();
+        let domain = dir.join("domain");
+        let ev_dir = dir.join("evidence");
+        let out_dir = dir.join(OUT_DIR);
+        assert!(
+            fs::symlink_metadata(&domain).is_ok_and(|m| m.is_dir()),
+            "domain directory missing in copy"
+        );
+        assert!(
+            fs::symlink_metadata(&out_dir).is_err(),
+            "{OUT_DIR} already exists in copy; use a fresh copy"
+        );
+
+        let creds: Credentials = read_json(&dir.join(CREDS)).expect("read domain.creds.json");
+        let sources: Sources = read_json(&dir.join(SOURCES)).expect("read sources.json");
+        let slot = slot_of(&sources);
+        let cur_source = sources.input.receipt.source_id.clone();
+        let plan: RequestPlan = read_json(&dir.join(PLAN)).expect("read plan.json");
+        assert!(plan.tools.is_empty(), "K1 plan must carry no tools");
+
+        // Step 9: Saved verification, owner/non-owner separation, pre-intent denial.
+        let (snap, saved_bytes, status_step9_before, status_step9_after) = {
+            let q = Queue::open(&domain, Config::default()).expect("Queue::open step 9");
+            let before = q.probe(WAIT).expect("probe before");
+            let snap = q
+                .call_snapshot(&creds.p, &slot)
+                .expect("call_snapshot p")
+                .expect("Saved slot missing");
+            let saved = snap.saved.as_ref().expect("slot has no Saved record");
+            assert_eq!(snap.state, CallState::Saved);
+            assert_eq!(snap.slot, slot);
+            assert_eq!(
+                (
+                    snap.attempts,
+                    snap.max_attempts,
+                    snap.debits,
+                    snap.remaining
+                ),
+                (1, 1, 1, 0)
+            );
+            assert_eq!(saved.stop, Stop::End);
+
+            let out = q.saved_output(&creds.p, &slot).expect("saved_output p");
+            assert_eq!(digest(&out), saved.output_digest);
+
+            for (label, token) in [("q", &creds.q), ("g", &creds.g)] {
+                assert_eq!(
+                    q.call_snapshot(token, &slot).err(),
+                    Some(Error::Denied),
+                    "step 9: non-owner {label} call_snapshot must return Denied"
+                );
+                assert_eq!(
+                    q.saved_output(token, &slot).err(),
+                    Some(Error::Denied),
+                    "step 9: non-owner {label} saved_output must return Denied"
+                );
+            }
+
+            // Empty transport credential is refused in host::begin_send before
+            // queue submission, intent commit, or debit.
+            assert_eq!(
+                q.begin_send(
+                    &creds.p,
+                    "wp05-k1-4c-step9-no-cred",
+                    plan.clone(),
+                    String::new()
+                )
+                .err(),
+                Some(Error::Denied),
+                "step 9: missing credential must be refused before intent"
+            );
+            let after_deny = q
+                .call_snapshot(&creds.p, &slot)
+                .expect("snapshot after deny")
+                .expect("slot present");
+            assert_eq!(after_deny, snap, "step 9: denied send mutated snapshot");
+
+            let after = q.probe(WAIT).expect("probe after");
+            assert_eq!(after, before, "step 9: status changed");
+            q.stop(WAIT).expect("Queue::stop step 9");
+            (snap, out, before, after)
+        };
+
+        let saved_digest = snap.saved.as_ref().expect("saved").output_digest.clone();
+        cross_check_reopen(
+            &ev_dir,
+            "reopen-1.json",
+            &snap,
+            &saved_digest,
+            saved_bytes.len(),
+        );
+        cross_check_reopen(
+            &ev_dir,
+            "reopen-2.json",
+            &snap,
+            &saved_digest,
+            saved_bytes.len(),
+        );
+
+        // Private comparison only; never used as an allowlist source.
+        let ev_out = fs::read(ev_dir.join("output.bin")).expect("read evidence/output.bin");
+        assert_eq!(
+            digest(&ev_out),
+            saved_digest,
+            "evidence/output.bin disagrees with Saved output_digest"
+        );
+        assert_eq!(
+            ev_out.as_slice(),
+            saved_bytes.as_slice(),
+            "evidence/output.bin disagrees with saved_output bytes"
+        );
+
+        // Finite a priori allowlist check; exact byte-for-byte match, no stripping.
+        let approved = match_trusted_answer(&saved_bytes)
+            .expect("Saved output did not match the finite a priori CUR short-answer allowlist");
+        assert_eq!(
+            digest(approved),
+            saved_digest,
+            "static approved literal digest differs from Saved output_digest"
+        );
+
+        // Step 10: fresh Store::open local fixture startup segment (no backfilling).
+        let store = Store::open(&domain).expect("Store::open fixture boot");
+        let status_before_fixture = store.status().expect("status before fixture");
+        let status_before_json = json!(status_before_fixture);
+        let t = store.trace();
+        let ready_default = t.ready();
+        assert!(!ready_default.fixture, "default boot must stay normal");
+        assert!(!ready_default.output, "Ready.output must default to false");
+        assert_eq!(
+            t.set_output_capture(true).err(),
+            Some(Error::Denied),
+            "cannot enable capture without fixture isolation"
+        );
+        assert_eq!(
+            t.grant(
+                &principal(&store, &creds.p),
+                SESS,
+                SCOPE,
+                Capability::Observe
+            )
+            .err(),
+            Some(Error::Denied),
+            "cannot grant Observe without fixture isolation"
+        );
+
+        let prior_frames = entries(&domain).expect("read prior normal trace entries");
+        assert!(
+            prior_frames.iter().all(|f| f["fixture"] == false),
+            "prior normal trace entries must remain fixture=false (no backfill)"
+        );
+
+        t.configure(Some(isolation(1))).expect("configure fixture");
+        t.set_output_capture(true).expect("enable output capture");
+        let ready_fixture = t.ready();
+        assert!(ready_fixture.fixture && ready_fixture.output);
+        assert!(ready_fixture.modules.iter().any(|m| m == "provider"));
+
+        let p = store.authenticate(&creds.p).expect("auth p");
+        let view = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture_saved_output");
+
+        let obs = t
+            .grant(
+                &principal(&store, &creds.p),
+                SESS,
+                SCOPE,
+                Capability::Observe,
+            )
+            .expect("grant Observe");
+        assert_eq!(
+            store
+                .output_page(&obs, &obs, &view, None, MAX_PAGE_BYTES)
+                .err(),
+            Some(Error::Denied),
+            "step 10: Observe alone cannot read output_page"
+        );
+        let standalone_out = t
+            .grant(
+                &principal(&store, &creds.p),
+                SESS,
+                SCOPE,
+                Capability::Output,
+            )
+            .expect("standalone Output grant");
+        assert_eq!(
+            store.evidence(&standalone_out, "", None, 16).err(),
+            Some(Error::Denied),
+            "step 10: standalone Output grant cannot observe"
+        );
+        assert_eq!(
+            p.fixture_receipt(&standalone_out, KEY_CUR).err(),
+            Some(Error::Denied),
+            "step 10: standalone Output grant cannot speak"
+        );
+        assert_eq!(
+            t.grant_output(&standalone_out).err(),
+            Some(Error::Denied),
+            "step 10: standalone Output grant cannot mint Output"
+        );
+        t.retract(&standalone_out);
+
+        // Step 11: dual grant projects Reused output pages, single-pass cursor only.
+        let out = t.grant_output(&obs).expect("grant Output");
+        assert_eq!(obs.connection, out.connection);
+        assert_eq!(obs.principal, out.principal);
+        assert_eq!(obs.session, out.session);
+        assert_eq!(obs.scope, out.scope);
+
+        // Retracting the same principal's standalone Output grant invalidates
+        // any undelivered capture created before revocation.
+        assert_eq!(
+            store
+                .output_page(&obs, &out, &view, None, MAX_PAGE_BYTES)
+                .err(),
+            Some(Error::Denied),
+            "step 11: undelivered view from before Output retract must be Denied"
+        );
+        let view = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture_saved_output after standalone Output retract");
+
+        let pages = collect_pages(&store, &obs, &out, &view, MAX_PAGE_BYTES).expect("output pages");
+        assert!(!pages.is_empty(), "expected non-empty output pages");
+        assert!(verify_output_pages(&pages), "verify_output_pages failed");
+        let page_bytes = joined_bytes(&pages);
+        assert_eq!(page_bytes.as_slice(), approved);
+        for (i, pg) in pages.iter().enumerate() {
+            assert_eq!(pg.stage, OutputStage::Reused);
+            assert_eq!(pg.role, CallRole::Main);
+            assert_eq!(pg.kind, OutputKind::Text);
+            assert!(!pg.masked);
+            assert!(pg.revision > 0);
+            assert_eq!(pg.set_digest, saved_digest);
+            assert_eq!(pg.complete, i + 1 == pages.len());
+        }
+        assert_eq!(
+            store
+                .output_page(&obs, &out, &view, None, MAX_PAGE_BYTES)
+                .err(),
+            Some(Error::Denied),
+            "step 11: completed view cannot restart from cursor=None"
+        );
+        if let Some(consumed) = pages[0].next.as_deref() {
+            assert_eq!(
+                store
+                    .output_page(&obs, &out, &view, Some(consumed), MAX_PAGE_BYTES)
+                    .err(),
+                Some(Error::Denied),
+                "step 11: consumed view cursor cannot be replayed"
+            );
+        }
+
+        // Step 12a: toggle output capture off/on without harming Saved.
+        t.set_output_capture(false).expect("disable capture");
+        assert!(!t.ready().output);
+        assert_eq!(
+            p.capture_saved_output(&snap, approved, 0..approved.len())
+                .err(),
+            Some(Error::Denied)
+        );
+        t.set_output_capture(true).expect("re-enable capture");
+
+        // Step 12b: retract/restore Output independently.
+        let v_out = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture for Output revoke");
+        let p0_out = store
+            .output_page(&obs, &out, &v_out, None, 4)
+            .expect("page 0 before Output revoke");
+        t.retract(&out);
+        assert_eq!(
+            store
+                .output_page(&obs, &out, &v_out, p0_out.next.as_deref(), 4)
+                .err(),
+            Some(Error::Denied),
+            "step 12b: retracted Output denies continuation"
+        );
+        let out2 = t.grant_output(&obs).expect("restore Output");
+        assert_eq!(out2.connection, obs.connection);
+        assert!(out2.revision > out.revision);
+        assert_eq!(
+            store
+                .output_page(&obs, &out2, &v_out, p0_out.next.as_deref(), 4)
+                .err(),
+            Some(Error::Denied),
+            "step 12b: old cursor stays rejected after Output restore"
+        );
+        let v_out2 = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture after Output restore");
+        let restored_out =
+            collect_pages(&store, &obs, &out2, &v_out2, MAX_PAGE_BYTES).expect("restored pages");
+        assert!(verify_output_pages(&restored_out) && joined_bytes(&restored_out) == approved);
+
+        // Step 12c: retract/restore Observe independently.
+        let v_obs = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture for Observe revoke");
+        let p0_obs = store
+            .output_page(&obs, &out2, &v_obs, None, 4)
+            .expect("page 0 before Observe revoke");
+        t.retract(&obs);
+        assert_eq!(
+            store
+                .output_page(&obs, &out2, &v_obs, p0_obs.next.as_deref(), 4)
+                .err(),
+            Some(Error::Denied),
+            "step 12c: retracted Observe denies continuation"
+        );
+        assert_eq!(
+            t.grant_output(&obs).err(),
+            Some(Error::Denied),
+            "step 12c: retracted Observe cannot mint Output"
+        );
+        let (obs3, out3) = dual_grant(&store, &creds.p);
+        assert_eq!(
+            store
+                .output_page(&obs3, &out3, &v_obs, p0_obs.next.as_deref(), 4)
+                .err(),
+            Some(Error::Denied),
+            "step 12c: old cursor stays rejected after Observe restore"
+        );
+        let v_obs2 = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture after Observe restore");
+        let restored_obs = collect_pages(&store, &obs3, &out3, &v_obs2, MAX_PAGE_BYTES)
+            .expect("restored pages after Observe restore");
+        assert!(verify_output_pages(&restored_obs) && joined_bytes(&restored_obs) == approved);
+
+        // Step 12d: reversible set_read(false/true) on current input source.
+        // Each set_read call advances domain.grant_revision by +1.
+        let v_src = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("capture for source revoke");
+        let p0_src = store
+            .output_page(&obs3, &out3, &v_src, None, 4)
+            .expect("page 0 before source revoke");
+        let g = store.authenticate(&creds.g).expect("auth g");
+        let rev_off = g
+            .set_read(&cur_source, false)
+            .expect("revoke current source read");
+        assert_eq!(
+            rev_off,
+            status_before_fixture
+                .grant_revision
+                .checked_add(1)
+                .expect("grant_revision overflow"),
+            "step 12d: set_read(false) must advance grant_revision by +1"
+        );
+        let denied_err = store
+            .output_page(&obs3, &out3, &v_src, p0_src.next.as_deref(), 4)
+            .err();
+        assert_eq!(
+            denied_err,
+            Some(Error::Denied),
+            "step 12d: revoked source denies continuation"
+        );
+        let rev_on = g
+            .set_read(&cur_source, true)
+            .expect("restore current source read");
+        assert_eq!(
+            rev_on,
+            status_before_fixture
+                .grant_revision
+                .checked_add(2)
+                .expect("grant_revision overflow"),
+            "step 12d: set_read(true) must advance grant_revision by +1"
+        );
+        assert_eq!(
+            store
+                .output_page(&obs3, &out3, &v_src, p0_src.next.as_deref(), 4)
+                .err(),
+            Some(Error::Denied),
+            "step 12d: old view remains invalidated after source restore"
+        );
+        let v_fresh = p
+            .capture_saved_output(&snap, approved, 0..approved.len())
+            .expect("fresh capture after source restore");
+        let fresh_pages =
+            collect_pages(&store, &obs3, &out3, &v_fresh, MAX_PAGE_BYTES).expect("fresh pages");
+        assert!(verify_output_pages(&fresh_pages) && joined_bytes(&fresh_pages) == approved);
+
+        // Step 12e (separate fresh copy only): irreversible withdraw.
+        let withdraw_status = if withdraw_copy {
+            let v_w = p
+                .capture_saved_output(&snap, approved, 0..approved.len())
+                .expect("capture for withdraw");
+            let p0_w = store
+                .output_page(&obs3, &out3, &v_w, None, 4)
+                .expect("page 0 before withdraw");
+            withdraw_source(&store, &creds, &cur_source, "wp05-k1-4c-withdraw-copy");
+            assert_eq!(
+                store
+                    .output_page(&obs3, &out3, &v_w, p0_w.next.as_deref(), 4)
+                    .err(),
+                Some(Error::Denied),
+                "step 12e: withdraw invalidates open view"
+            );
+            assert_eq!(
+                g.set_read(&cur_source, true).err(),
+                Some(Error::Withdrawn),
+                "step 12e: withdraw is terminal"
+            );
+            assert_eq!(
+                p.capture_saved_output(&snap, approved, 0..approved.len())
+                    .err(),
+                Some(Error::Denied),
+                "step 12e: capture stays denied after withdraw"
+            );
+            assert_eq!(
+                store
+                    .output_page(&obs3, &out3, &v_w, p0_w.next.as_deref(), 4)
+                    .err(),
+                Some(Error::Denied),
+                "step 12e: projection stays denied after withdraw"
+            );
+            "executed_terminal"
+        } else {
+            "skipped"
+        };
+
+        // Step 13: verify post-step-12 status & fresh Queue read, then export.
+        assert!(t.flush(), "flush trace");
+        let frames = entries(&domain).expect("read trace entries");
+        let frames_json = serde_json::to_vec_pretty(&frames).expect("serialize frames");
+        let page_json = serde_json::to_vec_pretty(&fresh_pages).expect("serialize pages");
+        let status_after_fixture = store.status().expect("status after fixture");
+        let status_after_json = json!(status_after_fixture);
+        let status_dbg = format!("{status_after_fixture:?}");
+        let denied_dbg = format!("{denied_err:?}");
+
+        let expected_status = if withdraw_copy {
+            Status {
+                grant_revision: status_before_fixture
+                    .grant_revision
+                    .checked_add(3)
+                    .expect("grant_revision overflow"),
+                tx_head: status_before_fixture
+                    .tx_head
+                    .checked_add(1)
+                    .expect("tx_head overflow"),
+                event_head: status_before_fixture
+                    .event_head
+                    .checked_add(1)
+                    .expect("event_head overflow"),
+                events: status_before_fixture
+                    .events
+                    .checked_add(1)
+                    .expect("events overflow"),
+                receipts: status_before_fixture
+                    .receipts
+                    .checked_add(1)
+                    .expect("receipts overflow"),
+                visibility_epoch: status_before_fixture
+                    .visibility_epoch
+                    .checked_add(1)
+                    .expect("visibility_epoch overflow"),
+                ..status_before_fixture.clone()
+            }
+        } else {
+            Status {
+                grant_revision: status_before_fixture
+                    .grant_revision
+                    .checked_add(2)
+                    .expect("grant_revision overflow"),
+                ..status_before_fixture.clone()
+            }
+        };
+        assert_eq!(
+            status_after_fixture, expected_status,
+            "step 13: unexpected domain status delta"
+        );
+        drop(store);
+
+        let snap_json = {
+            let q = Queue::open(&domain, Config::default()).expect("Queue::open step 13");
+            let status_step13 = q.probe(WAIT).expect("probe step 13");
+            assert_eq!(
+                status_step13, status_after_fixture,
+                "step 13: reopen mutated domain status"
+            );
+            let exported = if withdraw_copy {
+                assert_eq!(
+                    q.call_snapshot(&creds.p, &slot).err(),
+                    Some(Error::Denied),
+                    "step 13: withdrawn source must deny call_snapshot"
+                );
+                assert_eq!(
+                    q.saved_output(&creds.p, &slot).err(),
+                    Some(Error::Denied),
+                    "step 13: withdrawn source must deny saved_output"
+                );
+                serde_json::to_vec_pretty(&json!({
+                    "withdrawn": true,
+                    "call_snapshot": "Denied",
+                    "saved_output": "Denied",
+                }))
+                .expect("serialize withdrawn snapshot")
+            } else {
+                let snap_after = q
+                    .call_snapshot(&creds.p, &slot)
+                    .expect("step 13 call_snapshot p")
+                    .expect("step 13 Saved slot missing");
+                assert_eq!(snap_after, snap, "step 13: Saved snapshot changed");
+                let out_after = q
+                    .saved_output(&creds.p, &slot)
+                    .expect("step 13 saved_output p");
+                assert_eq!(
+                    digest(&out_after),
+                    saved_digest,
+                    "step 13: saved_output digest changed"
+                );
+                assert_eq!(
+                    out_after.as_slice(),
+                    saved_bytes.as_slice(),
+                    "step 13: saved_output bytes changed"
+                );
+                serde_json::to_vec_pretty(&snap_after).expect("serialize post-12 snapshot")
+            };
+            q.stop(WAIT).expect("Queue::stop step 13");
+            exported
+        };
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&out_dir)
+            .expect("create evidence-4c dir");
+        write_new(&out_dir.join("trace_entries.json"), &frames_json).expect("write trace entries");
+        write_new(&out_dir.join("output_pages.json"), &page_json).expect("write output pages");
+        write_new(&out_dir.join("output_pages_bytes.bin"), &page_bytes)
+            .expect("write output bytes");
+        write_new(&out_dir.join("snapshot.json"), &snap_json).expect("write snapshot");
+        write_new(&out_dir.join("status.txt"), status_dbg.as_bytes()).expect("write status");
+        write_new(&out_dir.join("denied_error.txt"), denied_dbg.as_bytes())
+            .expect("write denied_error");
+
+        let needles: [(&str, &[u8]); 4] = [
+            ("bearer", b"Bearer "),
+            ("frame_object", b"chat.completion.chunk"),
+            ("sse_data", b"data: {"),
+            ("reasoning_content", b"reasoning_content"),
+        ];
+        let out_scan = scan(&out_dir, &needles, &[]).expect("scan evidence-4c");
+        let obs_scan =
+            scan(&domain.join("observations"), &needles, &[]).expect("scan observations");
+        for (label, s) in [("evidence-4c", &out_scan), ("observations", &obs_scan)] {
+            assert!(
+                s["files"].as_u64().is_some_and(|n| n > 0)
+                    && s["hits"]
+                        .as_object()
+                        .is_some_and(|h| !h.is_empty() && h.values().all(|v| v == false)),
+                "step 13: restricted pattern hit in {label}: {s}"
+            );
+        }
+
+        let summary = json!({
+            "test": K1_4C_NAME,
+            "steps": "9-13",
+            "mode": "offline-copy",
+            "withdraw_copy": withdraw_copy,
+            "withdraw_status": withdraw_status,
+            "status_step9_before": json!(status_step9_before),
+            "status_step9_after": json!(status_step9_after),
+            "status_before_fixture": status_before_json,
+            "status_after_fixture": status_after_json,
+            "pages": pages.len(),
+            "output_len": page_bytes.len(),
+            "output_sha256": saved_digest,
+            "prior_frames": prior_frames.len(),
+            "total_frames": frames.len(),
+            "scan_evidence_4c": out_scan,
+            "scan_observations": obs_scan,
+            "disposition": "PASS",
+        });
+        write_new(
+            &out_dir.join("summary_4c.json"),
+            &serde_json::to_vec_pretty(&summary).expect("summary json"),
+        )
+        .expect("write summary_4c.json");
+    }
+}

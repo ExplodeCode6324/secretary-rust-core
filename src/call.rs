@@ -7,7 +7,13 @@ use serde::{Deserialize, Serialize};
 
 mod host;
 pub mod provider;
+mod recovery;
 mod transport;
+pub(crate) use recovery::{AttemptAdapter, Meter, Observation, VerificationReply};
+pub use recovery::{
+    CallStatus, Control, Disposition, Measure, Merge, Probe, Reading, Unit, Verification,
+};
+pub(crate) use transport::probe_fragment;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Endpoint {
@@ -121,6 +127,8 @@ impl RequestPlan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetEvidence {
+    pub binding: String,
+    pub unit: String,
     pub estimate: u64,
     pub usable: i64,
     pub method: String,
@@ -133,6 +141,8 @@ pub struct BudgetEvidence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireSpan {
+    pub content_digest: String,
+    pub transform: String,
     pub start: usize,
     pub end: usize,
     pub role: String,
@@ -247,14 +257,37 @@ impl SendPermit {
     }
 }
 
+// HTTP error bodies may themselves contain valid-looking SSE. Keep the
+// transport provenance separate from the bytes pinned as restricted evidence.
+struct RawResponse {
+    bytes: Vec<u8>,
+    event_stream: bool,
+}
+
+// Captured at the transport on its own thread. No identity, raw response,
+// credential or callback into the Store crosses this observation boundary.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TransferFacts {
+    pub(crate) outbound: bool,
+    pub(crate) first_byte: bool,
+    pub(crate) first_frame: bool,
+    pub(crate) first_visible: bool,
+    pub(crate) terminal: bool,
+}
+
 pub struct Transmission {
     slot: CallSlot,
     attempt_id: String,
-    raw: Vec<u8>,
+    raw: RawResponse,
     outcome: Outcome,
+    facts: Option<TransferFacts>,
 }
 
 impl Transmission {
+    pub(crate) fn facts(&self) -> Option<TransferFacts> {
+        self.facts
+    }
     pub(crate) fn slot(&self) -> &CallSlot {
         &self.slot
     }
@@ -262,7 +295,7 @@ impl Transmission {
         &self.attempt_id
     }
     pub(crate) fn raw(&self) -> &[u8] {
-        &self.raw
+        &self.raw.bytes
     }
     pub(crate) fn outcome(&self) -> &Outcome {
         &self.outcome
@@ -296,7 +329,7 @@ pub(crate) struct Dispatch {
 /// The API key is consumed by transport only, never by a storage command.
 pub trait Calls {
     fn prepare_call(&self, token: &str, key: &str, plan: RequestPlan) -> Result<Snapshot>;
-    /// Replace only a proven unsent, still-current Prepared request.
+    /// Replace only a proven unsent or conclusively unaccepted request.
     /// A new generation closes the previous binding in the same commit.
     /// The new slot is returned in the snapshot. Its deadline and grant
     /// remain bounded by the original call; this operation never sends.
@@ -317,12 +350,59 @@ pub trait Calls {
     ) -> Result<SendPermit>;
     fn finish_call(&self, token: &str, key: &str, result: Transmission) -> Result<Snapshot>;
     fn call_snapshot(&self, token: &str, slot: &CallSlot) -> Result<Option<Snapshot>>;
+    /// Read committed status without expiring or resuming a call. Queue open
+    /// and sender admission reconcile deadlines on the owning writer.
+    fn call_status(&self, token: &str, slot: &CallSlot) -> Result<CallStatus>;
+    /// Compare the entire observed revision before applying a host decision.
+    /// No control returns a permit or adds credit.
+    fn control_call(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        action: Control,
+    ) -> Result<CallStatus>;
+    /// Explicit owner decision for an expired, never-sent, tool-free first
+    /// step. Replays return the original successor receipt, never a permit.
+    fn renew_call(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        basis: &str,
+        plan: RequestPlan,
+    ) -> Result<Snapshot>;
     fn saved_output(&self, token: &str, slot: &CallSlot) -> Result<Vec<u8>>;
 }
 
 /// All writes below include the event, bindings and receipt in the same
 /// transaction. Storage must recheck current authorization and source closure.
 pub(crate) trait CallPort {
+    fn reopen_calls(&self) -> Result<()>;
+    fn call_status(&self, actor: &Principal, slot: &CallSlot) -> Result<CallStatus>;
+    fn renew_replay(
+        &self,
+        actor: &Principal,
+        key: CommandId<'_>,
+        expected: &CallStatus,
+        basis: &str,
+        plan: &RequestPlan,
+    ) -> Result<Option<Snapshot>>;
+    fn review_replay(
+        &self,
+        actor: &Principal,
+        key: CommandId<'_>,
+        slot: &CallSlot,
+        binding: &str,
+    ) -> Result<Option<CallStatus>>;
+    fn review_call(
+        &self,
+        actor: &Principal,
+        key: CommandId<'_>,
+        expected: &CallStatus,
+        binding: String,
+        observation: Observation,
+    ) -> Result<CallStatus>;
     fn resolve_call(&self, actor: &Principal, plan: RequestPlan) -> Result<Resolved>;
     fn prepare_call_tx(
         &self,
@@ -331,7 +411,9 @@ pub(crate) trait CallPort {
         resolved: &Resolved,
         frozen: &Frozen,
         predecessor: Option<&Snapshot>,
+        renewal: Option<(&CallStatus, &str)>,
     ) -> Result<Snapshot>;
+    fn check_deadline(&self, actor: &Principal, initial: &CallSlot) -> Result<()>;
     fn begin_send_tx(
         &self,
         actor: &Principal,

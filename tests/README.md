@@ -31,19 +31,25 @@ Read [Risk-based testing](../workflows/testing.md) and freeze expectations first
 | 日志、分页与撤回 / Logs, paging and withdrawal | [log](unit/tests_log.rs) · [pages](unit/tests_pages.rs) · [withdraw](unit/tests_withdraw.rs) |
 | 队列、诊断与观测 / Queue, diagnostics and observation | [queue](unit/tests_queue.rs) · [diag](unit/tests_diag.rs) · [trace](unit/tests_trace.rs) · [rotation](unit/tests_rotation.rs) · [分卷与收尾时序 / Rotation and shutdown](unit/rotation_windows.rs) |
 | 模型调用与恢复 / Provider calls and recovery | [受控对端与故障 / Controlled receiver and faults](unit/tests_call.rs) · [编码与预算 / Encoding and budget](unit/tests_call_wire.rs) · [能力查询 / Capability lookup](unit/tests_call_catalog.rs) · [流与计量 / Streaming and usage](unit/tests_call_stream.rs) · [首演 / Live trial](unit/tests_call_live.rs) |
+| 调用状态与原件 / Call state and originals | [核查、重试与续办 / Verification, retry and renewal](unit/call_controlled/recovery.rs) · [观测故障与历史回归 / Observation faults and incident regressions](unit/call_controlled/system.rs) · [上限、预算与工具配对 / Limits, budgets and tool pairing](unit/tests_call_budget.rs) · [输出采集与撤权 / Output capture and revocation](unit/tests_call_output.rs) · [备份与修复 / Backup and repair](unit/tests_call_backup.rs) |
 | 字段与架构约束 / Fields and architecture | [A](unit/tests_field_a.rs) · [B](unit/tests_field_b.rs) · [C](unit/tests_field_c.rs) · [D](unit/tests_field_d.rs) · [static](unit/tests_static.rs) |
-| 串行故障组 / Serialized fault groups | [pressure](unit/tests_pressure.rs) · [lockloss](unit/tests_lockloss.rs) |
+| 串行故障组 / Serialized fault groups | [pressure](unit/tests_pressure.rs) · [lockloss](unit/tests_lockloss.rs) · [调用写锁丢失 / Call writer lock loss](unit/tests_call_output.rs) |
 | 公开接口回归 / Public API regressions | [correlation](correlation.rs) · [pagination](pagination.rs) · [reader_health](reader_health.rs) |
 
 ## 登记与运行 / Registration and execution
 
-WP05 受控测试与首演预演仅使用本机回环。默认测试和 CI 运行预演，核对真实首演的登记与忽略状态。真实首演需要单独授权。不要批量运行被忽略的测试。
+WP05 受控测试与首演预演仅使用本机回环。默认测试和 CI 运行预演。CI 核对整个库的忽略名册，只允许下列两个手动入口。不要批量运行被忽略的测试。
 
-WP05 controlled tests and the rehearsal use loopback only. The default suite and CI run the rehearsal. CI also checks that the live trial is registered and ignored. The live trial requires separate authorization. Do not run ignored tests in bulk.
+WP05 controlled tests and the rehearsal use loopback only. The default suite and CI run the rehearsal. CI checks that the entire library's ignored list contains exactly the two manual entry points below. Do not run ignored tests in bulk.
 
-先查名册。筛选结果为空也可能成功退出。CI 检查每个顶层库内测试模块和集成目标至少有一项测试，并单独检查嵌套模块 `tests_rotation::rotation_windows` 和 `tests_call::recover` 非空，避免父模块仍有用例时漏掉整组时序测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
+| 手动入口 / Manual entry point | 条件 / Conditions |
+|---|---|
+| `tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05` | K1 真实首演需要单独授权。The K1 live trial requires separate authorization. |
+| `tests_call_live::t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05` | K1 步骤 9–13 仅离线使用私有副本，禁用供应商凭据。不可逆撤回另用全新副本。K1 steps 9–13 run offline on a private copy without provider credentials. Use a separate fresh copy for irreversible withdrawal. |
 
-Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. It also checks that `tests_rotation::rotation_windows` and `tests_call::recover` are nonempty so other tests in their parents cannot mask the loss of a timing suite. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
+先查名册。筛选结果为空也可能成功退出。CI 检查每个顶层库内测试模块和集成目标至少有一项测试，并单独检查嵌套模块 `tests_rotation::rotation_windows`、`tests_call::recover`、`tests_call::recovery`、`tests_call::system` 和 `tests_call_output::tests_lockloss` 非空，避免父模块仍有用例时漏掉整组时序测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
+
+Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. It also checks that `tests_rotation::rotation_windows`, `tests_call::recover`, `tests_call::recovery`, `tests_call::system` and `tests_call_output::tests_lockloss` are nonempty so other tests in their parents cannot mask the loss of a timing suite. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
 
 ```sh
 cargo build --locked

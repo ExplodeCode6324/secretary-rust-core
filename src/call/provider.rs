@@ -7,6 +7,10 @@ use serde_json::{Value, json, value::RawValue};
 use sha2::Sha256;
 use std::sync::LazyLock;
 
+pub(crate) mod json;
+mod tools;
+pub use tools::{ToolIntent, ToolResult, encode_tool_group, inspect_tool_group, tool_intents};
+
 const MODEL: &str = "deepseek-v4.1-flash";
 pub(super) const BASE: &str = "https://opencode.ai/inference/openai/v1";
 const REV: u64 = 1;
@@ -29,10 +33,84 @@ fn tighter(a: Limit, b: Limit) -> Result<Option<i64>> {
     Ok(finite(a)?.into_iter().chain(finite(b)?).min())
 }
 
+/// How the protocol charges reasoning. Intensity controls cannot bound a
+/// separately billed reasoning reserve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reasoning {
+    Disabled,
+    Included,
+    Separate {
+        hard_cap: Limit,
+        shares_window: bool,
+    },
+    IntensityOnly,
+}
+
+pub fn usable_with_reasoning(limits: &Limits, budget: &Budget, mode: Reasoning) -> Result<i64> {
+    let reserve = match mode {
+        Reasoning::Disabled | Reasoning::Included if budget.reasoning == 0 => 0,
+        Reasoning::Separate {
+            hard_cap,
+            shares_window,
+        } => {
+            let hard = finite(hard_cap)?.ok_or(Error::Unsupported)?;
+            if budget.reasoning == 0 || number(budget.reasoning)? > hard {
+                return Err(Error::Unsupported);
+            }
+            if shares_window { budget.reasoning } else { 0 }
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    window_remaining(limits, budget, reserve)
+}
+
+/// For a planning calculation only. A prior observation can supply a lower
+/// bound for an unknown input limit within its own scope and validity window.
+/// This does not authorize a new destination, catalog entry or send.
+pub fn input_floor(
+    target: &ModelLimits,
+    budget: &Budget,
+    proof: &ModelLimits,
+    floor: u64,
+    unit: &str,
+    now_ms: u64,
+) -> Result<i64> {
+    if target.native.input != Limit::Unknown
+        || !fresh_at(proof, now_ms)
+        || now_ms == 0
+        || now_ms >= target.valid_until_ms
+        || target.model != proof.model
+        || target.version != proof.version
+        || target.endpoint != proof.endpoint
+        || target.adapter_rev != proof.adapter_rev
+        || target.native.window != proof.native.window
+        || target.native.output != proof.native.output
+        || target.layout != proof.layout
+        || target.no_truncation != proof.no_truncation
+        || target.tools != proof.tools
+        || unit != "tokens"
+        || floor == 0
+        || !matches!(proof.native.input, Limit::Known(n) if floor <= n)
+    {
+        return Err(Error::Unsupported);
+    }
+    let mut native = target.native.clone();
+    native.input = Limit::Known(floor);
+    usable(&native, budget)
+}
+
+pub fn fits(usable: i64, estimate: u64) -> Result<bool> {
+    Ok(usable > 0 && number(estimate)? <= usable)
+}
+
 /// All quantities are tokens. `reasoning` is only a separate hard reserve
 /// sharing the window. A negative result is meaningful for diagnostics, never
 /// permission to send. Arithmetic is checked even for non-binding constraints.
 pub fn usable(limits: &Limits, budget: &Budget) -> Result<i64> {
+    window_remaining(limits, budget, budget.reasoning)
+}
+
+fn window_remaining(limits: &Limits, budget: &Budget, shared_reasoning: u64) -> Result<i64> {
     let cfg = &budget.configured;
     let input = tighter(limits.input, cfg.input)?;
     let window = tighter(limits.window, cfg.window)?;
@@ -42,7 +120,7 @@ pub fn usable(limits: &Limits, budget: &Budget) -> Result<i64> {
         return Err(Error::Unsupported);
     }
     let reserve = o
-        .checked_add(number(budget.reasoning)?)
+        .checked_add(number(shared_reasoning)?)
         .ok_or(Error::Range)?;
     let margin = number(budget.growth)?
         .checked_add(number(budget.safety)?)
@@ -256,7 +334,7 @@ fn parse_catalog(models: &[u8], observed_ms: u64, mut valid_until_ms: u64) -> Ch
     if observed_ms == 0 || observed_ms >= valid_until_ms || valid_until_ms > deadline {
         return Err(fault("valid_until_ms", "outside_host_window"));
     }
-    let catalog: Value = serde_json::from_slice(models).map_err(|err| CatalogFault {
+    let catalog = json::decode(models).map_err(|err| CatalogFault {
         position: Some((err.line(), err.column())),
         ..fault(
             "body",
@@ -326,8 +404,21 @@ impl std::fmt::Debug for CatalogSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportFailure {
+    Dns,
+    Connect,
+    Tls,
+    Http,
+    Timeout,
+    Read,
+    Io,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogError {
     Transport,
+    Network(TransportFailure),
     Http(u16),
     Invalid,
     Unsupported,
@@ -350,7 +441,10 @@ pub fn fetch_capabilities(
     endpoint: Endpoint,
     credential: &str,
 ) -> std::result::Result<CatalogSnapshot, CatalogError> {
-    fetch_capabilities_diagnosed(endpoint, credential, |_| {})
+    fetch_capabilities_diagnosed(endpoint, credential, |_| {}).map_err(|error| match error {
+        CatalogError::Network(_) => CatalogError::Transport,
+        other => other,
+    })
 }
 
 /// Same single P1 operation. Notify once on rejection after safe body capture,
@@ -503,18 +597,29 @@ fn admit(plan: &RequestPlan, size: usize) -> Result<()> {
 }
 
 fn definitions(plan: &RequestPlan) -> Result<Vec<&Value>> {
-    let mut defs: Vec<_> = plan.tools.iter().collect();
+    sorted_definitions(&plan.tools)
+}
+
+fn sorted_definitions(tools: &[Value]) -> Result<Vec<&Value>> {
+    let mut defs: Vec<_> = tools.iter().collect();
     for item in &defs {
         let f = &item["function"];
         let name = f["name"].as_str().ok_or(Error::Invalid)?;
         if item["type"] != "function"
-            || name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || item.as_object().is_none_or(|obj| obj.len() != 2)
+            || f.as_object().is_none_or(|obj| {
+                obj.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "name" | "parameters" | "description" | "strict"
+                    )
+                })
+            })
+            || f.get("description").is_some_and(|v| !v.is_string())
+            || f.get("strict").is_some_and(|v| !v.is_boolean())
+            || !tools::valid_name(name)
             || f["parameters"]["type"] != "object"
-            || !f["parameters"]["properties"].is_object()
+            || !tools::schema_supported(&f["parameters"])
         {
             return Err(Error::Invalid);
         }
@@ -582,18 +687,32 @@ pub(crate) fn encode(resolved: &Resolved) -> Result<Frozen> {
     Ok(Frozen { wire, inspection })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Decoded<'a> {
     model: &'a str,
-    #[serde(default, borrow)]
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     tools: Option<&'a RawValue>,
     #[serde(borrow)]
     messages: Vec<&'a RawValue>,
     max_tokens: u64,
     stream: bool,
-    stream_options: Value,
-    thinking: Value,
+    #[serde(borrow)]
+    stream_options: &'a RawValue,
+    #[serde(borrow)]
+    thinking: &'a RawValue,
+}
+
+// Absence is permitted, an explicit null is not an omitted tool list.
+fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(d).map(Some)
 }
 
 pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
@@ -610,11 +729,14 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
     }
     let decoded: Decoded<'_> = serde_json::from_slice(wire).map_err(|_| Error::Invalid)?;
     let defs = definitions(p)?;
-    if decoded.model != MODEL
+    // The frozen revision fixes key order as well as message order. Reject
+    // a moved tool block or rewrapped request, never use a repaired copy.
+    if serde_json::to_vec(&decoded).map_err(|_| Error::Invalid)? != wire
+        || decoded.model != MODEL
         || decoded.max_tokens != p.budget.output
         || !decoded.stream
-        || decoded.stream_options != json!({"include_usage":true})
-        || decoded.thinking != json!({"type":"disabled"})
+        || decoded.stream_options.get() != r#"{"include_usage":true}"#
+        || decoded.thinking.get() != r#"{"type":"disabled"}"#
         || decoded.messages.len() != resolved.history.len() + 3
         || match decoded.tools {
             None => !defs.is_empty(),
@@ -630,6 +752,12 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
     let mut spans = Vec::with_capacity(decoded.messages.len());
     let mut stable_end = 0;
     let last = resolved.history.len();
+    let mut sources = std::collections::BTreeSet::new();
+    let current = &p.input.receipt.source_id.0;
+    if current.is_empty() {
+        return Err(Error::Invalid);
+    }
+    sources.insert(current);
     for (i, raw) in decoded.messages.iter().enumerate() {
         // RawValue borrows the matching object directly from the input slice.
         let start = raw.get().as_ptr() as usize - wire.as_ptr() as usize;
@@ -639,11 +767,17 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
             ("system", p.instructions.as_str(), None)
         } else if i <= last {
             let role = if i % 2 == 1 { "user" } else { "assistant" };
-            (
-                role,
-                resolved.history[i - 1].as_str(),
-                Some(p.history[i - 1].clone()),
-            )
+            let span = &p.history[i - 1];
+            let original = &resolved.history[i - 1];
+            if original.is_empty()
+                || span.rev != 1
+                || span.source.0.is_empty()
+                || !sources.insert(&span.source.0)
+                || span.end.checked_sub(span.start) != Some(original.len())
+            {
+                return Err(Error::Invalid);
+            }
+            (role, original.as_str(), Some(span.clone()))
         } else if i == last + 1 {
             ("system", p.trusted.as_str(), None)
         } else {
@@ -658,7 +792,10 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
                 }),
             )
         };
-        if message.role != role || message.content != text {
+        if message.role != role
+            || message.content != text
+            || serde_json::to_vec(&message).map_err(|_| Error::Invalid)? != raw.get().as_bytes()
+        {
             return Err(Error::Invalid);
         }
         if i == last {
@@ -667,11 +804,13 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
         spans.push(WireSpan {
             start,
             end,
+            content_digest: digest(message.content.as_bytes()),
+            transform: "json-string-utf8-v1".into(),
             role: message.role.to_owned(),
             source,
         });
     }
-    let usable = usable(&p.limits.native, &p.budget)?;
+    let usable = usable_with_reasoning(&p.limits.native, &p.budget, Reasoning::Disabled)?;
     // One token per UTF-8 byte is conservative for byte-level BPE. Include
     // every JSON escape and, for the real five-message shape, an additional
     // 1 KiB for the 1214 role separators, BOS/EOS and assistant prefix.
@@ -681,13 +820,15 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
         (0, "wire-bytes")
     };
     let estimate = wire.len() as u64 + extra;
-    if usable <= 0 || number(estimate)? > usable {
+    if !fits(usable, estimate)? {
         return Err(Error::Range);
     }
     Ok(Inspection {
         spans,
         stable_end,
         budget: BudgetEvidence {
+            binding: digest(&serde_json::to_vec(p).map_err(|_| Error::Invalid)?),
+            unit: "tokens".into(),
             estimate,
             usable,
             method: method.into(),
@@ -696,6 +837,72 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
             digest: digest(wire),
         },
     })
+}
+
+pub(crate) fn verify_mapping(resolved: &Resolved, frozen: &Frozen) -> Result<()> {
+    if inspect(resolved, &frozen.wire)? != frozen.inspection {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
+/// Detached comparison of two authorized inputs. The caller supplies source
+/// slices independently, never by reconstructing them from the wire. A match
+/// does not prove delivery, grant read authority or create a permit.
+pub struct VisibleRequest {
+    resolved: Resolved,
+    frozen: Frozen,
+}
+
+impl VisibleRequest {
+    pub fn new(
+        plan: RequestPlan,
+        history: Vec<String>,
+        current: String,
+        wire: Vec<u8>,
+        inspection: Inspection,
+    ) -> Self {
+        Self {
+            resolved: Resolved {
+                plan,
+                history,
+                current,
+            },
+            frozen: Frozen { wire, inspection },
+        }
+    }
+
+    pub fn common_prefix(&self, other: &Self) -> Result<usize> {
+        compare_prefix(&self.resolved, &self.frozen, &other.resolved, &other.frozen)
+    }
+}
+
+pub(crate) fn compare_prefix(
+    left: &Resolved,
+    a: &Frozen,
+    right: &Resolved,
+    b: &Frozen,
+) -> Result<usize> {
+    verify_mapping(left, a)?;
+    verify_mapping(right, b)?;
+    let l = &left.plan;
+    let r = &right.plan;
+    if l.limits != r.limits
+        || l.budget != r.budget
+        || l.instructions != r.instructions
+        || definitions(l)? != definitions(r)?
+        || l.history != r.history
+        || left.history != right.history
+        || l.settings_rev != r.settings_rev
+        || l.grant_rev != r.grant_rev
+        || l.input.receipt.domain_id != r.input.receipt.domain_id
+        || l.input.receipt.principal != r.input.receipt.principal
+        || l.input.session != r.input.session
+        || a.inspection.stable_end != b.inspection.stable_end
+    {
+        return Err(Error::Invalid);
+    }
+    prefix(&a.wire, &b.wire, a.inspection.stable_end)
 }
 
 // Usage in this protocol is a report of totals, not an increment. A second
@@ -745,6 +952,7 @@ struct Delta {
     role: Option<String>,
     content: Option<String>,
     tool_calls: Option<Value>,
+    function_call: Option<Value>,
     refusal: Option<String>,
 }
 
@@ -793,16 +1001,34 @@ fn identity(known: &mut Option<String>, observed: Option<String>) -> Result<()> 
 }
 
 impl Stream {
+    pub(super) fn report(&self, facts: &mut TransferFacts) {
+        facts.first_frame = self.first;
+        facts.first_visible = !self.output.is_empty();
+        facts.terminal = self.terminal;
+    }
+
     pub(super) fn event(&mut self, data: &[u8]) -> Result<()> {
+        self.consume(data, true)
+    }
+
+    pub(super) fn replay(&mut self, data: &[u8]) -> Result<()> {
+        self.consume(data, false)
+    }
+
+    fn consume(&mut self, data: &[u8], live: bool) -> Result<()> {
         if self.terminal {
             return Err(Error::Invalid);
         }
         if data == b"[DONE]" {
             self.terminal = true;
-            crate::observe!("call_stream_complete");
+            if live {
+                crate::observe!("call_stream_complete");
+            }
             return Ok(());
         }
-        let mut chunk: Chunk = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+        let mut chunk: Chunk =
+            serde_json::from_value(json::decode(data).map_err(|_| Error::Invalid)?)
+                .map_err(|_| Error::Invalid)?;
         if chunk.error.is_some() {
             return Err(Error::Invalid);
         }
@@ -810,7 +1036,9 @@ impl Stream {
         identity(&mut self.model, chunk.model)?;
         if !self.first {
             self.first = true;
-            crate::observe!("call_first_frame");
+            if live {
+                crate::observe!("call_first_frame");
+            }
         }
         if let Some(report) = &chunk.usage {
             merge_report(&mut self.usage, &mut self.miss, report);
@@ -837,14 +1065,26 @@ impl Stream {
             identity(&mut self.native, Some(stop))?;
         }
         self.refused |= choice.delta.refusal.is_some();
-        self.tools |= choice.delta.tool_calls.is_some();
+        self.tools |= choice.delta.tool_calls.is_some() || choice.delta.function_call.is_some();
         if let Some(text) = choice.delta.content {
-            if !text.is_empty() && self.output.is_empty() {
+            if live && !text.is_empty() && self.output.is_empty() {
                 crate::observe!("call_first_visible");
             }
             self.output.extend_from_slice(text.as_bytes());
         }
         Ok(())
+    }
+
+    pub(super) fn fragment(self) -> Option<Vec<u8>> {
+        if self.terminal
+            || self.native.is_some()
+            || self.tools
+            || self.refused
+            || std::str::from_utf8(&self.output).ok()?.trim().is_empty()
+        {
+            return None;
+        }
+        Some(self.output)
     }
 
     pub(super) fn finish(mut self) -> Outcome {

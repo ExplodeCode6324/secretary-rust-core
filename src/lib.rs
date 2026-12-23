@@ -47,11 +47,20 @@ mod tests_backup;
 #[path = "../tests/unit/tests_call.rs"]
 mod tests_call;
 #[cfg(test)]
+#[path = "../tests/unit/tests_call_backup.rs"]
+mod tests_call_backup;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_budget.rs"]
+mod tests_call_budget;
+#[cfg(test)]
 #[path = "../tests/unit/tests_call_catalog.rs"]
 mod tests_call_catalog;
 #[cfg(test)]
 #[path = "../tests/unit/tests_call_live.rs"]
 mod tests_call_live;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_output.rs"]
+mod tests_call_output;
 #[cfg(test)]
 #[path = "../tests/unit/tests_call_stream.rs"]
 mod tests_call_stream;
