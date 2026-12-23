@@ -273,7 +273,7 @@ Codex 负责调度和验收，分别派子代理准备工程、工具链与最�
 
 已批方案 `9b094435ce51e61fa421d7e928bf12ccfc7a02fd` 和实测、复核提交 `c18fb935b8d3b0359f924bf5b943c0bf902e2020` 均保留在本地。发布分支 `codex/issue12-wp04-demo` 从上述 `main` 基线建立，提交 `542c5962cb0e827c855f9bcd06c183fe6e74bb7c` 与实测提交的 Git 文件树同为 `c60da7de8a2a4f0aef197de8cef1335bcd193da5`。随后的登记只更新双语记录和索引。
 
-[生产入口](../../../src/lib.rs)由 `Store::create` 建域、`Store::open` 冷开，[应用层](../../../src/application.rs)由 `Store::authenticate` 绑定身份。D0 无故障对照和 D1–D3 中断组使用独立目录，分别调用 `Handle::append`、`receipt`、`recover`。D1、D4 经 `set_read` 核现权和跨重启撤权。D1、D5 经 `read` 验 UTF-8 分页，D1 另经 `attachment` 核附件。[用例](../../../src/tests.rs)通过测试构建专用的[探针](../../../src/probe.rs)同步断点，[宿主](../../../src/tests/support.rs)确认强退后才冷开。
+[生产入口](../../../src/lib.rs)由 `Store::create` 建域、`Store::open` 冷开，[应用层](../../../src/application.rs)由 `Store::authenticate` 绑定身份。D0 无故障对照和 D1–D3 中断组使用独立目录，分别调用 `Handle::append`、`receipt`、`recover`。D1、D4 经 `set_read` 核现权和跨重启撤权。D1、D5 经 `read` 验 UTF-8 分页，D1 另经 `attachment` 核附件。[用例](https://github.com/ExplodeCode6324/secretary-rust-core/blob/542c5962cb0e827c855f9bcd06c183fe6e74bb7c/src/tests.rs)通过测试构建专用的[探针](https://github.com/ExplodeCode6324/secretary-rust-core/blob/542c5962cb0e827c855f9bcd06c183fe6e74bb7c/src/probe.rs)同步断点，[宿主](https://github.com/ExplodeCode6324/secretary-rust-core/blob/542c5962cb0e827c855f9bcd06c183fe6e74bb7c/src/tests/support.rs)确认强退后才冷开。
 
 ### D1 · 同一域九步，44 项断言通过
 
