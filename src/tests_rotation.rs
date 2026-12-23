@@ -136,7 +136,7 @@ struct Dom<'c> {
     root: PathBuf,
     creds: Credentials,
     store: Option<Store>,
-    tmp: Option<tempfile::TempDir>,
+    _tmp: Option<tempfile::TempDir>,
 }
 
 impl<'c> Dom<'c> {
@@ -165,7 +165,7 @@ impl<'c> Dom<'c> {
             root,
             creds,
             store: Some(store),
-            tmp: Some(tmp),
+            _tmp: Some(tmp),
         };
         d.setup();
         d
@@ -183,7 +183,7 @@ impl<'c> Dom<'c> {
             root,
             creds,
             store: Some(store),
-            tmp: None,
+            _tmp: None,
         };
         d.setup();
         d
@@ -250,7 +250,7 @@ impl<'c> Dom<'c> {
         self.segs().into_iter().filter(|s| s.boot == boot).collect()
     }
     fn mine(&self) -> Vec<Segment> {
-        self.of_boot(&self.t().boot().to_string())
+        self.of_boot(self.t().boot())
     }
     fn cur(&self) -> Segment {
         self.mine().pop().must(self.c, "current segment")
@@ -645,15 +645,15 @@ fn audit_frames(c: &Case, d: &Dom, expected_pads: &[(SegId, usize, Option<u64>)]
             f.seg,
             f.offset
         );
-        if f.is_gap {
-            if let Some(prev) = last_gap_seq.insert(f.seg.0.clone(), seq) {
-                ensure!(
-                    c,
-                    seq > prev,
-                    "gap detail_seq regressed in boot {}: {prev} -> {seq}",
-                    f.seg.0
-                );
-            }
+        if f.is_gap
+            && let Some(prev) = last_gap_seq.insert(f.seg.0.clone(), seq)
+        {
+            ensure!(
+                c,
+                seq > prev,
+                "gap detail_seq regressed in boot {}: {prev} -> {seq}",
+                f.seg.0
+            );
         }
     }
     raw
@@ -1482,42 +1482,41 @@ impl Drop for ObsFailPreserve<'_> {
             .mode(0o700)
             .create(&dst);
         let mut entries = Vec::new();
-        if fs::symlink_metadata(&self.obs).is_ok_and(|m| m.is_dir()) {
-            if let Ok(rd) = fs::read_dir(&self.obs) {
-                let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                paths.sort();
-                for p in paths {
-                    let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                    else {
-                        continue;
-                    };
-                    if matches!(name.as_str(), "creds.json" | "core.sqlite3") {
-                        continue;
+        if fs::symlink_metadata(&self.obs).is_ok_and(|m| m.is_dir())
+            && let Ok(rd) = fs::read_dir(&self.obs)
+        {
+            let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for p in paths {
+                let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+                    continue;
+                };
+                if matches!(name.as_str(), "creds.json" | "core.sqlite3") {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    entries.push(json!({ "name": name, "kind": "symlink" }));
+                } else if meta.is_file() {
+                    if let Ok(bytes) = fs::read(&p) {
+                        let _ = OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .mode(0o600)
+                            .open(dst.join(&name))
+                            .and_then(|mut f| f.write_all(&bytes));
+                        entries.push(json!({
+                            "name": name,
+                            "kind": "file",
+                            "size": bytes.len(),
+                            "sha256": sha(&bytes)
+                        }));
                     }
-                    let Ok(meta) = fs::symlink_metadata(&p) else {
-                        continue;
-                    };
-                    if meta.file_type().is_symlink() {
-                        entries.push(json!({ "name": name, "kind": "symlink" }));
-                    } else if meta.is_file() {
-                        if let Ok(bytes) = fs::read(&p) {
-                            let _ = OpenOptions::new()
-                                .create(true)
-                                .write(true)
-                                .truncate(true)
-                                .mode(0o600)
-                                .open(dst.join(&name))
-                                .and_then(|mut f| f.write_all(&bytes));
-                            entries.push(json!({
-                                "name": name,
-                                "kind": "file",
-                                "size": bytes.len(),
-                                "sha256": sha(&bytes)
-                            }));
-                        }
-                    } else if meta.is_dir() {
-                        entries.push(json!({ "name": name, "kind": "dir" }));
-                    }
+                } else if meta.is_dir() {
+                    entries.push(json!({ "name": name, "kind": "dir" }));
                 }
             }
         }
@@ -1755,7 +1754,7 @@ fn c23(c: &Case, v: &str) {
                 !failed.contains_key(&ino_of(c, &n.path)) && n.frames >= 1,
                 "fresh identity after failure"
             );
-            d.kept(&failed, &[sid.clone()]);
+            d.kept(&failed, std::slice::from_ref(&sid));
         }
         "boundary_only" => {
             ensure!(c, opened(&d), "boundary opens");
@@ -2700,7 +2699,7 @@ fn c28(c: &Case, v: &str) {
                 "write under pressure"
             );
             ensure!(c, d.t().status().impaired, "pressure must impair");
-            d.kept(&before, &[sid.clone()]);
+            d.kept(&before, std::slice::from_ref(&sid));
             d.only_traces();
             d.t().control(None);
             ensure!(
@@ -3211,8 +3210,7 @@ fn c30(c: &Case, v: &str) {
     let cutoff = restored
         .rows
         .iter()
-        .filter(|x| x.boot == next_boot)
-        .last()
+        .rfind(|x| x.boot == next_boot)
         .must(c, "cutoff segment for next boot missing");
     ensure!(
         c,

@@ -870,7 +870,7 @@ fn isolation(n: &str, variant: &str) {
                 .unwrap()
                 .next
                 .expect("more than one page");
-            let _ = t.revoke();
+            t.revoke();
             assert!(!t.ready().fixture, "{n}: fixture still on after revocation");
             assert!(
                 !t.permits(&g, Capability::Observe),
@@ -1022,7 +1022,7 @@ fn receipt_binding(n: &str, variant: &str) {
         }
         "old_revision" => {
             forged.revision = valid.revision.wrapping_sub(1);
-            let _ = e.t().retract(&valid);
+            e.t().retract(&valid);
             let old = std::mem::replace(&mut valid, e.grant(&e.creds.p, SPK, 0));
             vec![
                 p.fixture_receipt(&forged, KEY),
@@ -1081,16 +1081,16 @@ fn capability(n: &str, granted: &str, check: &str) {
         Some(c) => e.grant(&e.creds.p, "c04", c),
         None => {
             let g = e.grant(&e.creds.p, "c04", want);
-            let _ = e.t().retract(&g);
+            e.t().retract(&g);
             g
         }
     };
-    for c in 0..4 {
+    for (c, name) in CAPS.iter().enumerate().take(4) {
         assert_eq!(
             e.t().permits(&g, cap(c)),
             held == Some(c),
             "{n}: permits {}",
-            CAPS[c]
+            name
         );
     }
     // Output and admin carry no speech or log access; output alone never observes.
@@ -1116,12 +1116,12 @@ fn capability(n: &str, granted: &str, check: &str) {
     );
     // Independent regrant of the checked capability, then scope.
     let again = e.grant(&e.creds.p, "c04-regrant", want);
-    for c in 0..4 {
+    for (c, name) in CAPS.iter().enumerate().take(4) {
         assert_eq!(
             e.t().permits(&again, cap(c)),
             c == want,
             "{n}: regrant permits {}",
-            CAPS[c]
+            name
         );
     }
     assert_eq!(
@@ -2757,7 +2757,7 @@ fn reconnect(n: &str, variant: &str) {
             .store
             .evidence(&e.grant(&e.creds.q, OBS, 1), "read", Some(&token), 1),
         "grant" => {
-            let _ = e.t().retract(&go);
+            e.t().retract(&go);
             go = e.observer();
             e.store.evidence(&go, "read", Some(&token), 1)
         }
@@ -2783,7 +2783,7 @@ fn reconnect(n: &str, variant: &str) {
         }
         "position" => e.store.evidence(&go, "read", Some(&tamper(&token)), 1),
         "view_lost" => {
-            let _ = e.t().clear_views();
+            e.t().clear_views();
             e.store.evidence(&go, "read", Some(&token), 1)
         }
         "continuity_unknown" => {
@@ -3167,7 +3167,7 @@ fn revoked_view(n: &str, cond: &str, cut: &str) {
         "allowed" => {}
         "revoked" => e.g().set_read(&s, false).map(drop).unwrap(),
         "withdrawn" | "indirect_withdrawn" => withdraw(&e, &s),
-        "stale_token" => drop(e.t().clear_views()),
+        "stale_token" => e.t().clear_views(),
         other => unreachable!("{other}"),
     }
     let before = e.status();
@@ -3464,7 +3464,7 @@ fn completeness(n: &str, variant: &str) {
                     && restricted.coverage() == Some(CoverageState::Restricted),
                 "{n}: restricted coverage"
             );
-            let _ = e.t().retract(&go);
+            e.t().retract(&go);
             assert!(e.store.evidence(&go, "append", None, 8).is_err(), "{n}");
             coverage(&e, &go, &v, flushed).certify(c)
         }
@@ -4130,7 +4130,7 @@ fn fx_11_page_integrity_edge_trace_03_verify_pages_single_field_branches_wp04() 
     );
 
     // view.rs:342 p.done != (i + 1 == pages.len()).
-    let mut short_not_done = v.pages[..1].to_vec();
+    let short_not_done = v.pages[..1].to_vec();
     assert!(
         !short_not_done[0].done,
         "{n}: first page of multi-page view is not done"

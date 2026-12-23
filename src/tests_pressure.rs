@@ -298,7 +298,6 @@ fn install(t: &Trace, plan: &Arc<Mutex<Plan>>) {
             sample,
             fail_sample: fx.fail_sample,
             fail_io: fx.fail_io,
-            ..Default::default()
         }
     })));
 }
@@ -1271,7 +1270,7 @@ fn observer(d: &Dom, ev: &mut Ev) {
         !page.rows.is_empty() && page.rows.iter().all(|r| r.operation == "append"),
         "filtered rows"
     );
-    let _ = t.retract(&g);
+    t.retract(&g);
     assert!(
         d.store().evidence(&g, "append", None, 1).is_err(),
         "revoked observer: no new view"
@@ -1862,15 +1861,15 @@ fn audit_evidence_continuity(
                 "missing_before": seg.missing_before.is_some(),
             }));
         }
-        if let Some(pb) = prev_boot {
-            if pb != seg.boot {
-                barriers.push(json!({
-                    "kind": "boot_boundary",
-                    "from_boot_idx": boot_map[pb],
-                    "to_boot_idx": boot_idx,
-                    "seg_seq": seg.seq,
-                }));
-            }
+        if let Some(pb) = prev_boot
+            && pb != seg.boot
+        {
+            barriers.push(json!({
+                "kind": "boot_boundary",
+                "from_boot_idx": boot_map[pb],
+                "to_boot_idx": boot_idx,
+                "seg_seq": seg.seq,
+            }));
         }
         if seg.boot != post_boot {
             prior_boot_segments += 1;

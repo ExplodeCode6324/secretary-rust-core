@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 const C: &str = "c";
@@ -1346,11 +1346,10 @@ fn grew_full(att: &Attempt, id: &str, b: &Status, a: &Status, want: [i128; 7]) {
 
 /// Compile-time proof that target (`&SourceId`) and expected revision (`u64`)
 /// are mandatory, non-optional parameters on both Handle and Queue withdraw APIs.
-fn require_withdraw_sig<'h>(
-    _: fn(&Handle<'h>, &str, &SourceId, u64, &str) -> Result<Receipt, Error>,
-    _: fn(&Queue, &str, &str, &SourceId, u64, &str) -> Result<Ticket, Error>,
-) {
-}
+type HandleWithdrawFn<'h> = fn(&Handle<'h>, &str, &SourceId, u64, &str) -> Result<Receipt, Error>;
+type QueueWithdrawFn = fn(&Queue, &str, &str, &SourceId, u64, &str) -> Result<Ticket, Error>;
+
+fn require_withdraw_sig<'h>(_: HandleWithdrawFn<'h>, _: QueueWithdrawFn) {}
 
 fn foreign_source(att: &Attempt) -> SourceId {
     let (e, creds) = Store::create(&att.fresh_dir("foreign")).unwrap();
@@ -2016,22 +2015,204 @@ type Bounds = Arc<Mutex<Vec<(String, String)>>>;
 
 /// Opens a real single-writer Queue on `dir` and records commit boundaries on
 /// the writer thread via `writer_started` -> `probe::on_boundary`.
-fn open_queue(dir: &Path) -> (Arc<Queue>, Bounds) {
+fn open_queue(dir: &Path) -> (Arc<Queue>, Bounds, Arc<Gate>) {
     let bounds: Bounds = Arc::default();
-    let rec = Arc::clone(&bounds);
+    let gate = Arc::new(Gate::default());
+    let (rec, g) = (Arc::clone(&bounds), Arc::clone(&gate));
     let config = Config {
-        hook: Some(Arc::new(move |point| {
-            if point == "writer_started" {
+        hook: Some(Arc::new(move |point| match point {
+            "writer_started" => {
                 let b = Arc::clone(&rec);
                 probe::on_boundary(move |stage, key| {
                     b.lock().unwrap().push((stage.into(), key.into()));
                 });
             }
+            "before_dispatch" => g.dispatch(),
+            _ => {}
         })),
         ..Config::default()
     };
     let q = Arc::new(Queue::open(dir, config).unwrap());
-    (q, bounds)
+    (q, bounds, gate)
+}
+
+/// Test-only dispatch gate on the Queue writer thread. When armed, the next
+/// `before_dispatch` parks (outside any Queue control lock; Condvar wait
+/// releases the gate mutex) until `release` or TIMEOUT. Counts all dispatches.
+#[derive(Default)]
+struct Gate {
+    st: Mutex<GateState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    armed: bool,
+    parked: bool,
+    released: bool,
+    hits: usize,
+}
+
+impl Gate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn dispatch(&self) {
+        let mut s = self.lock();
+        s.hits += 1;
+        if !std::mem::take(&mut s.armed) {
+            return;
+        }
+        s.parked = true;
+        self.cv.notify_all();
+        let (mut s, _) = self
+            .cv
+            .wait_timeout_while(s, TIMEOUT, |s| !s.released)
+            .unwrap_or_else(|e| e.into_inner());
+        s.parked = false;
+        self.cv.notify_all();
+    }
+    fn arm(&self) {
+        let mut s = self.lock();
+        (s.armed, s.released) = (true, false);
+    }
+    fn wait_parked(&self) -> bool {
+        let s = self.lock();
+        let (s, _) = self
+            .cv
+            .wait_timeout_while(s, TIMEOUT, |s| !s.parked)
+            .unwrap_or_else(|e| e.into_inner());
+        s.parked
+    }
+    fn release(&self) {
+        self.lock().released = true;
+        self.cv.notify_all();
+    }
+    fn hits(&self) -> usize {
+        self.lock().hits
+    }
+}
+
+/// Releases the writer gate on every exit path, including panics.
+struct ReleaseOnDrop<'g>(&'g Gate);
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// An authorized reader of unrelated u whose real `Queue::read` is dispatched
+/// first and parked at `before_dispatch` before either competing write.
+struct ParkedRead {
+    rx: mpsc::Receiver<Result<Page, Error>>,
+    handle: std::thread::JoinHandle<()>,
+    hits_at_park: usize,
+}
+
+fn park_read(att: &Attempt, q: &Arc<Queue>, gate: &Gate, tok: &str, src: &SourceId) -> ParkedRead {
+    gate.arm();
+    let (tx, rx) = mpsc::channel();
+    let (q2, tok, src) = (Arc::clone(q), tok.to_owned(), src.clone());
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(q2.read(&tok, &src, 0, 4096, TIMEOUT));
+    });
+    if !gate.wait_parked() {
+        gate.release();
+        att.fail(
+            "read_parked",
+            "u read did not reach before_dispatch in time",
+        );
+    }
+    ParkedRead {
+        rx,
+        handle,
+        hits_at_park: gate.hits(),
+    }
+}
+
+/// Called after both competing commands are admitted and before the writer
+/// is unpaused: the parked u read is active, both writes queued; then the
+/// read is released and must return u's bytes while both writes remain
+/// pending (paused writer = bounded gate on next dispatch) and nothing commits.
+fn finish_read(
+    att: &Attempt,
+    order: Order,
+    q: &Queue,
+    gate: &Gate,
+    bounds: &Bounds,
+    pr: ParkedRead,
+) {
+    let _guard = ReleaseOnDrop(gate);
+    let pre = q.control();
+    att.check(
+        "overlap_read_active_writes_queued",
+        eq(
+            "depth, active, completed, commits",
+            (
+                pre.depth,
+                pre.active,
+                pre.completed,
+                bounds.lock().unwrap().len(),
+            ),
+            (2, true, 0, 0),
+        ),
+    );
+    gate.release();
+    let got = pr.rx.recv_timeout(TIMEOUT);
+    pr.handle.join().expect("reader thread");
+    let page = match got {
+        Ok(Ok(p)) => p,
+        other => att.fail(
+            "overlap_read",
+            &format!("u read: {:?}", other.map(|r| r.err())),
+        ),
+    };
+    let post = q.control();
+    let commits = bounds.lock().unwrap().len();
+    let hits = gate.hits();
+    let matched = page.done
+        && pages_union(&[(page.start as u64, page.bytes.clone())], u().as_bytes()).is_ok();
+    att.note(
+        "overlap_read_window",
+        json!({
+            "order": format!("{order:?}"),
+            "reader": "p authorized Queue::read of unrelated u",
+            "read_len": page.bytes.len(),
+            "read_matches_u": matched,
+            "before_release": { "depth": pre.depth, "pending_total": pre.pending_total, "active": pre.active, "completed": pre.completed },
+            "after_read": { "depth": post.depth, "pending_total": post.pending_total, "active": post.active, "completed": post.completed },
+            "dispatches_at_park": pr.hits_at_park,
+            "dispatches_after_read": hits,
+            "commit_boundaries": commits,
+        }),
+    );
+    att.check(
+        "overlap_read_bytes",
+        if matched {
+            Ok(())
+        } else {
+            Err(format!(
+                "u read len {} done {}",
+                page.bytes.len(),
+                page.done
+            ))
+        },
+    );
+    att.check(
+        "overlap_both_pending_no_commit",
+        eq(
+            "depth, pending_total, active, completed, dispatches, commits",
+            (
+                post.depth,
+                post.pending_total,
+                post.active,
+                post.completed,
+                hits,
+                commits,
+            ),
+            (2, 2, false, 0, pr.hits_at_park, 0),
+        ),
+    );
 }
 
 /// Runs two competing Queue admissions without any proxy global serialization
@@ -2046,6 +2227,7 @@ fn pair_queue(
     q: &Arc<Queue>,
     order: Order,
     submit: impl Fn(&Queue, bool) -> Result<Ticket, Error> + Sync,
+    mid: impl FnOnce(),
 ) -> ([Result<Receipt, Error>; 2], Vec<&'static str>) {
     let name = |side: bool| if side { "right" } else { "left" };
     match order {
@@ -2053,6 +2235,7 @@ fn pair_queue(
             q.pause(true);
             let tl = submit(q, false).unwrap();
             let tr = submit(q, true).unwrap();
+            mid();
             att.check("both_admitted", eq("queue depth", q.control().depth, 2));
             q.pause(false);
             let l = tl.wait(TIMEOUT);
@@ -2063,6 +2246,7 @@ fn pair_queue(
             q.pause(true);
             let tr = submit(q, true).unwrap();
             let tl = submit(q, false).unwrap();
+            mid();
             att.check("both_admitted", eq("queue depth", q.control().depth, 2));
             q.pause(false);
             let r = tr.wait(TIMEOUT);
@@ -2093,6 +2277,7 @@ fn pair_queue(
                 // Wait until both competing threads hold admitted Tickets while
                 // the Queue writer is still paused (neither commit has begun).
                 admitted_gate.wait();
+                mid();
                 let ctrl = q.control();
                 overlap = Some((
                     ctrl.depth,
@@ -2199,12 +2384,17 @@ fn a17_append(att: &Attempt, order: Order, diff: bool) {
         ..
     } = setup(att, true);
     drop(store);
-    let (q, bounds) = open_queue(&dir);
+    let (q, bounds, gate) = open_queue(&dir);
     let text = |side: bool| if diff && side { t_prime() } else { t() };
     let tok = fx.creds.p.as_str();
-    let (res, arrived) = pair_queue(att, &q, order, |q, side| {
-        q.submit(Lane::Normal, tok, K, text(side), x())
-    });
+    let pr = park_read(att, &q, &gate, tok, &u_src);
+    let (res, arrived) = pair_queue(
+        att,
+        &q,
+        order,
+        |q, side| q.submit(Lane::Normal, tok, K, text(side), x()),
+        || finish_read(att, order, &q, &gate, &bounds, pr),
+    );
     let committed_bounds = std::mem::take(&mut *bounds.lock().unwrap());
     race_note(att, order, &res, &arrived, &committed_bounds);
     let got_bounds: Vec<(&str, &str)> = committed_bounds
@@ -2295,13 +2485,20 @@ fn a17_withdraw(att: &Attempt, order: Order) {
     } = d;
     drop(store);
 
-    let (q, bounds) = open_queue(&dir);
+    let (q, bounds, gate) = open_queue(&dir);
     let (tokens, keys, reasons) = ([fx.w1.as_str(), w2.as_str()], [W, W2], [REASON, REASON2]);
     let src = &fx.src;
-    let (res, receipt_order) = pair_queue(att, &q, order, |q, side| {
-        let i = usize::from(side);
-        q.withdraw(tokens[i], keys[i], src, 1, reasons[i])
-    });
+    let pr = park_read(att, &q, &gate, &fx.creds.p, &u_src);
+    let (res, receipt_order) = pair_queue(
+        att,
+        &q,
+        order,
+        |q, side| {
+            let i = usize::from(side);
+            q.withdraw(tokens[i], keys[i], src, 1, reasons[i])
+        },
+        || finish_read(att, order, &q, &gate, &bounds, pr),
+    );
     let committed_bounds = std::mem::take(&mut *bounds.lock().unwrap());
     race_note(att, order, &res, &receipt_order, &committed_bounds);
     let got_bounds: Vec<(&str, &str)> = committed_bounds

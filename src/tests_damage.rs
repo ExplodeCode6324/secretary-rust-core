@@ -1300,7 +1300,7 @@ fn system_damage_direct_corrupt_repair_and_queue_to_direct_wp04() {
         // First authorized nonempty read_binary page clears Recovering -> Healthy.
         let first_page = p.read_binary(&s.r.source_id, 0, 65_536).unwrap();
         assert!(
-            !first_page.bytes.is_empty() && first_page.bytes == &x()[..65_536],
+            !first_page.bytes.is_empty() && first_page.bytes == x()[..65_536],
             "{n}: nonempty binary page"
         );
         let oh_ok = g.object_health(&s.r.source_id, true).unwrap().unwrap();

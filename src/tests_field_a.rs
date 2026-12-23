@@ -325,7 +325,8 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
     let orig = fs::read(fx.path(ACTIVE)).unwrap();
 
     // f001 Domain.domain_id (7 variants)
-    let f001_cases: &[(&str, fn(&mut Map<String, Value>, &Status), bool)] = &[
+    type F001Case = (&'static str, fn(&mut Map<String, Value>, &Status), bool);
+    let f001_cases: &[F001Case] = &[
         (
             "missing",
             |m, _| {

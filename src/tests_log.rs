@@ -2034,7 +2034,7 @@ case!(
         };
         // Task reader requires prior stream grant.
         fails!(
-            store.task_reader(&creds.p, &t1, &[f.s.clone()]),
+            store.task_reader(&creds.p, &t1, std::slice::from_ref(&f.s)),
             Error::Denied
         );
         f.g.set_stream(&t1, true).unwrap();
@@ -2061,7 +2061,9 @@ case!(
             )
             .unwrap()
             .source_id;
-        let tr = store.task_reader(&creds.p, &t1, &[f.s.clone()]).unwrap();
+        let tr = store
+            .task_reader(&creds.p, &t1, std::slice::from_ref(&f.s))
+            .unwrap();
         same!(
             "own task source",
             tr.read(&ts1, 0, 64).unwrap().bytes,
@@ -2095,7 +2097,7 @@ case!(
         // Revoking the Task grant denies both the task source and the Main event depending on it.
         f.g.set_stream(&task(), false).unwrap();
         fails!(
-            store.task_reader(&creds.p, &task(), &[f.s.clone()]),
+            store.task_reader(&creds.p, &task(), std::slice::from_ref(&f.s)),
             Error::Denied
         );
         fails!(f.p.read(&ts, 0, 16), Error::Denied);
@@ -2135,7 +2137,7 @@ case!(
         // A granted TaskReader can never read a System source.
         f.g.set_stream(&task(), true).unwrap();
         let tr = store
-            .task_reader(&creds.p, &task(), &[f.s.clone()])
+            .task_reader(&creds.p, &task(), std::slice::from_ref(&f.s))
             .unwrap();
         fails!(tr.read(&ss, 0, 64), Error::Denied);
         f.g.set_stream(&Stream::System, false).unwrap();
@@ -3271,7 +3273,7 @@ fn attributed(r: &Run, author: Author) {
             &creds.p,
             "attributed",
             &[Entry {
-                author: author.clone(),
+                author,
                 ..Entry::main(text)
             }],
         )

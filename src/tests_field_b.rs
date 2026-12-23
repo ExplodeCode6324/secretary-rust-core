@@ -1306,7 +1306,7 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
         )
         .unwrap();
     let tr = store
-        .task_reader(&fx.creds.p, &task_s, &[r1.source_id.clone()])
+        .task_reader(&fx.creds.p, &task_s, std::slice::from_ref(&r1.source_id))
         .unwrap();
     assert_eq!(tr.read(&r1.source_id, 0, 16).unwrap().bytes, b"same-body");
     assert_eq!(tr.read(&r_tk.source_id, 0, 16).unwrap().bytes, b"task-body");
@@ -1317,7 +1317,11 @@ fn t01_04_tx_cut_f057_f064_source_c_normal_wp04() {
     );
     assert_eq!(
         store
-            .task_reader(&fx.creds.p, &task_s, &[r_foreign.source_id.clone()])
+            .task_reader(
+                &fx.creds.p,
+                &task_s,
+                std::slice::from_ref(&r_foreign.source_id)
+            )
             .err(),
         Some(Error::Denied)
     );
@@ -2279,7 +2283,7 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
     assert!(page20.done && page20.next.is_none());
     assert_eq!(page20.coverage.len(), 20);
     assert!(page20.gaps.is_empty());
-    log::verify_pages(&[page20.clone()]).unwrap();
+    log::verify_pages(std::slice::from_ref(&page20)).unwrap();
 
     // Add 21st member -> 2 pages (20 + 1).
     let r21 = p.append("p21", "item-21", None).unwrap();
@@ -2361,7 +2365,8 @@ fn t12_02_broken_page_f081_f087_page_c_normal_wp04() {
         ord_pg.gaps,
         vec![receipts[1].source_id.clone(), receipts[2].source_id.clone()]
     );
-    p.verify_manifest_pages(&ord_mf, &[ord_pg.clone()]).unwrap();
+    p.verify_manifest_pages(&ord_mf, std::slice::from_ref(&ord_pg))
+        .unwrap();
 
     let o_r = op.append("op1", "foreign", None).unwrap();
     let o_pg = op.list(&Filter::default(), 1, None).unwrap();

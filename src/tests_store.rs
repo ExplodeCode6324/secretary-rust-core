@@ -1569,7 +1569,7 @@ row! {
             dependencies: vec![good_span.clone()],
             ..Entry::main(derived_text)
         };
-        let r2 = store.append_events(&fx.creds.p, C2, &[good.clone()]).unwrap();
+        let r2 = store.append_events(&fx.creds.p, C2, std::slice::from_ref(&good)).unwrap();
         let sites = take(&tr);
         assert_eq!(
             sites.iter().filter(|s| s.as_str() == "before_commit@c2").count(),
@@ -2380,8 +2380,8 @@ row! {
         let reader_dir = fx.dir.clone();
         let reader = std::thread::spawn(move || {
             let sent = Cell::new(false);
-            let wait_out: Rc<Cell<Option<(Result<u64, mpsc::RecvTimeoutError>, Instant)>>> =
-                Rc::new(Cell::new(None));
+            type WaitOut = Option<(Result<u64, mpsc::RecvTimeoutError>, Instant)>;
+            let wait_out: Rc<Cell<WaitOut>> = Rc::new(Cell::new(None));
             let wait_obs = Rc::clone(&wait_out);
             probe::observe(move |stage| {
                 if stage == "snapshot_read" && !sent.get() {
@@ -2992,10 +2992,10 @@ fn direct_retire_stderr(n: &str, stage: &'static str) {
     let (ipc_tx, ipc_rx) = mpsc::channel();
     let out_thread = std::thread::spawn(move || {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if let Some(i) = line.find(STDERR_IPC) {
-                if let Ok(v) = serde_json::from_str::<Value>(&line[i + STDERR_IPC.len()..]) {
-                    let _ = ipc_tx.send(v);
-                }
+            if let Some(i) = line.find(STDERR_IPC)
+                && let Ok(v) = serde_json::from_str::<Value>(&line[i + STDERR_IPC.len()..])
+            {
+                let _ = ipc_tx.send(v);
             }
         }
     });
@@ -3489,10 +3489,10 @@ fn stderr_blocked_pipe_does_not_block_store_trace_or_queue_stop() {
     let (ipc_tx, ipc_rx) = mpsc::channel();
     let out_thread = std::thread::spawn(move || {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if let Some(i) = line.find(STDERR_IPC) {
-                if let Ok(v) = serde_json::from_str::<Value>(&line[i + STDERR_IPC.len()..]) {
-                    let _ = ipc_tx.send(v);
-                }
+            if let Some(i) = line.find(STDERR_IPC)
+                && let Ok(v) = serde_json::from_str::<Value>(&line[i + STDERR_IPC.len()..])
+            {
+                let _ = ipc_tx.send(v);
             }
         }
     });
