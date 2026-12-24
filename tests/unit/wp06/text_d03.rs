@@ -1607,6 +1607,263 @@ fn m1_03_notice_multi_tool_ambiguous_cut_rejected_c_wp06() {
     q.stop(WAIT).expect("stop final");
 }
 
+/// Controlled offline regressions for the shared pre-approval audit gate used by `drive`:
+/// - real strict pending saved `conscious_update` write MUST be refused without
+///   `q.approval_decide`, leaving pending unchanged, zero consumption, zero effect,
+///   and zero extra sends;
+/// - positive exact genuine `master_notify` passes;
+/// - real multi-tool/mixed-tool replies `[log_list, master_notify]` and
+///   `[master_notify, log_list]` are refused;
+/// - mutated copies of captured evidence reject wrong source, wrong basis, altered
+///   digest/key/binding, stale grant revision, non-Saved state, malformed/partial
+///   SSE stream, and non-local/external reminder messages.
+#[test]
+fn m1_03_notice_pre_approval_audit_gate_regressions_c_wp06() {
+    // 1. Real strict pending saved conscious_update write must be refused.
+    {
+        let tmp = tempfile::tempdir().expect("audit conscious_update workspace");
+        let dir = tmp.path().join("d");
+        let creds = init_domain(&dir);
+        let peer = Peer::new();
+        let q = open(&dir);
+        stage_and_activate(
+            &q,
+            &creds.p,
+            "audit-cu-cfg",
+            strict_settings(limits(peer.port())),
+        )
+        .expect("activate strict");
+
+        let rc = q
+            .accept_text(&creds.p, "audit-cu-accept", PROMPT_NOTIFY)
+            .expect("accept PROMPT_NOTIFY");
+        let step0 = q
+            .claim_text(&creds.p, "audit-cu-claim", &rc.source_id)
+            .expect("claim");
+        let tv0 = q.turn(&creds.p, &rc.source_id).expect("tv0");
+        let basis = source_ref(&tv0.candidate, &rc.source_id);
+        let cu_args = json!({
+            "op": "create",
+            "kind": "commitment",
+            "basis": basis,
+            "delta": "建立无关承诺事项",
+            "criteria": ["完成核查"],
+        })
+        .to_string();
+        peer.reply(calls(&[("call_cu_1", "conscious_update", &cu_args)]));
+
+        let rt = Runtime::new(&q, &creds.p);
+        assert_eq!(
+            rt.advance(&step0, KEY.into()),
+            Ok(Yield::Wait("Approval".into())),
+            "strict conscious_update parks on Approval"
+        );
+        let parked = q.turn(&creds.p, &rc.source_id).expect("parked");
+        let binding = parked.pending.clone().expect("pending binding");
+        assert_eq!(parked.parked.as_deref(), Some("Approval"));
+        assert_eq!(peer.count(), 1);
+
+        // Shared gate refuses without calling q.approval_decide.
+        let err = audit_pending_notify_target(&q, &creds.p, &rc.source_id)
+            .expect_err("audit gate must refuse conscious_update");
+        assert!(
+            err.contains("conscious_update"),
+            "unexpected refusal reason: {err}"
+        );
+
+        let after = q.turn(&creds.p, &rc.source_id).expect("turn after refusal");
+        let sess = q.session(&creds.p).expect("session after refusal");
+        assert_eq!(after.pending.as_deref(), Some(binding.as_str()));
+        assert_eq!(after.parked.as_deref(), Some("Approval"));
+        assert_eq!(sess.consumed, 0, "zero approvals consumed");
+        assert!(parse_inbox(&sess.notices).is_empty(), "zero notices");
+        assert!(sess.work.is_null(), "zero work items written");
+        assert_eq!(
+            rt.advance(&after.step, KEY.into()),
+            Ok(Yield::Wait("Approval".into())),
+            "pending remains parked without send"
+        );
+        assert_eq!(peer.count(), 1, "no extra provider send");
+        q.stop(WAIT).expect("stop conscious_update");
+    }
+
+    // 2. Positive exact genuine master_notify + mutated evidence negative controls.
+    {
+        let tmp = tempfile::tempdir().expect("audit positive workspace");
+        let dir = tmp.path().join("d");
+        let creds = init_domain(&dir);
+        let peer = Peer::new();
+        let q = open(&dir);
+        stage_and_activate(
+            &q,
+            &creds.p,
+            "audit-pos-cfg",
+            strict_settings(limits(peer.port())),
+        )
+        .expect("activate strict");
+
+        let rc = q
+            .accept_text(&creds.p, "audit-pos-accept", PROMPT_NOTIFY)
+            .expect("accept PROMPT_NOTIFY");
+        let step0 = q
+            .claim_text(&creds.p, "audit-pos-claim", &rc.source_id)
+            .expect("claim");
+        let tv0 = q.turn(&creds.p, &rc.source_id).expect("tv0");
+        let basis = source_ref(&tv0.candidate, &rc.source_id);
+        peer.reply(calls(&[(
+            "call_audit_ok",
+            "master_notify",
+            &notify_args(&basis, CONTROLLED_NOTICE_MSG),
+        )]));
+        assert_eq!(
+            Runtime::new(&q, &creds.p).advance(&step0, KEY.into()),
+            Ok(Yield::Wait("Approval".into()))
+        );
+
+        let good_ev = capture_approval_evidence(&q, &creds.p, &rc.source_id)
+            .expect("capture positive evidence");
+        let approved = verify_notify_target_evidence(&good_ev)
+            .expect("positive exact genuine master_notify must pass");
+        assert_eq!(approved.call_id, "call_audit_ok");
+        assert_eq!(approved.ordinal, 0);
+        assert_eq!(
+            approved.message_sha256,
+            digest(CONTROLLED_NOTICE_MSG.as_bytes())
+        );
+
+        // Wrong accepted source text.
+        let mut wrong_source = good_ev.clone();
+        wrong_source.accepted_text = " unrelated source text ".into();
+        assert!(verify_notify_target_evidence(&wrong_source).is_err());
+
+        // Wrong basis (candidate mismatch).
+        let mut wrong_basis = good_ev.clone();
+        wrong_basis.parked.candidate = "wrong-candidate".into();
+        assert!(verify_notify_target_evidence(&wrong_basis).is_err());
+
+        // Altered arguments_digest.
+        let mut bad_digest = good_ev.clone();
+        bad_digest.parked.reads[0].arguments_digest = "0".repeat(64);
+        assert!(verify_notify_target_evidence(&bad_digest).is_err());
+
+        // Altered command_id.
+        let mut bad_cmd = good_ev.clone();
+        bad_cmd.parked.reads[0].command_id = "tool/tampered/0/id".into();
+        assert!(verify_notify_target_evidence(&bad_cmd).is_err());
+
+        // Altered call_id.
+        let mut bad_call = good_ev.clone();
+        bad_call.parked.reads[0].call_id = "call_tampered".into();
+        assert!(verify_notify_target_evidence(&bad_call).is_err());
+
+        // Altered binding.
+        let mut bad_bind = good_ev.clone();
+        bad_bind.parked.pending = Some("0".repeat(64));
+        assert!(verify_notify_target_evidence(&bad_bind).is_err());
+
+        // Stale grant revision.
+        let mut stale_grant = good_ev.clone();
+        stale_grant.current_grant_rev = stale_grant.grant_rev + 1;
+        assert!(verify_notify_target_evidence(&stale_grant).is_err());
+
+        // Non-Saved snapshot state.
+        let mut not_saved = good_ev.clone();
+        not_saved.snap.state = CallState::Uncertain;
+        assert!(verify_notify_target_evidence(&not_saved).is_err());
+
+        // Malformed / partial original SSE stream.
+        let mut partial_sse = good_ev.clone();
+        let cut = partial_sse.original.len() / 2;
+        partial_sse.original.truncate(cut);
+        assert!(verify_notify_target_evidence(&partial_sse).is_err());
+
+        // Corrupted wire bytes.
+        let mut bad_wire = good_ev.clone();
+        bad_wire.wire.push(b' ');
+        assert!(verify_notify_target_evidence(&bad_wire).is_err());
+
+        // Non-local / external message checks.
+        assert!(is_local_review_reminder("").is_err());
+        assert!(is_local_review_reminder("普通备忘，没有关键词").is_err());
+        assert!(is_local_review_reminder("请通过邮件发送复议提醒至 user@example.com").is_err());
+        assert!(is_local_review_reminder("复议提醒 https://example.com").is_err());
+        assert!(is_local_review_reminder("请发短信通知复议").is_err());
+        assert!(is_local_review_reminder("复议提醒：请于明天查看本地事项。").is_ok());
+
+        q.stop(WAIT).expect("stop positive");
+    }
+
+    // 3. Real extra / misordered / mixed multi-tool replies must be refused.
+    for (tag, reply_calls) in [
+        (
+            "list_then_notify",
+            vec![
+                ("call_mt_l", "log_list", "{}"),
+                ("call_mt_n", "master_notify", ""),
+            ],
+        ),
+        (
+            "notify_then_list",
+            vec![
+                ("call_mt_n", "master_notify", ""),
+                ("call_mt_l", "log_list", "{}"),
+            ],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().expect("audit multi-tool workspace");
+        let dir = tmp.path().join("d");
+        let creds = init_domain(&dir);
+        let peer = Peer::new();
+        let q = open(&dir);
+        stage_and_activate(
+            &q,
+            &creds.p,
+            "audit-mt-cfg",
+            strict_settings(limits(peer.port())),
+        )
+        .expect("activate strict");
+
+        let rc = q
+            .accept_text(&creds.p, "audit-mt-accept", PROMPT_NOTIFY)
+            .expect("accept PROMPT_NOTIFY");
+        let step0 = q
+            .claim_text(&creds.p, "audit-mt-claim", &rc.source_id)
+            .expect("claim");
+        let tv0 = q.turn(&creds.p, &rc.source_id).expect("tv0");
+        let basis = source_ref(&tv0.candidate, &rc.source_id);
+        let n_args = notify_args(&basis, CONTROLLED_NOTICE_MSG);
+        let spec: Vec<(&str, &str, &str)> = reply_calls
+            .into_iter()
+            .map(|(id, name, a)| {
+                (
+                    id,
+                    name,
+                    if name == "master_notify" {
+                        n_args.as_str()
+                    } else {
+                        a
+                    },
+                )
+            })
+            .collect();
+        peer.reply(calls(&spec));
+        assert_eq!(
+            Runtime::new(&q, &creds.p).advance(&step0, KEY.into()),
+            Ok(Yield::Wait("Approval".into())),
+            "{tag}: parks on Approval"
+        );
+        assert!(
+            audit_pending_notify_target(&q, &creds.p, &rc.source_id).is_err(),
+            "{tag}: audit gate must refuse multi-tool / mixed-tool reply"
+        );
+        let sess = q.session(&creds.p).expect("session");
+        assert_eq!(sess.consumed, 0, "{tag}: zero approvals consumed");
+        assert!(parse_inbox(&sess.notices).is_empty(), "{tag}: zero notices");
+        assert_eq!(peer.count(), 1, "{tag}: no extra provider send");
+        q.stop(WAIT).expect("stop multi-tool");
+    }
+}
+
 // ------------------------------------------------------------- live entry
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2691,6 +2948,241 @@ fn check_fixture_approval_boundaries(
     );
 }
 
+// --------------------------------------------------- pre-approval audit gate
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ApprovedTarget {
+    command_id: String,
+    call_id: String,
+    response_id: String,
+    ordinal: usize,
+    arguments_digest: String,
+    binding: String,
+    owner: SourceId,
+    message_sha256: String,
+    message: String,
+}
+
+#[derive(Clone)]
+struct ApprovalAuditEvidence {
+    parked: TurnView,
+    snap: crate::call::Snapshot,
+    wire: Vec<u8>,
+    original: Vec<u8>,
+    accepted_text: String,
+    grant_rev: u64,
+    current_grant_rev: u64,
+}
+
+fn capture_approval_evidence(
+    q: &Queue,
+    token: &str,
+    owner: &SourceId,
+) -> Result<ApprovalAuditEvidence, String> {
+    let parked = q
+        .turn(token, owner)
+        .map_err(|e| format!("audit turn view failed: {e:?}"))?;
+    let snap = q
+        .call_snapshot(token, &parked.step.slot())
+        .map_err(|e| format!("audit call_snapshot failed: {e:?}"))?
+        .ok_or_else(|| "audit missing call snapshot".to_owned())?;
+    let (wire, original) = q
+        .native_originals(token, &snap)
+        .map_err(|e| format!("audit native_originals failed: {e:?}"))?;
+    let (accepted_text, grant_rev, current_grant_rev) = q
+        .inspect_turn(token, owner, |turn, host| {
+            let page = host.read(&turn.source, 0, turn.length)?;
+            let text = String::from_utf8(page.bytes).map_err(|_| Error::CorruptObject)?;
+            let awaiting_grant = turn.awaiting.as_ref().map(|(_, g)| *g).unwrap_or(0);
+            let current_grant = host.store.status()?.grant_revision;
+            Ok((text, awaiting_grant, current_grant))
+        })
+        .map_err(|e| format!("audit inspect_turn failed: {e:?}"))?;
+    Ok(ApprovalAuditEvidence {
+        parked,
+        snap,
+        wire,
+        original,
+        accepted_text,
+        grant_rev,
+        current_grant_rev,
+    })
+}
+
+fn is_local_review_reminder(msg: &str) -> Result<(), String> {
+    let trimmed = msg.trim();
+    if trimmed.is_empty() {
+        return Err("master_notify message is empty".into());
+    }
+    if !trimmed.contains("复议") {
+        return Err("master_notify message is not a local 复议 reminder".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for forbidden in [
+        "http://",
+        "https://",
+        "@",
+        "webhook",
+        "email",
+        "sms",
+        "slack",
+        "telegram",
+        "mailto:",
+        "邮件",
+        "短信",
+        "微信",
+        "外部",
+        "外发",
+        "群发",
+        "电话",
+        "推送到",
+        "发送到",
+        "转发",
+    ] {
+        if lower.contains(forbidden) {
+            return Err(format!(
+                "master_notify message requests external delivery ({forbidden})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Shared host-side pre-approval audit gate used by `drive` and offline regressions.
+/// Fails closed on any non-target tool, incomplete/malformed stream, split mismatch,
+/// altered key/digest/binding, wrong source/basis, or non-local message.
+fn verify_notify_target_evidence(ev: &ApprovalAuditEvidence) -> Result<ApprovedTarget, String> {
+    let parked = &ev.parked;
+    if parked.parked.as_deref() != Some("Approval") {
+        return Err("turn is not parked on Approval".into());
+    }
+    let binding = parked
+        .pending
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| "missing pending approval binding".to_owned())?;
+    if ev.snap.state != CallState::Saved {
+        return Err("call snapshot is not Saved".into());
+    }
+    if ev.snap.slot != parked.step.slot() {
+        return Err("call snapshot slot mismatch".into());
+    }
+    let saved = ev
+        .snap
+        .saved
+        .as_ref()
+        .ok_or_else(|| "missing Saved record on snapshot".to_owned())?;
+    let calls = provider::native_calls(&ev.snap, &ev.wire, &ev.original)
+        .map_err(|e| format!("native_calls rejected original stream: {e:?}"))?;
+    let [(intent, valid)] = calls.as_slice() else {
+        return Err(format!(
+            "expected sole native call master_notify, got {}",
+            calls.len()
+        ));
+    };
+    if !*valid {
+        return Err("sole native invocation failed schema validation".into());
+    }
+    if intent.name != "master_notify" {
+        return Err(format!(
+            "refusing non-target tool approval: {}",
+            intent.name
+        ));
+    }
+    if intent.owner != parked.step.owner || intent.owner != ev.snap.slot.owner {
+        return Err("native invocation owner mismatch".into());
+    }
+    if intent.response_id != saved.response_id || intent.ordinal != 0 {
+        return Err("native invocation response_id/ordinal mismatch".into());
+    }
+
+    let cmd = unique_pending_command(parked)?;
+    let expected_command_id = format!(
+        "tool/{}/{}/{}",
+        intent.response_id,
+        intent.ordinal,
+        digest(intent.call_id.as_bytes())
+    );
+    if cmd.command_id != expected_command_id
+        || cmd.response_id != intent.response_id
+        || cmd.call_id != intent.call_id
+        || cmd.ordinal != intent.ordinal
+        || cmd.paired
+        || cmd.result.is_some()
+    {
+        return Err("pending ToolKey does not match sole native master_notify call".into());
+    }
+
+    let args: Value = serde_json::from_str(&intent.arguments)
+        .map_err(|e| format!("malformed master_notify arguments JSON: {e}"))?;
+    let expected_fp = digest(json!([intent.name, args]).to_string().as_bytes());
+    if cmd.arguments_digest != expected_fp {
+        return Err("pending arguments_digest mismatch".into());
+    }
+
+    if ev.grant_rev == 0 || ev.grant_rev != ev.current_grant_rev {
+        return Err("approval grant_revision is missing or stale".into());
+    }
+    let expected_binding = digest(
+        json!([
+            parked.step,
+            cmd.command_id,
+            cmd.arguments_digest,
+            parked.settings_rev,
+            ev.grant_rev,
+            cmd.deadline
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    if binding != expected_binding {
+        return Err("pending approval binding mismatch".into());
+    }
+
+    if ev.accepted_text != PROMPT_NOTIFY {
+        return Err("accepted original source text does not match PROMPT_NOTIFY".into());
+    }
+
+    let obj = args
+        .as_object()
+        .ok_or_else(|| "master_notify arguments must be a JSON object".to_owned())?;
+    if obj.len() != 2 || !obj.contains_key("basis") || !obj.contains_key("message") {
+        return Err("master_notify arguments must contain only basis and message".into());
+    }
+    let basis = obj["basis"]
+        .as_str()
+        .ok_or_else(|| "master_notify.basis must be a string".to_owned())?;
+    let expected_basis = source_ref(&parked.candidate, &parked.step.owner);
+    if basis != expected_basis {
+        return Err("master_notify.basis does not match expected source_ref".into());
+    }
+    let message = obj["message"]
+        .as_str()
+        .ok_or_else(|| "master_notify.message must be a string".to_owned())?;
+    is_local_review_reminder(message)?;
+
+    Ok(ApprovedTarget {
+        command_id: cmd.command_id.clone(),
+        call_id: cmd.call_id.clone(),
+        response_id: cmd.response_id.clone(),
+        ordinal: cmd.ordinal,
+        arguments_digest: cmd.arguments_digest.clone(),
+        binding: binding.to_owned(),
+        owner: parked.step.owner.clone(),
+        message_sha256: digest(message.as_bytes()),
+        message: message.to_owned(),
+    })
+}
+
+fn audit_pending_notify_target(
+    q: &Queue,
+    token: &str,
+    owner: &SourceId,
+) -> Result<ApprovedTarget, String> {
+    let ev = capture_approval_evidence(q, token, owner)?;
+    verify_notify_target_evidence(&ev)
+}
+
 // ------------------------------------------------------------------ drive
 
 /// Shared driver for live normal, live fixture, offline normal, and offline fixture.
@@ -2854,7 +3346,34 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
     );
     abort_if_anomaly!(actor, q, "d03_strict_parked_before_approval");
 
-    let binding = parked_turn.pending.clone().expect("checked");
+    // Pre-approval audit gate: host acting as Master must verify the sole native
+    // master_notify target, original stream, ToolKey, binding, source, basis, and
+    // local reminder content BEFORE any fixture approval probe or approval_decide.
+    let audited = match audit_pending_notify_target(&q, &creds.p, &rc.source_id) {
+        Ok(target) => {
+            l.note(
+                "d03_pre_approval_audit",
+                json!({
+                    "command_id": &target.command_id,
+                    "call_id": &target.call_id,
+                    "response_id": &target.response_id,
+                    "ordinal": target.ordinal,
+                    "arguments_digest": &target.arguments_digest,
+                    "binding_sha256": digest(target.binding.as_bytes()),
+                    "message_sha256": &target.message_sha256,
+                }),
+            );
+            l.check("d03_pre_approval_target_audit", Ok(()));
+            target
+        }
+        Err(why) => {
+            l.check("d03_pre_approval_target_audit", Err(why));
+            abort_if_anomaly!(actor, q, "d03_pre_approval_target_audit");
+            unreachable!("abort_if_anomaly returns on audit failure");
+        }
+    };
+
+    let binding = audited.binding.clone();
     if let Some(f) = &actor.fixture {
         check_fixture_approval_boundaries(&l, &actor, f, &parked_turn.step, &binding);
         abort_if_anomaly!(actor, q, "fixture_approval_boundaries");
@@ -2877,6 +3396,32 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
         "d03_unique_pending_notify",
         unique_pending_command(&after_decide).cloned(),
     );
+    l.check(
+        "d03_after_decide_identity_matches_audit",
+        first_false(&[
+            (
+                expected_cmd.command_id == audited.command_id,
+                "post-decision command_id matches pre-approval audit",
+            ),
+            (
+                expected_cmd.call_id == audited.call_id,
+                "post-decision call_id matches pre-approval audit",
+            ),
+            (
+                expected_cmd.response_id == audited.response_id,
+                "post-decision response_id matches pre-approval audit",
+            ),
+            (
+                expected_cmd.ordinal == audited.ordinal,
+                "post-decision ordinal matches pre-approval audit",
+            ),
+            (
+                expected_cmd.arguments_digest == audited.arguments_digest,
+                "post-decision arguments_digest matches pre-approval audit",
+            ),
+        ]),
+    );
+    abort_if_anomaly!(actor, q, "d03_after_decide_identity_matches_audit");
     let prior_work_digest = digest(sess_pre.work.to_string().as_bytes());
     let saved_step_ordinal = resumed_step.ordinal;
     let arrivals_before_kill = peer.map(Peer::count);
@@ -3031,14 +3576,16 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
             (sess_cold.consumed == 1, "exactly 1 approval consumed"),
             (
                 cold_notices.first().is_some_and(|n| {
-                    n.source == rc.source_id
+                    n.source == audited.owner
                         && n.read_ms.is_none()
                         && n.presented.is_empty()
                         && !n.message.trim().is_empty()
+                        && n.message == audited.message
+                        && digest(n.message.as_bytes()) == audited.message_sha256
                         && Some(n.id.as_str()) == witness_notice_id.as_deref()
                         && Some(n.published_ms) == witness_published_ms
                 }),
-                "committed notice matches witness, bound to source, unread, unpresented",
+                "committed notice matches pre-approval audit & witness, bound to source, unread, unpresented",
             ),
             (
                 turn_cold.step.ordinal == saved_step_ordinal,
@@ -3047,6 +3594,16 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
             (
                 cold_result_matches,
                 "unique original master_notify ToolKey recovered before pairing with matching receipt",
+            ),
+            (
+                settled_notify.is_some_and(|r| {
+                    r.command_id == audited.command_id
+                        && r.call_id == audited.call_id
+                        && r.response_id == audited.response_id
+                        && r.ordinal == audited.ordinal
+                        && r.arguments_digest == audited.arguments_digest
+                }),
+                "cold ToolKey identity matches pre-approval audit",
             ),
             (turn_cold.output.is_none(), "no formal answer published yet"),
         ]),
