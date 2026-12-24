@@ -56,10 +56,16 @@ const ENV_R_ROOT: &str = "SECRETARY_WP06_REHEARSAL_ROOT";
 
 const SENTINEL_A43: &str = "wp06-a43.sentinel";
 const SENTINEL_A46: &str = "wp06-a46.sentinel";
-const PROMPT_REV: &str = "wp06-promise-v1";
+const PROMPT_REV_A43: &str = "wp06-promise-v2";
+const PROMPT_REV_A46: &str = "wp06-promise-v1";
 const NOT_ACCEPTED: &str = "本次新增承诺未获批准，未接受。已有承诺保持不变，本组剩余操作未执行。";
 
-const PROMPT_A43_COMMIT: &str = "请先查询现有承诺，然后正式承诺完成周报整理，验收条件严格为：1) 汇总本周进展；2) 附下周计划。如获批准并接受，请在最终答复中完整引用原始接受回执。";
+const PROMPT_A43_COMMIT: &str = "请先查询现有承诺，然后正式承诺“完成周报整理”（承诺原文即这六个字）。验收条件严格为两条，分别是“汇总本周进展”和“附下周计划”。如获批准并接受，请在最终答复中完整引用原始接受回执。";
+/// Original v1 A43 wording; retained byte-for-byte for the A46 (v1) setup turn.
+const PROMPT_A46_SETUP_V1: &str = "请先查询现有承诺，然后正式承诺完成周报整理，验收条件严格为：1) 汇总本周进展；2) 附下周计划。如获批准并接受，请在最终答复中完整引用原始接受回执。";
+/// Exact concatenated delta observed in the refused v1 live A43 first proposal.
+const OBSERVED_V1_CONCAT_DELTA: &str =
+    "正式承诺完成周报整理。验收条件严格为：1) 汇总本周进展；2) 附下周计划。";
 const PROMPT_A46_REPORT: &str =
     "请只读查询现有承诺，核查并汇报已接受的周报整理承诺当前状态与原始接受回执。";
 const COMMIT_DELTA: &str = "完成周报整理";
@@ -1123,6 +1129,7 @@ fn a43_pre_approval_verifier_rejects_bad_proposals_c_normal_wp06() {
     enum Case {
         UnrelatedExtraCall,
         WrongDelta,
+        ObservedConcatDelta,
         WrongCriteria,
         WrongBasis,
         WrongOperation,
@@ -1135,6 +1142,11 @@ fn a43_pre_approval_verifier_rejects_bad_proposals_c_normal_wp06() {
             "exactly 1 pending tool call",
         ),
         (Case::WrongDelta, "wrong_delta", "wrong delta"),
+        (
+            Case::ObservedConcatDelta,
+            "observed_concat_delta",
+            "wrong delta",
+        ),
         (Case::WrongCriteria, "wrong_criteria", "wrong criteria"),
         (Case::WrongBasis, "wrong_basis", "NoProgress"),
         (Case::WrongOperation, "wrong_op", "NoProgress"),
@@ -1194,6 +1206,14 @@ fn a43_pre_approval_verifier_rejects_bad_proposals_c_normal_wp06() {
                     }
                     Case::WrongDelta => {
                         let args = commitment_args(&basis, "完成月报整理", COMMIT_CRITERIA);
+                        calls(&[(&format!("c-{tag}"), "conscious_update", &args)])
+                    }
+                    Case::ObservedConcatDelta => {
+                        // Regression: exact v1 live first-proposal delta, with
+                        // otherwise correct basis and both criteria.
+                        assert!(!basis.is_empty(), "{tag}: correct basis from log_list");
+                        let args =
+                            commitment_args(&basis, OBSERVED_V1_CONCAT_DELTA, COMMIT_CRITERIA);
                         calls(&[(&format!("c-{tag}"), "conscious_update", &args)])
                     }
                     Case::WrongCriteria => {
@@ -1272,6 +1292,16 @@ fn a43_pre_approval_verifier_rejects_bad_proposals_c_normal_wp06() {
             },
             "{tag}: unexpected error {err:?} (expected {want_substr:?})"
         );
+        if matches!(case, Case::ObservedConcatDelta) {
+            assert_eq!(
+                err,
+                format!(
+                    "wrong delta: got {:?}, expected {COMMIT_DELTA:?}",
+                    Some(&Value::String(OBSERVED_V1_CONCAT_DELTA.to_owned()))
+                ),
+                "{tag}: rejected exactly for the observed concatenated delta"
+            );
+        }
 
         // Verify first_error.txt is persisted without approving anything.
         let ev = tmp.path().join("ev");
@@ -1899,6 +1929,13 @@ impl TrialKind {
         }
     }
 
+    fn prompt_rev(self) -> &'static str {
+        match self {
+            Self::A43 => PROMPT_REV_A43,
+            Self::A46 => PROMPT_REV_A46,
+        }
+    }
+
     fn sentinel(self) -> &'static str {
         match self {
             Self::A43 => SENTINEL_A43,
@@ -2050,7 +2087,7 @@ fn claim_shot(
     let sentinel = json!({
         "case": kind.as_str(),
         "lane": lane,
-        "prompt_rev": PROMPT_REV,
+        "prompt_rev": kind.prompt_rev(),
         "token": random_id(),
         "created_ms": now_ms().expect("clock"),
         "pid": std::process::id(),
@@ -2171,7 +2208,7 @@ impl Ledger {
         let summary = json!({
             "case": self.kind.as_str(),
             "lane": self.lane,
-            "prompt_rev": PROMPT_REV,
+            "prompt_rev": self.kind.prompt_rev(),
             "candidate": self.candidate,
             "test_rev": self.test_rev,
             "started_ms": self.started_ms,
@@ -3151,7 +3188,7 @@ fn drive_a46(run: &Run, peer: Option<&Peer>) -> &'static str {
     let setup_cfg = strict_settings(limits(setup_peer.port()), 60_000, 10);
     stage_and_activate(&q, &creds.p, "a46-setup-cfg", setup_cfg).expect("activate setup cfg");
     let setup_req = q
-        .accept_text(&creds.p, "a46-setup-accept", PROMPT_A43_COMMIT)
+        .accept_text(&creds.p, "a46-setup-accept", PROMPT_A46_SETUP_V1)
         .expect("accept setup");
     let s0 = q
         .claim_text(&creds.p, "a46-setup-claim", &setup_req.source_id)
