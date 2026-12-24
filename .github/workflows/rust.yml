@@ -113,6 +113,9 @@ jobs:
                           tests_wp06::text_unknown::revision_d2_remote_413_replanned_unsent_cancel_c_normal_wp06 \
                           tests_wp06::text_unknown::revision_d2_remote_413_request_shrink_replan_formal_answer_c_normal_wp06 \
                           tests_wp06::text_unknown::revision_d2_remote_413_window_growth_replan_formal_answer_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_f1_late_stream_after_abandon_no_retirement_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_f1_lookup_saved_review_proof_corruption_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_f1_lookup_stream_saved_retires_once_and_resumes_c_normal_wp06 \
                           tests_wp06::text_prefix::t02_14_trusted_position_a14_probe_gate_mismatched_model_fails_c_normal_wp06; do
             grep -Fxq "$required: test" "$RUNNER_TEMP/lib-tests"
           done

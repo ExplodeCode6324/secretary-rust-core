@@ -2,7 +2,7 @@
 
 [English](record.en.md) · [#16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16) · [方案](plan.zh-CN.md) · [测试预期](cases.zh-CN.md) · [复核流程](../../../workflows/review.md)
 
-**2026-12-24 · Master 已批准按 `b9b061b` 实施及开展计划内 OpenCode `deepseek-v4.1-flash` 实试。** 本地 agy 的 `PASS_PENDING_CI` 仅覆盖方案与测试规格。a51 在 `d61d638` 首演通过。S2 两种配置在 `2721765` 实试通过。S3 在 `f41bf44` 通过调度和隔离验收，答复质量有缺口。S4 两种配置均在 `61d0952` 实试通过。S5 首次承诺与已有承诺汇报在 `db77e9b` 实试通过。`6b2d44a` 本地离线通过，16 个实发入口中 14 个程序通过，a43 同版复验与 a13 末对失败。只改承诺测试后，`5567978` 的 a43 v2 通过。实发请求、门禁与答复质量分项记录。见[关键判定与证据边界](coverage.zh-CN.md)。[PR #31](https://github.com/ExplodeCode6324/secretary-rust-core/pull/31) 首轮候选 `ef44ed4` 复核 `CHANGES_REQUIRED`，Ubuntu CI 失败，macOS 取消。整改、复验和后续提交见文末与 PR。
+**2026-12-24 · Master 已批准按 `b9b061b` 实施及开展计划内 OpenCode `deepseek-v4.1-flash` 实试。** 本地 agy 的 `PASS_PENDING_CI` 仅覆盖方案与测试规格。a51 在 `d61d638` 首演通过。S2 两种配置在 `2721765` 实试通过。S3 在 `f41bf44` 通过调度和隔离验收，答复质量有缺口。S4 两种配置均在 `61d0952` 实试通过。S5 首次承诺与已有承诺汇报在 `db77e9b` 实试通过。`6b2d44a` 本地离线通过，16 个实发入口中 14 个程序通过，a43 同版复验与 a13 末对失败。只改承诺测试后，`5567978` 的 a43 v2 通过。实发请求、门禁与答复质量分项记录。见[关键判定与证据边界](coverage.zh-CN.md)。[PR #31](https://github.com/ExplodeCode6324/secretary-rust-core/pull/31) 首轮候选 `ef44ed4` 复核 `CHANGES_REQUIRED`，Ubuntu CI 失败，macOS 取消。第二轮候选 `4b9e24d` 双平台 CI 通过，独立复核要求修复 F1。整改与复验见文末和 PR。
 
 ## 送审与核对
 
@@ -317,7 +317,7 @@ Codex 子代理改生产代码，独立 Claude Code 测试作者按预期补受�
 
 | 项 | 触发与处置 |
 |---|---|
-| D1 · `src/sqlite/call.rs:997` | 索引 `finish` 也包含审核与失败，原实现提前淘汰历史且漏验终结证明。复用 `load_chain` 验证明、引用与最终状态，只在 `Finish` 首次使链进入 `Saved` 的事件水位应用退出。强裁前复用同一会话投影。长历史下逐条验链的延时未测。 |
+| D1 · `src/sqlite/call.rs:997` | 索引 `finish` 也包含审核与失败，原实现提前淘汰历史且漏验终结证明。复用 `load_chain` 验证明、引用与最终状态，首版修复仅记录 `Finish` 进入 `Saved` 的事件。第二轮 F1 将生效点统一为经验证的首次保存，含查证恢复。强裁前复用同一会话投影。长历史下逐条验链的延时未测。 |
 | D2 · `src/session.rs:1525`、`src/sqlite/call.rs:762` | 远端 413 已占用并扣次，原重拟却要求没有前驱。仅在容量停放且仍有时间和额度时，允许 Master 以新设置显式 `turn_replan`。有效窗须确实增加或编码请求严格变短，输出保持 2048。同一步进一代，留原截止和累计尝试、扣次，新代至多一次发送，不自动重试。前代已有扣次，不可按全链未发续办。显式结束已准备但未发的新代保留前代扣次。 |
 | D4 · `src/main_turn.rs:1149` | 已接受承诺后回执错引导致永久停放。`InvalidCommitmentReceipt` 允许一次显式 `turn_resume`，核剩余时间、额度、原答复与回执可见性。下一步只纠正答复，受信块带 `commitment_receipts`，禁止工具执行。原响应、接受与消费保留。 |
 | D5 · `src/session.rs:1656` | 关键词曾把撤回和查询当作发布授权。保留 d06 合法默认直写与严格审批，改为只接受从句首匹配的本地提醒祈使句，复杂表达采用 `accept_notice`。授权只限本地收件箱。 |
@@ -331,3 +331,37 @@ Codex 子代理改生产代码，独立 Claude Code 测试作者按预期补受�
 最终对照在相同 14 个新用例上只替换五个生产文件。原版 1 通过、13 失败，唯一通过的是 D1 正常保存后准确退休与冷开。修后 D1 六项、D2 四项、D4 两项、D5 两项全部通过。两份日志 SHA-256 前缀为 `5b9352aba2ae`、`965e4018b052`。D2 另在中间版复现已准备的未发后继无法结束，`turn_end` 返回 `Conflict`。修复[未发判断](../../../src/sqlite/call/recovery.rs)前后四项从 3/4 到 4/4，日志 `c8f62e3bf754`、`965f85dda578`。自动测试没有执行实发入口。
 
 **实试边界**。本轮只验本地恢复、授权与夹具，未重新请求模型。`6b2d44a` 的 16 项和 `5567978` 的 a43 v2 各归原提交。a13 末对自动门禁失败、a14 未确认、d01 normal 引错旧稿、d02 fixture 重复选择和附加限定均保留。新候选的准确 SHA、`umask 022` 下全量离线与 V1、双平台托管 CI、增量复核及 Master 决定按 [PR #31](https://github.com/ExplodeCode6324/secretary-rust-core/pull/31) 分列。
+
+## PR #31 · 第二轮实施复核
+
+**`4b9e24da4ce282e28bc09def3d124cef065ed65a` → `main@b4ec206f29b5773365b5688a9eb8340e932fa40e`**。相对 `ef44ed4` 改动 17 个文件，树 `f40cc2215908a9d794f59bcbef1ff1b1f65261ad`。独立复核仍为 **`CHANGES_REQUIRED`**，仅 F1 阻塞。D2–D5 通过。
+
+- **验收**。在 macOS arm64、Rust/Cargo 1.97.1、`umask 022` 下按原 S7 命令和分组执行，普通两线程、独占单线程。17:18:31–17:34:53（UTC+8），构建、发现、格式、库 Clippy、差异、双语与链接检查通过。2,185 个库名分为 36、1,986、157、6 项，2,166 通过，精确忽略 19 项。集成 8 通过，文档测试 0，另跑离线 V1 通过，合计 **2,175 通过**。WP06 登记 350 项，自动通过 333 项含重放 27 项和新增 14 项，另过 V1。六个受影响模块的 118 项与预检的 68 项不重复计数。私证 `7bc68bb89a5c`（63/63）。[Rust 51554823231](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51554823231) 同一提交 Ubuntu 和 macOS 均通过。
+- **范围与顺序**。Claude Code 先另开只读参考会话。已披露生产修订由 Codex 子代理完成，测试由 Claude Code 修订，先前 Gemini 与其他 agy 会话分别参与测试与功能。本地 agy 1.6.4 新会话先独立审完生产、测试与 CI、文档三份完整增量（658、2,596、169 行）并封存初判，再核七条参考及兼容性说明。另核五份生产文件相关区段、六份测试的相关上下文、Call 恢复与宿主、Main、Runtime、Action、设置、上下文、适配器、文件权限、SQLite、日志、WP06 A–D、测试与复核流程、双语记录、覆盖与索引。未重审无关旧模块，未亲跑验证或查阅远端原始日志、私有实发件、凭据。初判与终判一致。双语报告摘要 `a5abbdd552e5`。
+
+### 参考处置与余险
+
+七条参考及兼容性说明均采纳。以下补测建议未列为阻塞，实际覆盖见[检查范围](coverage.zh-CN.md)。
+
+1. F1 与独立初判一致。`turn_resume` 允许经查证保存的响应继续，不能从合同排除此路径。
+2. 带退出的准备项每次投影均验链。长历史延迟待 WP07 测量，暂不引入缓存。
+3. D2 由 `stage_turn_change` 检查扩窗或缩请求，`Preparation::replaces` 重放时检查元数据、策略与截止。仅减余量、413 后过期与撤权未单测。
+4. D3 以 `0700` 复制私有目录，生产权限检查保持原样。
+5. D4 复用 `turn_resume` 做一次有界纠错。纠错前撤权或关闭承诺、同键纠错重放、无本轮接受却伪造回执未单测。
+6. D5 在受理时固化授权，d03 原题面判定相同。含“和远程”的单条主题仍可能命中，效果仅限本地收件箱。
+7. 补查证成功用例。原 `Transient` 断言仍允许三种结果，Main 零重试应精确断言 `Exhausted`，留作后续测试改进。
+
+**兼容性**。域版本不变。新版冷开旧 v3 域可能得到不同的历史投影，旧实试结论只归原提交。
+
+### F1 · 查证成功后的历史退出
+
+`4b9e24d` 的 `src/sqlite/call.rs:483–509` 只在 `Finish` 记录退出生效的事件序号。未明尝试通过 [Lookup](../../../src/sqlite/call/recovery.rs) 取得完整流，已在 `Review` 转为 `Saved`，但上下文保留了本应退出的组，后续前缀与强裁缺口可能失真。
+
+主复核建议将事件序号经 `Chain::review` 传给 `Chain::resolve`。实际在 [load_chain](../../../src/sqlite/call.rs) 逐条校验证明、引用与事件边并成功应用转换后，首次见到 `Saved` 时用 `get_or_insert` 记录该序号。两条路径共用这一处判断，迟到证据不能改写水位，放弃后保持关闭。提交前试算也会调用 `review`，此时尚无已提交的事件序号。选择在重放处处理可免传占位值，恢复接口与持久格式均不变。
+
+独立 Claude Code 测试作者在[前缀模块](../../../tests/unit/wp06/text_prefix.rs)补三项，由集成方在 [CI](../../../.github/workflows/rust.yml) 按全名登记。隔离副本只替换生产文件 `src/sqlite/call.rs`，以 `umask 022` 执行 `cargo test --locked --offline --lib -- ::revision_f1_ --test-threads=2`。
+
+- 修前 **1/3**，日志 `00b401e6d9fd`。放弃后迟到流通过。查证成功与证明损坏两项在 `text_prefix.rs:2113` 发现 H1 实际退出零次。后者尚未进入破坏证明步骤。
+- 修后 **3/3**，日志 `6ba771c0cb8a`。回环 503 后按原尝试查证，首次保存退出 H1 一次，H2 保留。同键复用、显式恢复和冷开不重发，下一请求不含 H1。单独破坏查证回执证明后，投影和冷开均拒绝。放弃后迟到的完整流只留证据，历史不退休。
+
+未补发模型请求。实试结论与 a13 末对失败仍归原提交。新候选准确 SHA、完整离线验收、托管 CI、复核与 Master 决定分别见 [PR #31](https://github.com/ExplodeCode6324/secretary-rust-core/pull/31)。

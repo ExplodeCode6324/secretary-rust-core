@@ -2123,6 +2123,299 @@ fn d1_assert_retired_once(
     s
 }
 
+// ------------------------------------------- revision F1 offline regressions
+//
+// F1: a confirmed `Probe::Lookup` stream that first moves an Uncertain
+// eviction-bearing chain to `Saved` is that chain's saved event, so the
+// Prepare's H1 exit retires then, exactly once.
+
+/// One real send on the eviction-bearing step ends `Uncertain` (scripted 503).
+fn f1_uncertain(e: &D1Env, tag: &str) -> (crate::call::CallStatus, String) {
+    let sent = e.peer.count();
+    let rt = Runtime::new(&e.q, &e.creds.p);
+    let outcome = rt.advance(&e.step, KEY.to_owned());
+    drop(rt);
+    assert!(
+        !matches!(outcome, Ok(Yield::Output(_) | Yield::Next(_))),
+        "{tag}: {outcome:?}"
+    );
+    assert_eq!(e.peer.count(), sent + 1, "{tag}: exactly one real send");
+    let status = e.q.call_status(&e.creds.p, &e.next.slot).expect("status");
+    assert_eq!(status.snapshot.state, CallState::Uncertain, "{tag}");
+    assert_eq!((status.snapshot.attempts, status.snapshot.debits), (1, 1));
+    assert!(status.snapshot.saved.is_none(), "{tag}");
+    let view = e.q.turn(&e.creds.p, &e.step.owner).expect("turn");
+    assert_eq!(view.waits, vec!["Uncertain".to_owned()], "{tag}: waits");
+    assert_eq!(view.used, 1, "{tag}");
+    d1_assert_unretired(&e.q, &e.creds.p, &e.h1, &e.h2, &format!("{tag}: Uncertain"));
+    let attempt = status.snapshot.current_attempt.clone().expect("attempt");
+    (status, attempt)
+}
+
+fn f1_stream(attempt: &str, call_id: &str) -> D1Lookup {
+    D1Lookup(std::sync::Mutex::new(Some(VerificationReply::Stream {
+        attempt: attempt.to_owned(),
+        raw: calls(&[(call_id, "log_list", "{}")]).into_bytes(),
+    })))
+}
+
+/// Confirmed lookup stream (`Stop::Tools`) settles the Uncertain slot.
+fn f1_lookup_saved(e: &D1Env, tag: &str) -> crate::call::CallStatus {
+    let (status, attempt) = f1_uncertain(e, tag);
+    let sent = e.peer.count();
+    let key = format!("{tag}-lookup");
+    let adapter = f1_stream(&attempt, &format!("{}_c1", tag.replace('-', "_")));
+    let saved =
+        e.q.check_attempt(&e.creds.p, &key, &status, Probe::Lookup, &adapter)
+            .expect("confirmed lookup");
+    assert_eq!(saved.snapshot.state, CallState::Saved, "{tag}: {saved:?}");
+    assert_eq!(
+        saved.verification,
+        Some(crate::call::Verification::Confirmed)
+    );
+    assert_eq!(
+        saved.snapshot.current_attempt.as_deref(),
+        Some(attempt.as_str())
+    );
+    assert_eq!((saved.snapshot.attempts, saved.snapshot.debits), (1, 1));
+    assert_eq!(
+        saved.snapshot.saved.as_ref().map(|s| s.stop),
+        Some(Stop::Tools)
+    );
+    // Exact same-key replay returns the stored verdict without probing: an
+    // empty adapter would answer Inconclusive and change the status.
+    let empty = D1Lookup(std::sync::Mutex::new(None));
+    let replay =
+        e.q.check_attempt(&e.creds.p, &key, &status, Probe::Lookup, &empty)
+            .expect("same-key replay");
+    assert_eq!(replay, saved, "{tag}: replay is the stored Review");
+    assert_eq!(e.peer.count(), sent, "{tag}: lookup never sends");
+    saved
+}
+
+#[test]
+fn revision_f1_lookup_stream_saved_retires_once_and_resumes_c_normal_wp06() {
+    const H1: &str = "H1-ALPHA-101";
+    const H2: &str = "H2-BRAVO-202";
+    let e = d1_evicting_step("f1-ok");
+    let saved = f1_lookup_saved(&e, "f1-ok");
+    let sent = e.peer.count();
+    let live = e.q.call_status(&e.creds.p, &e.next.slot).expect("status");
+    assert_eq!(
+        live.snapshot, saved.snapshot,
+        "lookup verdict is authoritative"
+    );
+
+    // Immediate, single retirement of H1 on the lookup's saved event.
+    let s = d1_assert_retired_once(&e.q, &e.creds.p, &e.h1, &e.h2, "after lookup");
+    assert_eq!(s.evicted, vec![e.h1.clone()]);
+    let hist: Vec<&SourceId> = s.history.iter().map(|(u, _)| &u.source).collect();
+    assert_eq!(hist, vec![&e.h2], "exactly H2 remains");
+
+    // Resume reuses the Saved response: no re-send of the old call.
+    let cur = e.q.turn(&e.creds.p, &e.step.owner).expect("turn").step;
+    let resumed =
+        e.q.turn_resume(&e.creds.p, "f1-ok-resume", &cur)
+            .expect("turn_resume after confirmed Saved");
+    let rt = Runtime::new(&e.q, &e.creds.p);
+    let follow = match rt.advance(&resumed, KEY.to_owned()) {
+        Ok(Yield::Next(n)) => n,
+        other => panic!("resumed Saved tool step must yield next, got {other:?}"),
+    };
+    assert_eq!(e.peer.count(), sent, "resume must not re-send the old call");
+    assert_eq!(follow.ordinal, e.step.ordinal + 1);
+    let old =
+        e.q.call_snapshot(&e.creds.p, &e.next.slot)
+            .expect("snapshot")
+            .expect("old slot");
+    assert_eq!(old.state, CallState::Saved);
+    assert_eq!(
+        (old.attempts, old.debits),
+        (1, 1),
+        "old call counters unchanged"
+    );
+
+    // The true following request: one send, H1 marker absent.
+    e.peer.reply(calls(&[("f1_ok_c2", "log_list", "{}")]));
+    let after_follow = rt.advance(&follow, KEY.to_owned());
+    drop(rt);
+    assert!(
+        matches!(after_follow, Ok(Yield::Next(_))),
+        "following tool step keeps the turn open: {after_follow:?}"
+    );
+    assert_eq!(e.peer.count(), sent + 1, "exactly one following send");
+    let body =
+        serde_json::to_string(e.peer.bodies().last().expect("following body")).expect("body json");
+    assert!(!body.contains(H1), "following request must not carry H1");
+    let fsnap =
+        e.q.call_snapshot(&e.creds.p, &follow.slot())
+            .expect("snapshot")
+            .expect("following slot");
+    assert_eq!(fsnap.state, CallState::Saved);
+    assert_eq!((fsnap.attempts, fsnap.debits), (1, 1));
+
+    // H1 stays retired exactly once. The turn has no output, so no output
+    // retention rotation applies; H2 is kept iff the following wire kept it.
+    let check = |q: &Queue, what: &str| {
+        let s = q.session(&e.creds.p).expect("session");
+        assert_eq!(
+            s.evicted.iter().filter(|id| **id == e.h1).count(),
+            1,
+            "{what}"
+        );
+        assert_eq!(s.evicted.first(), Some(&e.h1), "{what}: H1 retired first");
+        assert!(s.history.iter().all(|(u, _)| u.source != e.h1), "{what}");
+        let h2_kept = s.history.iter().any(|(u, _)| u.source == e.h2);
+        assert_eq!(h2_kept, body.contains(H2), "{what}: H2 matches wire");
+        assert_eq!(
+            s.evicted.iter().filter(|id| **id == e.h2).count(),
+            usize::from(!h2_kept),
+            "{what}: H2 retired at most once, only by its own exit"
+        );
+        let t = q.turn(&e.creds.p, &e.step.owner).expect("turn");
+        assert!(t.output.is_none(), "{what}: turn still open");
+        assert_eq!(t.used, 2, "{what}: two debits in total");
+        s
+    };
+    let before = check(&e.q, "after following step");
+    e.q.stop(WAIT).expect("stop");
+    let q = open(&e.dir);
+    let after = check(&q, "cold reopen");
+    assert_eq!(after.history, before.history);
+    assert_eq!(after.evicted, before.evicted);
+    assert_eq!(after.forced_evicted, before.forced_evicted);
+    let cold = q
+        .call_snapshot(&e.creds.p, &e.next.slot)
+        .expect("snapshot")
+        .expect("old slot");
+    assert_eq!(cold, old, "old Saved slot identical after reopen");
+    assert_eq!(e.peer.count(), sent + 1, "no send on reopen");
+    q.stop(WAIT).expect("stop reopened");
+}
+
+#[test]
+fn revision_f1_lookup_saved_review_proof_corruption_c_normal_wp06() {
+    let e = d1_evicting_step("f1-proof");
+    let _saved = f1_lookup_saved(&e, "f1-proof");
+    let _ = d1_assert_retired_once(&e.q, &e.creds.p, &e.h1, &e.h2, "clean control");
+    let slot = &e.next.slot;
+    {
+        let db = rusqlite::Connection::open_with_flags(
+            e.dir.join("core.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .expect("open core.sqlite3 for disposable fault");
+        db.busy_timeout(WAIT).expect("busy timeout");
+        let rows = |db: &rusqlite::Connection| -> Vec<(i64, String, String)> {
+            let mut st = db
+                .prepare(
+                    "SELECT tx_seq,command_id,proof FROM call_receipts
+                     WHERE source_id=?1 AND ordinal=?2 AND generation=?3 AND action='finish'
+                     ORDER BY tx_seq",
+                )
+                .expect("prepare");
+            st.query_map(
+                rusqlite::params![slot.owner.0, slot.ordinal, slot.generation],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+        };
+        let before = rows(&db);
+        assert!(
+            before.len() >= 2,
+            "Uncertain finish + lookup Review: {before:?}"
+        );
+        let review: Vec<_> = before.iter().filter(|r| r.1 == "f1-proof-lookup").collect();
+        assert_eq!(review.len(), 1, "exactly one lookup Review row");
+        let (tx, _, old) = review[0].clone();
+        assert_eq!(
+            before.last().map(|r| r.0),
+            Some(tx),
+            "lookup Review is the latest"
+        );
+        let flip = if old.starts_with('0') { "1" } else { "0" };
+        let bad = format!("{flip}{}", &old[1..]);
+        let changed = db
+            .execute(
+                "UPDATE call_receipts SET proof=?1 WHERE tx_seq=?2",
+                rusqlite::params![bad, tx],
+            )
+            .expect("corrupt Review proof");
+        assert_eq!(changed, 1);
+        let after = rows(&db);
+        let n = before.len();
+        assert_eq!(after.len(), n);
+        assert_eq!(
+            after[..n - 1],
+            before[..n - 1],
+            "initial Uncertain finish untouched"
+        );
+        assert_eq!(
+            after[n - 1],
+            (tx, "f1-proof-lookup".to_owned(), bad),
+            "Review changed"
+        );
+    }
+    assert_eq!(
+        e.q.session(&e.creds.p).err(),
+        Some(Error::Domain),
+        "corrupted lookup Review proof must fail the session projection"
+    );
+    let D1Env { q, dir, _tmp, .. } = e;
+    let _stopped = q.stop(WAIT);
+    assert_eq!(
+        Queue::open(&dir, crate::queue::Config::default()).err(),
+        Some(Error::Domain),
+        "cold open refuses the corrupted Review proof"
+    );
+}
+
+#[test]
+fn revision_f1_late_stream_after_abandon_no_retirement_c_normal_wp06() {
+    let e = d1_evicting_step("f1-late");
+    let (status, attempt) = f1_uncertain(&e, "f1-late");
+    let sent = e.peer.count();
+    let abandoned =
+        e.q.control_call(
+            &e.creds.p,
+            "f1-late-abandon",
+            &status,
+            Control::Abandon("master abandons uncertain step".into()),
+        )
+        .expect("abandon");
+    assert_eq!(abandoned.disposition, Some(Disposition::Abandoned));
+    let late =
+        e.q.check_attempt(
+            &e.creds.p,
+            "f1-late-lookup",
+            &abandoned,
+            Probe::Lookup,
+            &f1_stream(&attempt, "f1_late_c1"),
+        )
+        .expect("late lookup is recorded as evidence");
+    assert_eq!(late.snapshot.state, CallState::Closed, "{late:?}");
+    assert_eq!(late.disposition, Some(Disposition::Abandoned));
+    assert!(late.snapshot.saved.is_none(), "late stream never saves");
+    assert!(
+        late.evidence_count > abandoned.evidence_count,
+        "evidence kept"
+    );
+    assert_eq!((late.snapshot.attempts, late.snapshot.debits), (1, 1));
+    assert_eq!(e.peer.count(), sent, "no send");
+    d1_assert_unretired(&e.q, &e.creds.p, &e.h1, &e.h2, "late stream after abandon");
+    e.q.stop(WAIT).expect("stop");
+    let q = open(&e.dir);
+    d1_assert_unretired(&q, &e.creds.p, &e.h1, &e.h2, "cold reopen");
+    let cold = q.call_status(&e.creds.p, &e.next.slot).expect("status");
+    assert_eq!(cold.snapshot.state, CallState::Closed);
+    assert_eq!(cold.disposition, Some(Disposition::Abandoned));
+    assert!(cold.snapshot.saved.is_none());
+    assert_eq!(e.peer.count(), sent, "no send through cold open");
+    q.stop(WAIT).expect("stop reopened");
+}
+
 // --------------------------------------------------- controlled a50 tests
 
 #[test]

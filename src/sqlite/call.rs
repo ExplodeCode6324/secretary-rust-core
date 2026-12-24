@@ -359,7 +359,7 @@ impl Chain {
 
     // Rebuild only from durable, typed decisions. No present-day clock,
     // credentials, template, price, or model limits can alter an old receipt.
-    fn apply(prev: Option<Self>, tx: u64, event: u64, change: Transition) -> Result<Self> {
+    fn apply(prev: Option<Self>, tx: u64, change: Transition) -> Result<Self> {
         let Transition {
             slot,
             at_ms,
@@ -489,14 +489,7 @@ impl Chain {
                 if chain.snapshot.slot != slot {
                     return Err(Error::Domain);
                 }
-                // A Review can also resolve a call. Neither that decision nor
-                // late evidence for an existing result is a saved Finish.
-                let finishing = matches!(*outcome, ResultKind::Saved { .. })
-                    && chain.snapshot.state != CallState::Saved;
                 chain.resolve(&attempt, frames, *outcome, at_ms)?;
-                if finishing && chain.snapshot.state == CallState::Saved {
-                    chain.saved_event = Some(event);
-                }
                 chain.tail = tx;
                 Ok(chain)
             }
@@ -702,7 +695,13 @@ fn load_chain(
             }
         }
         verify_edges(db, tx, &record.change)?;
-        chain = Some(Chain::apply(chain, tx, event, record)?);
+        let mut next = Chain::apply(chain, tx, record)?;
+        // A direct finish or a verified lookup can first settle the attempt.
+        // Only committed events have a watermark. Late evidence cannot move it.
+        if next.snapshot.state == CallState::Saved {
+            next.saved_event.get_or_insert(event);
+        }
+        chain = Some(next);
     }
     let Some(mut chain) = chain.filter(|c| c.snapshot.slot == *slot) else {
         return Ok(None);
