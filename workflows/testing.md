@@ -21,6 +21,10 @@
 - 对安全 Rust 类型无法表达的内部非法状态，每种性质共用一份类型依据，注明定义、可信构造入口和何时失效。免重复变体与逐字段记账。新增解码、可选值、开放构造或绕过路径时重审。实测不可信输入、持久化解码、同类型错配、业务上限、算术溢出及失权重放。合法权限枚举也可能被错误授予。
 - [程序确定字段归属](../docs/architecture/contracts/fields-store.zh-CN.md#host-field-assignment)。尽量少让模型输出字段名。实测宿主填值及伪造正文不能改归属。有模型入口时分报三类证据。检查实际编码请求中的角色、工具、受信顺序和必要字段。用受控回放检查半合规响应、错配、截断、纠错及禁止重复效果。按授权用真实模型验证自主选择、工具调用与结果采用，记录模型、提示版本和首次结果。脚本补做和回放不得抵扣自主实试。
 
+**大模型测试预算。** 在已授权的实发范围和模型内，测试、调试及必要复测不设费用、调用次数或 token 总量预算上限。直接推进，无需为每次调用或复测请示预算，也不因节省费用缩减覆盖。保留首错和可得用量。供应商实际额度不足时，记录已执行和未测范围，通知 Master 处理。
+
+本规则不扩大实发授权，不允许擅换模型或在默认测试、CI 中实发。单个用例的业务和实验限制仍有效，包括窗口、输出、重试上限及单次发送后复用结果的要求。在途或已发未明时，先核查原尝试，不得据此重投。修复后的实发复测另开隔离运行。
+
 ### 精简与验收
 
 合并或删除测试前保存名册和分组。逐项说明原关键断言由何处继续证明，保留独立的架构边界检查。每类合并风险用定向反例或隔离副本的单点变异复验检错能力。正常版通过，错误版须在预期断言失败。编译失败、空匹配或未命中不算检出。核对测试发现、筛选和执行顺序，确认 CI 分组不重不漏。
@@ -47,6 +51,10 @@
 
 - For internal invalid states unrepresentable in safe Rust, share one type argument per property with the definition, trusted constructors and invalidation conditions. Omit repeated variants and per-field bookkeeping. Reassess new decoding, optionality, public constructors or bypasses. Exercise untrusted inputs, persistence decoding, same-type mismatches, business limits, arithmetic overflow and replay after revocation. A valid permission enum can still be assigned incorrectly.
 - [The host assigns fields](../docs/architecture/contracts/fields-store.en.md#host-field-assignment). Minimize field names the model must supply. Verify host values and resistance to forged fields in text. At model boundaries report three kinds of evidence separately. Inspect roles, tools, trusted ordering and necessary fields in the actual encoded request. Replay partially compliant, mismatched or truncated responses and verify correction and prevention of duplicate effects. Within authorization test autonomous choices, tool use and uptake of results with the real model. Record model, prompt version and first outcome. Scripted actions and replays cannot satisfy autonomous trials.
+
+**Model testing budget.** Within the scope and models authorized for live calls, testing, debugging and necessary reruns have no budget cap on spending, call count or total tokens. Proceed without seeking budget approval per call or rerun. Do not reduce coverage to save money. Preserve the first error and available usage data. If the provider's actual quota is insufficient, record completed and untested coverage and notify Master for resolution.
+
+This rule grants no additional live access. Do not switch to an unauthorized model or make live calls in default tests or CI. Per-case business and experiment limits still apply, including context windows, output limits, retry limits and requirements to send once and reuse the result. For in-flight or uncertain requests, check the original attempt first. This rule does not permit resending it. Use a fresh isolated run for live retesting after a fix.
 
 ### Simplification and acceptance
 
