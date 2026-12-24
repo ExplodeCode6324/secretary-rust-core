@@ -36,6 +36,7 @@ Read [Risk-based testing](../workflows/testing.md) and freeze expectations first
 | 调用状态与原件 / Call state and originals | [核查、重试与续办 / Verification, retry and renewal](unit/call_controlled/recovery.rs) · [观测故障与历史回归 / Observation faults and incident regressions](unit/call_controlled/system.rs) · [上限、预算与工具配对 / Limits, budgets and tool pairing](unit/tests_call_budget.rs) · [输出采集与撤权 / Output capture and revocation](unit/tests_call_output.rs) · [备份与修复 / Backup and repair](unit/tests_call_backup.rs) |
 | 独立 Runtime 与工具 / Runtime and tools | [登记 / Registration](unit/tests_wp06.rs) · [受控回放 / Controlled replay](unit/wp06/control.rs) · [恢复 / Recovery](unit/wp06/recovery.rs) · [字段 / Fields](unit/wp06/fields.rs) · [准入 / Admission](unit/wp06/admission.rs) · [首演 / Trial](unit/wp06/live.rs) |
 | Main 文本与恢复 / Main text and recovery | [更正回读 / Correction recall](unit/wp06/text_trial.rs) · [超窗让槽与重拟 / Capacity and replanning](unit/wp06/text_d02.rs) · [唯一提醒 / Unique local reminder](unit/wp06/text_d03.rs) · [写入保护 / Write safeguards](unit/wp06/text_write.rs) · [受理与分轮 / Admission and turns](unit/wp06/text_controls.rs) · [读页 / Pages](unit/wp06/text_paging.rs) · [故障 / Faults](unit/wp06/text_fault.rs) · [五工具 / Five tools](unit/wp06/text_bind.rs) · [实发准入 / Wire checks](unit/wp06/text_admission.rs) |
+| 联验与重放 / System checks and replay | [承诺 / Commitments](unit/wp06/text_promise.rs) |
 | 存储格式与回执 / Storage format and receipts | [旧域 / Legacy domains](unit/wp06/versions.rs) · [新域 / New domains](unit/wp06/storage.rs) |
 | 字段与架构约束 / Fields and architecture | [A](unit/tests_field_a.rs) · [B](unit/tests_field_b.rs) · [C](unit/tests_field_c.rs) · [D](unit/tests_field_d.rs) · [static](unit/tests_static.rs) |
 | 串行故障组 / Serialized fault groups | [pressure](unit/tests_pressure.rs) · [lockloss](unit/tests_lockloss.rs) · [调用写锁丢失 / Call writer lock loss](unit/tests_call_output.rs) |
@@ -43,9 +44,9 @@ Read [Risk-based testing](../workflows/testing.md) and freeze expectations first
 
 ## 登记与运行 / Registration and execution
 
-WP05 K1 与 WP06 a51、d01、d02、d03 的受控预演仅用本机回环，默认测试和 CI 都运行。CI 核对整个库的忽略名册，只允许下列十个手动入口。不要批量运行被忽略的测试。
+WP05 K1 与 WP06 a51、d01–03 和 S5 的受控预演仅用本机回环，默认测试和 CI 都运行。CI 核对整个库的忽略名册，只允许下列 12 个手动入口。不要批量运行被忽略的测试。
 
-The default suite and CI run the WP05 K1 and WP06 a51, d01, d02 and d03 rehearsals on loopback only. CI checks that the library ignores exactly the ten manual entries below. Do not run ignored tests in bulk.
+The default suite and CI run the WP05 K1 and WP06 a51, d01–03 and S5 rehearsals on loopback only. CI checks that the library ignores exactly the 12 manual entries below. Do not run ignored tests in bulk.
 
 | 手动入口 / Manual entry point | 条件 / Conditions |
 |---|---|
@@ -59,6 +60,8 @@ The default suite and CI run the WP05 K1 and WP06 a51, d01, d02 and d03 rehearsa
 | `tests_wp06::text_d02::m1_02_capacity_d02_park_replan_l_fixture_wp06` | d02 独立授权。Use `SECRETARY_WP06_LIVE=d02-fixture` for the authorized fixture. |
 | `tests_wp06::text_d03::m1_03_notice_d03_publish_recover_l_normal_wp06` | d03 正常入口。Use `SECRETARY_WP06_LIVE=d03-normal` for ordinary text input. |
 | `tests_wp06::text_d03::m1_03_notice_d03_publish_recover_l_fixture_wp06` | d03 独立授权。Use `SECRETARY_WP06_LIVE=d03-fixture` for the authorized fixture. |
+| `tests_wp06::text_promise::a43_first_commitment_approval_live_l_normal_wp06` | 首次承诺审批 / Approval for the first commitment · `SECRETARY_WP06_LIVE=a43` |
+| `tests_wp06::text_promise::a46_existing_commitment_report_live_l_normal_wp06` | 已有承诺汇报 / Existing commitment report · `SECRETARY_WP06_LIVE=a46` |
 
 **手动运行。** 仅按单个完整名称运行 `cargo test --locked --lib -- --ignored --exact "$name" --test-threads=1`，确认实际命中一项。a51 用 [L7](unit/wp06/live.rs) 的显式开关 `SECRETARY_WP06_LIVE=a51-live-read`，`SECRETARY_WP06_LIVE_DIR` 指向全新空目录（0700），`SECRETARY_WP06_KEY_FILE` 指向目录外的私有凭据文件（0600）。两者均用绝对路径。用 `SECRETARY_WP06_CANDIDATE` 记录冻结 SHA。复核原尝试后再决定如何恢复，已发未明不得重投。仅保留回环预演证据时使用 `SECRETARY_WP06_REHEARSAL_ROOT`，不传实试变量。
 
@@ -76,9 +79,13 @@ The default suite and CI run the WP05 K1 and WP06 a51, d01, d02 and d03 rehearsa
 
 **d03.** Run `cargo test --locked --offline --lib -- tests_wp06::text_d03:: tests_wp06::text_write::` for both rehearsals, approval and recovery from write failure. Verify five-tool bindings, admission rollback and receipts before running normal and fixture separately under the d01 path, authorization and revision requirements. Interrupt only the test child after local publication commits and before the receipt returns. Verify the original key and time, a single approval consumption, one unread notice and further progress. Preserve the original domain for inspection without replaying the trial.
 
-**分组。** 先查名册，空筛选也可能成功退出。CI 检查顶层测试模块、集成目标和指定子模块，包括 `tests_rotation::rotation_windows`、`tests_call::recover`、`tests_call::recovery`、`tests_call::system`、`tests_call_output::tests_lockloss`，以及 `tests_wp06` 的 control、versions、storage、recovery、admission、live、fields、text_trial、text_admission、text_controls、text_bind、text_paging、text_fault、text_d02、text_d03 和 text_write。另核对 `tests_static` 下的 a51 独立依赖检查。第一组以 WP04 模块及用例前缀选取重开测试，避免跨包编号重名。核对分组时在每条库内命令的 `--` 后加 `--list`，仅取 `: test` 行，四份名册拼接排序后须与全库名册一致，WP06 当前均在第二组。第三、四组分开单线程运行。
+**a43 / a46。** 用 `cargo test --locked --offline --lib -- tests_wp06::text_promise::` 跑回环、拒绝和中断对照。沿用 d01 路径与版本标签要求。各用独立空域，先核 a43 首次承诺的查询、批准、接受回执和正式答复。a46 用受控回环先建一项真实已接受承诺，仅汇报轮走实发。核对原回执、零新增消费和正式汇报。分别记录调用数、等待、发送量和发布时刻。
 
-**Groups.** Check discovery first. Empty filters can exit successfully. CI checks top-level modules, integration targets and the nested suites `tests_rotation::rotation_windows`, `tests_call::recover`, `tests_call::recovery`, `tests_call::system`, `tests_call_output::tests_lockloss` and control, versions, storage, recovery, admission, live, fields, text_trial, text_admission, text_controls, text_bind, text_paging, text_fault, text_d02, text_d03 and text_write under `tests_wp06`. CI also checks the a51 dependency boundary case under `tests_static`. Stage 1 selects WP04 reopen cases by module and test prefix to avoid case ID collisions across packages. To check the groups, add `--list` after `--` in each library command. The sorted concatenation of all four rosters (only `: test` rows) must match the full sorted library roster. WP06 currently belongs to stage 2. Run stages 3 and 4 separately on a single thread each.
+**a43 / a46.** Run `cargo test --locked --offline --lib -- tests_wp06::text_promise::` for loopback, rejection and interruption checks. Follow d01 path and revision requirements in separate fresh domains. Check query, approval, receipt and final answer for the first commitment in a43. For a46, create the accepted commitment through controlled loopback. Send only the reporting turn live. Verify the original receipt, no new consumption and the published report. Record calls, waits, sent volume and publication timing separately.
+
+**分组。** 先查名册，空筛选也可能成功退出。CI 检查顶层测试模块、集成目标和指定子模块，包括 `tests_rotation::rotation_windows`、`tests_call::recover`、`tests_call::recovery`、`tests_call::system`、`tests_call_output::tests_lockloss`，以及 `tests_wp06` 的 control、versions、storage、recovery、admission、live、fields、text_trial、text_admission、text_controls、text_bind、text_paging、text_fault、text_d02、text_d03、text_write 和 text_promise。另核对 `tests_static` 下的 a51 独立依赖检查。第一组以 WP04 模块及用例前缀选取重开测试，避免跨包编号重名。核对分组时在每条库内命令的 `--` 后加 `--list`，仅取 `: test` 行，四份名册拼接排序后须与全库名册一致，WP06 当前均在第二组。第三、四组分开单线程运行。
+
+**Groups.** Check discovery first. Empty filters can exit successfully. CI checks top-level modules, integration targets and the nested suites `tests_rotation::rotation_windows`, `tests_call::recover`, `tests_call::recovery`, `tests_call::system`, `tests_call_output::tests_lockloss` and control, versions, storage, recovery, admission, live, fields, text_trial, text_admission, text_controls, text_bind, text_paging, text_fault, text_d02, text_d03, text_write and text_promise under `tests_wp06`. CI also checks the a51 dependency boundary case under `tests_static`. Stage 1 selects WP04 reopen cases by module and test prefix to avoid case ID collisions across packages. To check the groups, add `--list` after `--` in each library command. The sorted concatenation of all four rosters (only `: test` rows) must match the full sorted library roster. WP06 currently belongs to stage 2. Run stages 3 and 4 separately on a single thread each.
 
 ```sh
 cargo build --locked

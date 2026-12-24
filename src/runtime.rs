@@ -167,7 +167,7 @@ pub(crate) trait Role {
     fn state(&self, step: &StepRef) -> Result<TurnView>;
     fn context(&self, step: &StepRef) -> Result<RequestPlan>;
     fn originals(&self, saved: &Snapshot) -> Result<(Vec<u8>, Vec<u8>)>;
-    fn check_model(&self, step: &StepRef, saved: &call::Saved) -> Result<()>;
+    fn check_model(&self, step: &StepRef, snapshot: &Snapshot) -> Result<()>;
     fn park(&self, step: &StepRef, reason: &str) -> Result<Yield>;
     fn interrupted(&self, step: &StepRef, snapshot: &Snapshot) -> Result<Yield>;
     fn complete(&self, step: &StepRef, saved: &call::Saved, text: String) -> Result<Yield>;
@@ -260,7 +260,7 @@ impl Runtime<'_> {
     fn interpret(&self, step: &StepRef, snapshot: &Snapshot) -> Result<Yield> {
         let role = &*self.role;
         let saved = snapshot.saved.as_ref().ok_or(Error::Domain)?;
-        role.check_model(step, saved)?;
+        role.check_model(step, snapshot)?;
         match saved.stop {
             Stop::End => {
                 let text =

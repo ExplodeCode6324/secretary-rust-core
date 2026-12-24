@@ -716,7 +716,11 @@ impl Local {
         let Some(crate::log::Origin::Turn(cmd)) = origin else {
             return Ok(None);
         };
-        let Op::Control(step, control @ (Control::Replan(..) | Control::End(_))) = &cmd.op else {
+        let Op::Control(
+            step,
+            control @ (Control::Replan(..) | Control::ReplanActive(..) | Control::End(_)),
+        ) = &cmd.op
+        else {
             return Ok(None);
         };
         let mut turn = self.load_turn(actor, &cmd.owner)?;
@@ -756,10 +760,12 @@ impl Local {
             }
             return Ok(Some(staged));
         }
-        let Control::Replan(cfg, _, replace) = control else {
-            return Err(Error::Domain);
+        let (cfg, expect_prior) = match control {
+            Control::Replan(cfg, _, replace) => (cfg, *replace),
+            Control::ReplanActive(cfg, _) => (cfg, false),
+            _ => return Err(Error::Domain),
         };
-        if *replace != prior.is_some() {
+        if expect_prior != prior.is_some() {
             return Err(Error::Conflict);
         }
         if let Some(chain) = &prior {
@@ -1757,6 +1763,90 @@ impl CallPort for Local {
 
     fn call_snapshot(&self, actor: &Principal, slot: &CallSlot) -> Result<Option<Snapshot>> {
         Ok(self.call_chain(actor, slot)?.map(|c| c.current(&self.boot)))
+    }
+
+    #[cfg(test)]
+    fn call_evidence(&self, actor: &Principal, slot: &CallSlot) -> Result<CallEvidence> {
+        let chain = self.call_chain(actor, slot)?.ok_or(Error::Conflict)?;
+        let status = chain.status(&self.boot);
+        let plan: RequestPlan = serde_json::from_slice(&chain.first.checkpoint.read(self)?)
+            .map_err(|_| Error::CorruptObject)?;
+        let inspection: Inspection = serde_json::from_slice(&chain.first.inspection.read(self)?)
+            .map_err(|_| Error::CorruptObject)?;
+        let wire = chain.first.wire.read(self)?;
+        let (saved_frames, saved_output) = if let Some((frames, output)) = &chain.result {
+            (Some(frames.read(self)?), Some(output.read(self)?))
+        } else {
+            (None, None)
+        };
+        self.call_chain(actor, slot)?.ok_or(Error::Denied)?;
+        Ok(CallEvidence {
+            status,
+            plan,
+            wire,
+            inspection,
+            saved_frames,
+            saved_output,
+        })
+    }
+
+    #[cfg(test)]
+    fn storage_accounting(&self, actor: &Principal) -> Result<StorageAccounting> {
+        self.require(actor, "owner")?;
+        let status = self.status()?;
+        let file_len = |name: &str| -> Result<u64> {
+            match self.dir.root.join(name).symlink_metadata() {
+                Ok(m) => Ok(m.len()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                Err(e) => Err(e.into()),
+            }
+        };
+        let sqlite_bytes = file_len("core.sqlite3")?;
+        let wal_bytes = file_len("core.sqlite3-wal")?;
+        let sum_role = |role: &str| -> Result<u64> {
+            let v: i64 = self.db.query_row(
+                "SELECT coalesce(sum(length),0) FROM (SELECT DISTINCT digest,length FROM call_refs WHERE role=?1)",
+                [role],
+                |r| r.get(0),
+            )?;
+            u64::try_from(v).map_err(|_| Error::Domain)
+        };
+        let original_unique_bytes: u64 = {
+            let v: i64 = self.db.query_row(
+                "SELECT coalesce(sum(length),0) FROM (SELECT DISTINCT digest,length FROM object_refs)",
+                [],
+                |r| r.get(0),
+            )?;
+            u64::try_from(v).map_err(|_| Error::Domain)?
+        };
+        let total_dedup_cas_bytes: u64 = {
+            let v: i64 = self.db.query_row(
+                "SELECT coalesce(sum(length),0) FROM (
+                    SELECT digest,length FROM object_refs
+                    UNION
+                    SELECT digest,length FROM call_refs
+                )",
+                [],
+                |r| r.get(0),
+            )?;
+            u64::try_from(v).map_err(|_| Error::Domain)?
+        };
+        Ok(StorageAccounting {
+            tx_head: status.tx_head,
+            event_head: status.event_head,
+            receipts: status.receipts,
+            references: status.references,
+            sqlite_bytes,
+            wal_bytes,
+            original_unique_bytes,
+            wire_unique_bytes: sum_role("wire")?,
+            checkpoint_unique_bytes: sum_role("checkpoint")?,
+            inspection_unique_bytes: sum_role("inspection")?,
+            tools_unique_bytes: sum_role("tools")?,
+            frames_unique_bytes: sum_role("frames")?,
+            output_unique_bytes: sum_role("output")?,
+            total_dedup_cas_bytes,
+        })
     }
 
     fn saved_output(&self, actor: &Principal, slot: &CallSlot) -> Result<Vec<u8>> {

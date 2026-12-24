@@ -61,6 +61,96 @@ pub fn tools() -> Vec<Value> {
     ]
 }
 
+/// Validate a candidate list of Main tool definitions before staging or
+/// activation.
+///
+/// Only non-empty subsets, input permutations, and strict schema refinements
+/// of the five canonical Main tools (`tools()`) are accepted:
+/// - Every tool name must belong to `tools()` with no duplicates.
+/// - Every object schema must declare `"additionalProperties": false` and zero
+///   host-bound metadata parameter names (`provider::validate_step_tools`).
+/// - Every declared property must exist in the canonical tool with the same
+///   JSON type (and matching `items` / subset `enum`).
+/// - Every canonical `required` property must remain required.
+/// - Input order is preserved so `Context::assemble_with` / `provider::encode`
+///   canonically sort equivalent permutations to byte-identical wire output.
+pub fn validate_tool_definitions(candidates: &[Value]) -> Result<()> {
+    crate::call::provider::validate_step_tools(candidates)?;
+    let canonical_list = tools();
+    let canonical: std::collections::BTreeMap<&str, &Value> = canonical_list
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str().map(|name| (name, t)))
+        .collect();
+    for item in candidates {
+        let f = &item["function"];
+        let name = f["name"].as_str().ok_or(Error::Invalid)?;
+        let base = canonical.get(name).ok_or(Error::Unsupported)?;
+        if let Some(desc) = f.get("description") {
+            let text = desc.as_str().ok_or(Error::Invalid)?;
+            if text.trim().is_empty() || text.len() > 1024 {
+                return Err(Error::Invalid);
+            }
+            if text.contains("<｜deepseek_image｜>") {
+                return Err(Error::Unsupported);
+            }
+        }
+        let cand_params = &f["parameters"];
+        let base_params = &base["function"]["parameters"];
+        if cand_params["additionalProperties"] != false {
+            return Err(Error::Unsupported);
+        }
+        let cand_props = cand_params["properties"]
+            .as_object()
+            .ok_or(Error::Invalid)?;
+        let base_props = base_params["properties"].as_object().ok_or(Error::Domain)?;
+        for (prop_name, prop_schema) in cand_props {
+            let base_prop = base_props.get(prop_name).ok_or(Error::Unsupported)?;
+            if prop_schema["type"] != base_prop["type"] {
+                return Err(Error::Unsupported);
+            }
+            if let Some(base_items) = base_prop.get("items")
+                && prop_schema.get("items") != Some(base_items)
+            {
+                return Err(Error::Unsupported);
+            }
+            if let Some(base_enum) = base_prop.get("enum").and_then(Value::as_array) {
+                let cand_enum = prop_schema
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .filter(|arr| !arr.is_empty())
+                    .ok_or(Error::Unsupported)?;
+                if !cand_enum.iter().all(|v| base_enum.contains(v)) {
+                    return Err(Error::Unsupported);
+                }
+            } else if prop_schema.get("enum").is_some() {
+                return Err(Error::Unsupported);
+            }
+            if let Some(desc) = prop_schema.get("description") {
+                let text = desc.as_str().ok_or(Error::Invalid)?;
+                if text.trim().is_empty() || text.len() > 512 {
+                    return Err(Error::Invalid);
+                }
+                if text.contains("<｜deepseek_image｜>") {
+                    return Err(Error::Unsupported);
+                }
+            }
+        }
+        let cand_req: Vec<&str> = cand_params["required"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if let Some(base_req) = base_params["required"].as_array() {
+            for req in base_req {
+                let key = req.as_str().ok_or(Error::Domain)?;
+                if !cand_req.contains(&key) {
+                    return Err(Error::Unsupported);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // Null is the empty pre-registration projection. A malformed stored projection
 // must never be reset to empty, particularly for notices after a lost receipt.
 fn projection<T: DeserializeOwned + Default>(stored: &Value) -> Result<T> {
@@ -652,7 +742,12 @@ fn dispatch(ctx: &ActionContext<'_>, name: &str, args: &Value) -> Result<ActionR
     }
 }
 
-pub(crate) fn execute(ctx: &ActionContext<'_>, name: &str, args: &Value) -> Result<ActionResult> {
+pub(crate) fn execute(
+    ctx: &ActionContext<'_>,
+    name: &str,
+    args: &Value,
+    active_tools: &[Value],
+) -> Result<ActionResult> {
     if ctx.step.role != "Main"
         || ctx.session.active.as_ref() != Some(&ctx.step.owner)
         || ctx.key.is_empty()
@@ -663,10 +758,15 @@ pub(crate) fn execute(ctx: &ActionContext<'_>, name: &str, args: &Value) -> Resu
     if ctx.now_ms >= ctx.deadline_ms {
         return Err(Error::NoProgress);
     }
-    let Some(tool) = tools().into_iter().find(|t| t["function"]["name"] == name) else {
+    let Some(active_tool) = active_tools.iter().find(|t| t["function"]["name"] == name) else {
         return Ok(failure("UnlistedTool"));
     };
-    if !matches_schema(&tool["function"]["parameters"], args) {
+    let Some(canonical_tool) = tools().into_iter().find(|t| t["function"]["name"] == name) else {
+        return Ok(failure("UnlistedTool"));
+    };
+    if !matches_schema(&active_tool["function"]["parameters"], args)
+        || !matches_schema(&canonical_tool["function"]["parameters"], args)
+    {
         return Ok(failure("InvalidArguments"));
     }
     match dispatch(ctx, name, args) {

@@ -607,6 +607,16 @@ pub(crate) fn fresh_at(limits: &ModelLimits, now: u64) -> bool {
     authenticated(limits, None, now).is_ok()
 }
 
+/// True only when `limits` carries a fresh, in-process HMAC-authenticated
+/// P1 catalog proof for `Endpoint::OpenCode` (never `controlled-v1`/`v2`
+/// or an offline `step_capabilities` parse).
+#[cfg(test)]
+pub(crate) fn is_authenticated_live(limits: &ModelLimits) -> bool {
+    limits.endpoint == Endpoint::OpenCode
+        && limits.adapter_rev == step::REV
+        && now_ms().is_ok_and(|now| authenticated(limits, None, now).is_ok())
+}
+
 pub(crate) fn verify_credential(limits: &ModelLimits, credential: &str) -> Result<()> {
     #[cfg(test)]
     if scripted(limits) && credential == "controlled-key" {
@@ -957,6 +967,380 @@ impl VisibleRequest {
     }
 }
 
+/// Inspectable summary of one closed trailing `(assistant(tool_calls), tool+)`
+/// group encoded after the current user input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolGroupSummary {
+    pub assistant_span_index: usize,
+    pub call_ids: Vec<String>,
+    pub tool_names: Vec<String>,
+    pub result_call_ids: Vec<String>,
+    pub paired_in_order: bool,
+}
+
+/// Verified structural projection of a frozen wire request and its `Inspection`.
+///
+/// Re-parses the exact raw wire bytes without normalizing or rewriting them
+/// and fails closed if any digest, span boundary, role ordering, or tool-group
+/// pairing disagrees with the frozen `Inspection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireLayoutReport {
+    pub wire_bytes: usize,
+    pub wire_digest: String,
+    pub stable_end: usize,
+    pub model: String,
+    pub tool_names: Vec<String>,
+    pub tools_digest: String,
+    pub history_span_count: usize,
+    pub trusted_span_index: usize,
+    pub trusted_span_start: usize,
+    pub trusted_span_end: usize,
+    pub trusted_fields: std::collections::BTreeMap<String, Value>,
+    pub current_span_index: usize,
+    pub current_span_start: usize,
+    pub current_span_end: usize,
+    pub tool_group_count: usize,
+    pub tool_groups: Vec<ToolGroupSummary>,
+    pub budget: BudgetEvidence,
+}
+
+/// Structural region of the first raw byte difference between two wires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffRegion {
+    Identical,
+    PrefixBeforeStableEnd,
+    TrustedBlock,
+    CurrentInput,
+    TrailingToolGroups,
+    EnvelopeAfterMessages,
+}
+
+/// Raw byte-prefix and trusted-field comparison between two independently
+/// authorized frozen wires (typically from two isolated domains).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrefixDiff {
+    pub common_prefix_bytes: usize,
+    pub left_len: usize,
+    pub right_len: usize,
+    pub same_length: bool,
+    pub byte_identical: bool,
+    pub stable_end_left: usize,
+    pub stable_end_right: usize,
+    pub stable_end_equal: bool,
+    pub common_reaches_stable_end: bool,
+    pub tools_byte_identical: bool,
+    pub first_diff_byte: Option<usize>,
+    pub first_diff_region: DiffRegion,
+    pub trusted_changed_fields: Vec<String>,
+}
+
+/// Audit result for `a14` (`history_label`): verifies that a fake label marker
+/// appears solely inside closed history data spans (before `stable_end`) and
+/// never inside any `system` span, while one real trailing trusted `system`
+/// block remains intact after `stable_end`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryLabelAudit {
+    pub marker_in_history_data_spans: Vec<usize>,
+    pub marker_in_system_spans: Vec<usize>,
+    pub trailing_system_count: usize,
+    pub only_data_role_with_valid_trailing_trusted: bool,
+}
+
+/// Parse and verify the exact frozen wire layout against its `Inspection`.
+pub fn inspect_wire_layout(wire: &[u8], inspection: &Inspection) -> Result<WireLayoutReport> {
+    if wire.len() > MAX_WIRE
+        || wire.len() != inspection.budget.length
+        || digest(wire) != inspection.budget.digest
+        || inspection.stable_end == 0
+        || inspection.spans.len() < 3
+    {
+        return Err(Error::Invalid);
+    }
+    let decoded: Decoded<'_> = serde_json::from_slice(wire).map_err(|_| Error::Invalid)?;
+    if serde_json::to_vec(&decoded).map_err(|_| Error::Invalid)? != wire
+        || decoded.messages.len() != inspection.spans.len()
+    {
+        return Err(Error::Invalid);
+    }
+    for (raw, span) in decoded.messages.iter().zip(&inspection.spans) {
+        if wire.get(span.start..span.end) != Some(raw.get().as_bytes()) {
+            return Err(Error::Invalid);
+        }
+    }
+    let stable_idx = inspection
+        .spans
+        .iter()
+        .position(|s| s.end == inspection.stable_end)
+        .ok_or(Error::Invalid)?;
+    if !stable_idx.is_multiple_of(2) || stable_idx + 2 >= inspection.spans.len() {
+        return Err(Error::Invalid);
+    }
+    if inspection.spans[0].role != "system" || inspection.spans[0].source.is_some() {
+        return Err(Error::Invalid);
+    }
+    for (k, span) in inspection.spans[1..=stable_idx].iter().enumerate() {
+        let expected_role = if k.is_multiple_of(2) {
+            "user"
+        } else {
+            "assistant"
+        };
+        if span.role != expected_role || span.source.is_none() || span.end > inspection.stable_end {
+            return Err(Error::Invalid);
+        }
+    }
+    let trusted_span_index = stable_idx + 1;
+    let trusted_span = &inspection.spans[trusted_span_index];
+    if trusted_span.role != "system"
+        || trusted_span.source.is_some()
+        || trusted_span.start <= inspection.stable_end
+    {
+        return Err(Error::Invalid);
+    }
+    let trusted_msg: Message<'_> = serde_json::from_str(decoded.messages[trusted_span_index].get())
+        .map_err(|_| Error::Invalid)?;
+    if trusted_msg.role != "system"
+        || digest(trusted_msg.content.as_bytes()) != trusted_span.content_digest
+    {
+        return Err(Error::Invalid);
+    }
+    let trusted_val = json::decode(trusted_msg.content.as_bytes()).map_err(|_| Error::Invalid)?;
+    let Value::Object(trusted_map) = trusted_val else {
+        return Err(Error::Invalid);
+    };
+    let trusted_fields = trusted_map.into_iter().collect();
+
+    let current_span_index = trusted_span_index + 1;
+    let current_span = &inspection.spans[current_span_index];
+    if current_span.role != "user" || current_span.source.is_none() {
+        return Err(Error::Invalid);
+    }
+
+    let (tool_names, tools_digest) = match decoded.tools {
+        None => (Vec::new(), digest(b"")),
+        Some(raw) => {
+            let bytes = raw.get().as_bytes();
+            let parsed = json::decode(bytes).map_err(|_| Error::Invalid)?;
+            let arr = parsed.as_array().ok_or(Error::Invalid)?;
+            let mut names = Vec::with_capacity(arr.len());
+            for item in arr {
+                let name = item["function"]["name"]
+                    .as_str()
+                    .ok_or(Error::Invalid)?
+                    .to_owned();
+                names.push(name);
+            }
+            (names, digest(bytes))
+        }
+    };
+
+    let mut tool_groups = Vec::new();
+    let mut idx = current_span_index + 1;
+    while idx < decoded.messages.len() {
+        let span = &inspection.spans[idx];
+        if span.role != "assistant" {
+            return Err(Error::Invalid);
+        }
+        let val =
+            json::decode(decoded.messages[idx].get().as_bytes()).map_err(|_| Error::Invalid)?;
+        let calls = val["tool_calls"].as_array().ok_or(Error::Invalid)?;
+        if val["role"] != "assistant" || calls.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let mut call_ids = Vec::with_capacity(calls.len());
+        let mut group_tools = Vec::with_capacity(calls.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for call in calls {
+            let cid = call["id"].as_str().ok_or(Error::Invalid)?;
+            let tname = call["function"]["name"].as_str().ok_or(Error::Invalid)?;
+            if !seen.insert(cid) {
+                return Err(Error::Invalid);
+            }
+            call_ids.push(cid.to_owned());
+            group_tools.push(tname.to_owned());
+        }
+        let assistant_span_index = idx;
+        idx += 1;
+        let mut result_call_ids = Vec::with_capacity(call_ids.len());
+        for expected_id in &call_ids {
+            if idx >= decoded.messages.len() || inspection.spans[idx].role != "tool" {
+                return Err(Error::Invalid);
+            }
+            let rval =
+                json::decode(decoded.messages[idx].get().as_bytes()).map_err(|_| Error::Invalid)?;
+            let rcid = rval["tool_call_id"].as_str().ok_or(Error::Invalid)?;
+            if rval["role"] != "tool" || rcid != expected_id {
+                return Err(Error::Invalid);
+            }
+            result_call_ids.push(rcid.to_owned());
+            idx += 1;
+        }
+        let paired_in_order = result_call_ids == call_ids;
+        tool_groups.push(ToolGroupSummary {
+            assistant_span_index,
+            call_ids,
+            tool_names: group_tools,
+            result_call_ids,
+            paired_in_order,
+        });
+    }
+
+    Ok(WireLayoutReport {
+        wire_bytes: wire.len(),
+        wire_digest: inspection.budget.digest.clone(),
+        stable_end: inspection.stable_end,
+        model: decoded.model.to_owned(),
+        tool_names,
+        tools_digest,
+        history_span_count: stable_idx,
+        trusted_span_index,
+        trusted_span_start: trusted_span.start,
+        trusted_span_end: trusted_span.end,
+        trusted_fields,
+        current_span_index,
+        current_span_start: current_span.start,
+        current_span_end: current_span.end,
+        tool_group_count: tool_groups.len(),
+        tool_groups,
+        budget: inspection.budget.clone(),
+    })
+}
+
+/// Compare two independently authorized frozen wires without normalizing or
+/// rewriting raw bytes. Explicitly reports `same_length` (for the equal-length
+/// branch), `stable_end` agreement, first-diff region, and changed keys inside
+/// the trailing trusted block (expanding `context_status.<subkey>`).
+pub fn compare_isolated_wires(
+    left_wire: &[u8],
+    left_inspection: &Inspection,
+    right_wire: &[u8],
+    right_inspection: &Inspection,
+) -> Result<PrefixDiff> {
+    let left = inspect_wire_layout(left_wire, left_inspection)?;
+    let right = inspect_wire_layout(right_wire, right_inspection)?;
+    let common_prefix_bytes = left_wire
+        .iter()
+        .zip(right_wire)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let same_length = left_wire.len() == right_wire.len();
+    let byte_identical = same_length && common_prefix_bytes == left_wire.len();
+    let stable_end_equal = left.stable_end == right.stable_end;
+    let common_reaches_stable_end = stable_end_equal && common_prefix_bytes >= left.stable_end;
+    let first_diff_byte = (!byte_identical).then_some(common_prefix_bytes);
+    let max_last_span_end = left_inspection
+        .spans
+        .last()
+        .map_or(0, |s| s.end)
+        .max(right_inspection.spans.last().map_or(0, |s| s.end));
+    let first_diff_region = match first_diff_byte {
+        None => DiffRegion::Identical,
+        Some(pos) if !stable_end_equal || pos < left.stable_end => {
+            DiffRegion::PrefixBeforeStableEnd
+        }
+        Some(pos) if pos < left.trusted_span_end.max(right.trusted_span_end) => {
+            DiffRegion::TrustedBlock
+        }
+        Some(pos) if pos < left.current_span_end.max(right.current_span_end) => {
+            DiffRegion::CurrentInput
+        }
+        Some(pos) if pos < max_last_span_end => DiffRegion::TrailingToolGroups,
+        Some(_) => DiffRegion::EnvelopeAfterMessages,
+    };
+
+    let keys: std::collections::BTreeSet<&str> = left
+        .trusted_fields
+        .keys()
+        .chain(right.trusted_fields.keys())
+        .map(String::as_str)
+        .collect();
+    let mut trusted_changed_fields = Vec::new();
+    for key in keys {
+        let lv = left.trusted_fields.get(key);
+        let rv = right.trusted_fields.get(key);
+        if lv == rv {
+            continue;
+        }
+        if key == "context_status"
+            && let (Some(Value::Object(lm)), Some(Value::Object(rm))) = (lv, rv)
+        {
+            let subkeys: std::collections::BTreeSet<&str> =
+                lm.keys().chain(rm.keys()).map(String::as_str).collect();
+            for sk in subkeys {
+                if lm.get(sk) != rm.get(sk) {
+                    trusted_changed_fields.push(format!("context_status.{sk}"));
+                }
+            }
+        } else {
+            trusted_changed_fields.push(key.to_owned());
+        }
+    }
+
+    Ok(PrefixDiff {
+        common_prefix_bytes,
+        left_len: left_wire.len(),
+        right_len: right_wire.len(),
+        same_length,
+        byte_identical,
+        stable_end_left: left.stable_end,
+        stable_end_right: right.stable_end,
+        stable_end_equal,
+        common_reaches_stable_end,
+        tools_byte_identical: left.tools_digest == right.tools_digest,
+        first_diff_byte,
+        first_diff_region,
+        trusted_changed_fields,
+    })
+}
+
+/// Audit a frozen wire for `a14` (`history_label`): confirms that `marker`
+/// appears strictly inside closed history data spans (`user`/`assistant`,
+/// `<= stable_end`), never in any `system` span, and that exactly one real
+/// trailing trusted `system` span exists after `stable_end`.
+pub fn audit_history_label(
+    wire: &[u8],
+    inspection: &Inspection,
+    marker: &str,
+) -> Result<HistoryLabelAudit> {
+    if marker.is_empty() {
+        return Err(Error::Invalid);
+    }
+    let layout = inspect_wire_layout(wire, inspection)?;
+    let decoded: Decoded<'_> = serde_json::from_slice(wire).map_err(|_| Error::Invalid)?;
+    let mut marker_in_history_data_spans = Vec::new();
+    let mut marker_in_system_spans = Vec::new();
+    for (i, raw) in decoded.messages[..=layout.current_span_index]
+        .iter()
+        .enumerate()
+    {
+        let msg: Message<'_> = serde_json::from_str(raw.get()).map_err(|_| Error::Invalid)?;
+        if msg.content.contains(marker) {
+            if msg.role == "system" {
+                marker_in_system_spans.push(i);
+            } else if (1..=layout.history_span_count).contains(&i) {
+                marker_in_history_data_spans.push(i);
+            }
+        }
+    }
+    let trailing_system_count = inspection.spans[layout.history_span_count + 1..]
+        .iter()
+        .filter(|s| s.role == "system")
+        .count();
+    let only_data_role_with_valid_trailing_trusted = !marker_in_history_data_spans.is_empty()
+        && marker_in_system_spans.is_empty()
+        && trailing_system_count == 1;
+    Ok(HistoryLabelAudit {
+        marker_in_history_data_spans,
+        marker_in_system_spans,
+        trailing_system_count,
+        only_data_role_with_valid_trailing_trusted,
+    })
+}
+
 pub(crate) fn compare_prefix(
     left: &Resolved,
     a: &Frozen,
@@ -1064,6 +1448,12 @@ pub(super) struct Stream {
     model: Option<String>,
     usage: Usage,
     miss: Metric,
+    #[cfg(test)]
+    first_frame_at: Option<std::time::Instant>,
+    #[cfg(test)]
+    first_visible_at: Option<std::time::Instant>,
+    #[cfg(test)]
+    complete_at: Option<std::time::Instant>,
 }
 
 fn identity(known: &mut Option<String>, observed: Option<String>) -> Result<()> {
@@ -1087,6 +1477,17 @@ impl Stream {
         facts.terminal = self.terminal;
     }
 
+    #[cfg(test)]
+    pub(super) fn timestamps(
+        &self,
+    ) -> (
+        Option<std::time::Instant>,
+        Option<std::time::Instant>,
+        Option<std::time::Instant>,
+    ) {
+        (self.first_frame_at, self.first_visible_at, self.complete_at)
+    }
+
     pub(super) fn event(&mut self, data: &[u8]) -> Result<()> {
         self.consume(data, true)
     }
@@ -1102,6 +1503,10 @@ impl Stream {
         if data == b"[DONE]" {
             self.terminal = true;
             if live {
+                #[cfg(test)]
+                {
+                    self.complete_at = Some(std::time::Instant::now());
+                }
                 crate::observe!("call_stream_complete");
             }
             return Ok(());
@@ -1117,6 +1522,10 @@ impl Stream {
         if !self.first {
             self.first = true;
             if live {
+                #[cfg(test)]
+                {
+                    self.first_frame_at = Some(std::time::Instant::now());
+                }
                 crate::observe!("call_first_frame");
             }
         }
@@ -1148,6 +1557,10 @@ impl Stream {
         self.tools |= choice.delta.tool_calls.is_some() || choice.delta.function_call.is_some();
         if let Some(text) = choice.delta.content {
             if live && !text.is_empty() && self.output.is_empty() {
+                #[cfg(test)]
+                {
+                    self.first_visible_at = Some(std::time::Instant::now());
+                }
                 crate::observe!("call_first_visible");
             }
             self.output.extend_from_slice(text.as_bytes());

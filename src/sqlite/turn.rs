@@ -127,8 +127,9 @@ fn reconstruct(db: &Connection, p: &str, owner: &SourceId, boot: &str) -> Result
                     boot.to_owned(),
                 );
                 t.text = true;
-                let (_, grant) = decode_registration(registration.as_deref())?;
+                let Registration(_, grant, review) = decode_registration(registration.as_deref())?;
                 t.notice = grant;
+                t.review = review;
                 turn = Some(t);
             }
             (Some(Origin::Turn(cmd)), Some(t)) if cmd.owner == *owner => {
@@ -391,8 +392,17 @@ impl Local {
                 let next = crate::action::register(&session.work, &r.source_id, r.event_seq, text)?;
                 let delta = (next != session.work).then_some(next);
                 let grant = explicit.clone().or_else(|| notice_grant(text));
-                registration =
-                    Some(serde_json::to_vec(&(delta, grant)).map_err(|_| Error::Invalid)?);
+                // An independent later input can intersect a pending write.
+                // Keep ordinary inputs on the unaugmented request path.
+                let review = session
+                    .inputs
+                    .iter()
+                    .any(|item| !item.closed && item.waits.iter().any(|w| w == "Approval"))
+                    .then(|| crate::main::ReviewManifest::new(text));
+                registration = Some(
+                    serde_json::to_vec(&Registration(delta, grant, review))
+                        .map_err(|_| Error::Invalid)?,
+                );
                 r.followups.push(r.source_id.clone());
                 (r.source_id.clone(), 1, Some(candidate))
             }
@@ -408,8 +418,18 @@ impl Local {
                             return Err(Error::NoProgress);
                         }
                         Op::TextClaim(cfg, rev, _)
-                        | Op::Control(_, Control::Replan(cfg, rev, _)) => {
-                            if matches!(&cmd.op, Op::Control(_, Control::Replan(_, _, true))) {
+                        | Op::TextClaimConfigured(cfg, rev, _, _)
+                        | Op::Control(
+                            _,
+                            Control::Replan(cfg, rev, _) | Control::ReplanActive(cfg, rev),
+                        ) => {
+                            if matches!(
+                                &cmd.op,
+                                Op::Control(
+                                    _,
+                                    Control::Replan(_, _, true) | Control::ReplanActive(..)
+                                )
+                            ) {
                                 if session.active.as_ref() != Some(&cmd.owner) {
                                     return Err(Error::Conflict);
                                 }
@@ -424,6 +444,16 @@ impl Local {
                         }
                         Op::Control(_, Control::Resume) => {
                             session.require_slot(&cmd.owner, true)?;
+                            if t.view.waits == ["PendingReview"] {
+                                let seq = session.input(&cmd.owner)?.seq;
+                                if session
+                                    .inputs
+                                    .iter()
+                                    .any(|input| input.seq > seq && !input.reviewed)
+                                {
+                                    return Err(Error::Conflict);
+                                }
+                            }
                             if t.view.waits == ["ExpiredUnsent"]
                                 && self.call_status(p, &t.view.step.slot())?.disposition
                                     != Some(crate::call::Disposition::ExpiredUnsent)
@@ -483,6 +513,11 @@ impl Local {
                             return Err(Error::Conflict);
                         }
                         Op::Output(..) | Op::SourceGap(..) => {
+                            if let Op::Output(_, _, text) = &cmd.op
+                                && !t.receipts_match(&session, text)
+                            {
+                                return Err(Error::Conflict);
+                            }
                             let gap = session.restricted && t.partial_read();
                             if gap != matches!(cmd.op, Op::SourceGap(..))
                                 || session.active.as_ref() != Some(&cmd.owner)
@@ -521,6 +556,22 @@ impl Local {
                     }
                 }
                 let expected = match &cmd.op {
+                    Op::Assess(_, assessment) => {
+                        let session = self.session_view(p)?;
+                        if t.settings_rev != session.settings_rev
+                            || session.input(&cmd.owner)?.reviewed
+                            || session.active.as_ref() != Some(&cmd.owner)
+                            || self.status()?.grant_revision != assessment.grant
+                            || (assessment.unrelated && session.restricted)
+                            || self
+                                .call_snapshot(p, &t.view.step.slot())?
+                                .and_then(|c| c.saved)
+                                .is_none_or(|s| s.output_digest != assessment.digest)
+                        {
+                            return Err(Error::Conflict);
+                        }
+                        Some(&assessment.response)
+                    }
                     Op::Register(_, read) => {
                         if read.boot != self.boot || crate::call::now_ms()? >= read.deadline {
                             return Err(Error::NoProgress);
@@ -571,9 +622,13 @@ impl Local {
     }
 }
 
-fn decode_registration(
-    bytes: Option<&[u8]>,
-) -> Result<(Option<serde_json::Value>, Option<crate::main::NoticeGrant>)> {
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Registration(
+    Option<serde_json::Value>,
+    Option<crate::main::NoticeGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] Option<crate::main::ReviewManifest>,
+);
+fn decode_registration(bytes: Option<&[u8]>) -> Result<Registration> {
     serde_json::from_slice(bytes.ok_or(Error::Domain)?).map_err(|_| Error::Domain)
 }
 impl Local {
@@ -592,7 +647,7 @@ impl Local {
         let mut hidden_inputs = std::collections::HashSet::new();
         let mut hidden_publications = std::collections::HashSet::new();
         let mut stmt = self.db.prepare_cached(
-            "SELECT r.args,r.intent_digest,r.source_id,e.event_seq,o.length,t.registration
+            "SELECT r.args,r.intent_digest,r.source_id,e.event_seq,o.length,t.registration,o.digest
             FROM receipts r JOIN events e USING(event_seq,tx_seq,source_id)
             JOIN object_refs o USING(source_id) LEFT JOIN turn_events t USING(tx_seq)
             WHERE r.principal=?1 AND o.role='text' AND e.stream='Main' AND e.event_seq<=?2 ORDER BY r.tx_seq",
@@ -629,9 +684,14 @@ impl Local {
                     }
                     let length = row.get(4)?;
                     let registration: Vec<u8> = row.get(5)?;
-                    let (state, grant) = decode_registration(Some(&registration))?;
+                    let Registration(state, grant, _) = decode_registration(Some(&registration))?;
                     if let Some(work) = state {
                         session.work = work
+                    }
+                    #[cfg(test)]
+                    {
+                        let obj_digest: String = row.get(6)?;
+                        session.source_digests.insert(source.0.clone(), obj_digest);
                     }
                     session.inputs.push(TextInput {
                         owner: source,
@@ -694,6 +754,10 @@ impl Local {
             session
                 .inputs
                 .retain(|x| !hidden_inputs.contains(&x.owner.0));
+            #[cfg(test)]
+            session
+                .source_digests
+                .retain(|id, _| !hidden_inputs.contains(id));
             for input in &mut session.inputs {
                 if hidden_publications.contains(&input.owner.0) {
                     input.publication = None;

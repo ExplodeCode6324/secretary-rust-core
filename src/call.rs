@@ -280,15 +280,87 @@ pub(crate) struct TransferFacts {
     pub(crate) terminal: bool,
 }
 
+/// Monotonic in-process transport timings captured during `SendPermit::send`
+/// for unit/measurement verification (`a50`).
+///
+/// Measured strictly from `std::time::Instant` on the transport thread and
+/// never persisted to storage or used for business decisions. Absent stages
+/// remain `Metric::Unknown` so unknown is never conflated with `Metric::Known(0)`.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TransferTiming {
+    pub(crate) first_byte_us: Metric,
+    pub(crate) first_frame_us: Metric,
+    pub(crate) first_visible_us: Metric,
+    pub(crate) complete_us: Metric,
+}
+
+/// Owner-only, read-only inspection bundle for a committed Call slot in tests.
+///
+/// Re-verifies live authorization over every referenced source before and after
+/// reading CAS pins; never mutates business state or mints a permit.
+#[cfg(test)]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CallEvidence {
+    pub(crate) status: CallStatus,
+    pub(crate) plan: RequestPlan,
+    pub(crate) wire: Vec<u8>,
+    pub(crate) inspection: Inspection,
+    pub(crate) saved_frames: Option<Vec<u8>>,
+    pub(crate) saved_output: Option<Vec<u8>>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for CallEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallEvidence")
+            .field("slot", &self.status.snapshot.slot)
+            .field("state", &self.status.snapshot.state)
+            .field("wire_bytes", &self.wire.len())
+            .field("stable_end", &self.inspection.stable_end)
+            .field("has_saved_frames", &self.saved_frames.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Owner-only, read-only storage and CAS byte accounting snapshot for tests (`a50`).
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StorageAccounting {
+    pub(crate) tx_head: u64,
+    pub(crate) event_head: u64,
+    pub(crate) receipts: u64,
+    pub(crate) references: u64,
+    pub(crate) sqlite_bytes: u64,
+    pub(crate) wal_bytes: u64,
+    pub(crate) original_unique_bytes: u64,
+    pub(crate) wire_unique_bytes: u64,
+    pub(crate) checkpoint_unique_bytes: u64,
+    pub(crate) inspection_unique_bytes: u64,
+    pub(crate) tools_unique_bytes: u64,
+    pub(crate) frames_unique_bytes: u64,
+    pub(crate) output_unique_bytes: u64,
+    pub(crate) total_dedup_cas_bytes: u64,
+}
+
 pub struct Transmission {
     slot: CallSlot,
     attempt_id: String,
     raw: RawResponse,
     outcome: Outcome,
     facts: Option<TransferFacts>,
+    #[cfg(test)]
+    timing: TransferTiming,
 }
 
 impl Transmission {
+    /// Monotonic transport timing deltas captured during this `SendPermit::send`.
+    #[cfg(test)]
+    pub(crate) fn timing(&self) -> TransferTiming {
+        self.timing
+    }
     pub(crate) fn facts(&self) -> Option<TransferFacts> {
         self.facts
     }
@@ -438,6 +510,10 @@ pub(crate) trait CallPort {
         result: &Transmission,
     ) -> Result<Snapshot>;
     fn call_snapshot(&self, actor: &Principal, slot: &CallSlot) -> Result<Option<Snapshot>>;
+    #[cfg(test)]
+    fn call_evidence(&self, actor: &Principal, slot: &CallSlot) -> Result<CallEvidence>;
+    #[cfg(test)]
+    fn storage_accounting(&self, actor: &Principal) -> Result<StorageAccounting>;
     fn saved_output(&self, actor: &Principal, slot: &CallSlot) -> Result<Vec<u8>>;
     /// The original command, scoped to the principal and slot. Only a
     /// conclusive lookup on a healthy connection can clear its local hold.

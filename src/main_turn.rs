@@ -20,7 +20,14 @@ pub(crate) struct Command {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Op {
     Claim(Box<Settings>),
+    Assess(StepRef, crate::main::Assessment),
     TextClaim(Box<Settings>, u64, Option<u64>),
+    TextClaimConfigured(
+        Box<Settings>,
+        u64,
+        Option<u64>,
+        crate::main::TextClaimOptions,
+    ),
     Control(StepRef, Control),
     Await(StepRef, String, String, u64, Option<Vec<Value>>),
     Effect(StepRef, Box<Effect>),
@@ -41,8 +48,9 @@ const NOT_ACCEPTED: &str = "本次新增承诺未获批准，未接受。已有�
 impl Op {
     fn expected(&self) -> Option<&StepRef> {
         match self {
-            Self::Claim(_) | Self::TextClaim(..) => None,
-            Self::Control(s, _)
+            Self::Claim(_) | Self::TextClaim(..) | Self::TextClaimConfigured(..) => None,
+            Self::Assess(s, _)
+            | Self::Control(s, _)
             | Self::Await(s, ..)
             | Self::Effect(s, _)
             | Self::Guide(s, _)
@@ -58,7 +66,10 @@ impl Op {
     }
     pub fn entry(&self) -> Entry {
         let (author, text) = match self {
-            Self::Claim(_) | Self::TextClaim(..) => (Author::Environment, "turn.claimed".into()),
+            Self::Claim(_) | Self::TextClaim(..) | Self::TextClaimConfigured(..) => {
+                (Author::Environment, "turn.claimed".into())
+            }
+            Self::Assess(..) => (Author::Environment, "input.assessed".into()),
             Self::Await(..) => (Author::Environment, "approval.pending".into()),
             Self::Control(_, control) => (
                 if matches!(control, Control::Decline(_) | Control::Invalidate(..)) {
@@ -70,7 +81,7 @@ impl Op {
                     Control::Reply(..) => "turn.reply",
                     Control::Wait(_) => "turn.wait",
                     Control::Resume => "turn.resume",
-                    Control::Replan(..) => "turn.replan",
+                    Control::Replan(..) | Control::ReplanActive(..) => "turn.replan",
                     Control::End(_) => "turn.end",
                     Control::Grant(_) => "turn.grant",
                     Control::AutoGrant => "turn.auto_grant",
@@ -106,6 +117,8 @@ pub(crate) struct Turn {
     pub text: bool,
     pub settings_rev: u64,
     pub notice: Option<NoticeGrant>,
+    pub review: Option<crate::main::ReviewManifest>,
+    assessed: Option<String>,
     pub decision: Option<bool>,
     pub awaiting: Option<(String, u64)>,
     pub question: Option<String>,
@@ -115,6 +128,9 @@ pub(crate) struct Turn {
     pub settings: Option<Settings>,
     pub guidance: Vec<String>,
     pub guidance_pending: bool,
+    pub clock_ms: Option<u64>,
+    #[cfg(test)]
+    pub source_refs: crate::main::SourceRefMode,
     batch_start: usize,
     pub boot: String,
 }
@@ -140,6 +156,8 @@ impl Turn {
             text: false,
             settings_rev: 1,
             notice: None,
+            review: None,
+            assessed: None,
             decision: None,
             awaiting: None,
             question: None,
@@ -150,6 +168,9 @@ impl Turn {
             settings: None,
             guidance: vec![],
             guidance_pending: false,
+            clock_ms: None,
+            #[cfg(test)]
+            source_refs: crate::main::SourceRefMode::PerTurnRandom,
             batch_start: 0,
             view: TurnView {
                 settings_rev: 0,
@@ -177,6 +198,26 @@ impl Turn {
                 response: None,
             },
         }
+    }
+    // An acceptance citation must be a whole visible Work receipt. A
+    // leading substring of a fabricated identifier cannot acknowledge it.
+    pub(crate) fn receipts_match(&self, session: &SessionView, text: &str) -> bool {
+        let cited: Vec<_> = text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| word.starts_with("wacc_"))
+            .collect();
+        self.acceptance
+            .iter()
+            .all(|id| cited.contains(&id.as_str()))
+            && cited.iter().all(|id| {
+                session.work["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["acceptance_receipt"] == *id
+                            && (!self.acceptance.iter().any(|proof| proof == id)
+                                || item["state"] == "Open")
+                    })
+                })
+            })
     }
     fn settings(&self) -> Result<&Settings> {
         self.settings.as_ref().ok_or(Error::Conflict)
@@ -304,15 +345,32 @@ impl Turn {
         }
         let next = crate::application::revision_next(self.view.revision)?;
         match op {
-            Op::Claim(settings) | Op::TextClaim(settings, ..) => {
-                if self.text != matches!(op, Op::TextClaim(..)) {
+            Op::Claim(settings)
+            | Op::TextClaim(settings, ..)
+            | Op::TextClaimConfigured(settings, ..) => {
+                let is_text = matches!(op, Op::TextClaim(..) | Op::TextClaimConfigured(..));
+                if self.text != is_text {
                     return Err(Error::Conflict);
                 }
                 self.view.allowance = settings.allowance;
-                if let Op::TextClaim(_, revision, deadline) = op {
-                    self.view.quota_expires_at = *deadline;
-                    self.settings_rev = *revision;
-                    self.view.settings_rev = *revision;
+                match op {
+                    Op::TextClaim(_, revision, deadline) => {
+                        self.view.quota_expires_at = *deadline;
+                        self.settings_rev = *revision;
+                        self.view.settings_rev = *revision;
+                    }
+                    Op::TextClaimConfigured(_, revision, deadline, opts) => {
+                        opts.validate()?;
+                        self.view.quota_expires_at = *deadline;
+                        self.settings_rev = *revision;
+                        self.view.settings_rev = *revision;
+                        self.clock_ms = opts.clock_ms;
+                        #[cfg(test)]
+                        {
+                            self.source_refs = opts.source_refs;
+                        }
+                    }
+                    _ => {}
                 }
                 if self.settings.is_some() {
                     return Err(Error::Conflict);
@@ -329,6 +387,20 @@ impl Turn {
                 }
                 self.settings = Some(*settings.clone());
                 self.view.step.revision = next;
+            }
+            Op::Assess(_, decision) => {
+                if self.review.is_none() || self.assessed.as_ref() == Some(&decision.response) {
+                    return Err(Error::Conflict);
+                }
+                self.assessed = Some(decision.response.clone());
+                self.view.controls.push(
+                    if decision.unrelated {
+                        "ReviewUnrelated"
+                    } else {
+                        "ReviewNeedsDecision"
+                    }
+                    .into(),
+                );
             }
             Op::Guide(_, text) => {
                 if text.trim().is_empty() {
@@ -726,8 +798,10 @@ impl Queue {
             && matches!(
                 op,
                 Op::TextClaim(..)
+                    | Op::TextClaimConfigured(..)
                     | Op::Control(..)
                     | Op::Await(..)
+                    | Op::Assess(..)
                     | Op::Guide(..)
                     | Op::Cancel(..)
             )
@@ -817,6 +891,41 @@ impl Queue {
             return self.turn_end_with_reason(token, key, step, "MasterCancelled");
         }
         self.change_turn(token, key, &step.owner, Op::Cancel(step.clone()))
+    }
+
+    /// Stage a `Prepared` Call checkpoint for the current Main step without
+    /// minting a `SendPermit` or transmitting.
+    ///
+    /// Uses the exact same role authorization, allowance/expiry check, Context
+    /// assembly, and Call pinning as `Runtime::advance`.
+    pub fn prepare_turn_step(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+    ) -> Result<call::Snapshot> {
+        let role = MainRole { queue: self, token };
+        let plan = role.context(step)?;
+        self.prepare_step(token, key, plan)
+    }
+
+    /// Re-assemble the current Main step from live state and open a single-use
+    /// `SendPermit` only if the previously staged `Prepared` checkpoint still
+    /// matches live grants, settings, instructions, tool definitions, history,
+    /// and residency byte-for-byte.
+    ///
+    /// Any intervening grant, settings, tool/schema, guidance, or history change
+    /// invalidates the staged plan with zero transmission and zero debit.
+    pub fn begin_turn_step(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        credential: String,
+    ) -> Result<call::SendPermit> {
+        let role = MainRole { queue: self, token };
+        let plan = role.context(step)?;
+        self.begin_step(token, key, plan, credential)
     }
 
     /// Reassemble a stale unsent checkpoint or a confirmed capacity refusal
@@ -947,8 +1056,46 @@ impl Role for MainRole<'_> {
     fn originals(&self, saved: &Snapshot) -> Result<(Vec<u8>, Vec<u8>)> {
         self.queue.native_originals(self.token, saved)
     }
-    fn check_model(&self, step: &StepRef, saved: &Saved) -> Result<()> {
-        provider::verify_step_model(&self.load(step)?.settings()?.limits, saved)
+    fn check_model(&self, step: &StepRef, snapshot: &Snapshot) -> Result<()> {
+        let saved = snapshot.saved.as_ref().ok_or(Error::Domain)?;
+        let turn = self.load(step)?;
+        provider::verify_step_model(&turn.settings()?.limits, saved)?;
+        if turn.review.is_none()
+            || turn.assessed.as_ref() == Some(&saved.response_id)
+            || !matches!(saved.stop, call::Stop::End | call::Stop::Tools)
+        {
+            return Ok(());
+        }
+        let original = snapshot.clone();
+        let decision = self
+            .queue
+            .inspect_turn(self.token, &step.owner, move |turn, host| {
+                let session = host.store.io.session_view(&host.actor)?;
+                if session.input(&original.slot.owner)?.reviewed {
+                    return Ok(None);
+                }
+                let saved = original.saved.as_ref().ok_or(Error::Domain)?;
+                let (wire, _) = host.store.io.native_originals(&host.actor, &original)?;
+                let content = host.store.io.saved_output(&host.actor, &original.slot)?;
+                if digest(&content) != saved.output_digest {
+                    return Err(Error::CorruptObject);
+                }
+                Ok(Some(crate::main::Assessment {
+                    response: saved.response_id.clone(),
+                    digest: saved.output_digest.clone(),
+                    grant: host.store.status()?.grant_revision,
+                    unrelated: !session.restricted
+                        && turn.proposal_matches(host, &session, &wire, &content)?,
+                }))
+            })?;
+        if let Some(decision) = decision {
+            self.commit(
+                step,
+                &step.key("assess"),
+                Op::Assess(step.clone(), decision),
+            )?;
+        }
+        Ok(())
     }
     fn interrupted(&self, step: &StepRef, snapshot: &Snapshot) -> Result<Yield> {
         use crate::call::Calls;
@@ -981,8 +1128,17 @@ impl Role for MainRole<'_> {
         Ok(Yield::Wait(reason.into()))
     }
     fn complete(&self, step: &StepRef, saved: &Saved, text: String) -> Result<Yield> {
+        let current = self.load(step)?;
+        let text = if current.review.is_some() {
+            match crate::main::review_answer(&text) {
+                Ok(answer) => answer,
+                Err(_) => return self.park(step, "InvalidResponse"),
+            }
+        } else {
+            text
+        };
         if text.trim().is_empty()
-            || !self.load(step)?.text
+            || !current.text
                 && !self.state(step)?.reads.iter().any(|r| {
                     r.paired && r.result.as_ref().is_some_and(|page| page.source.is_some())
                 })
@@ -990,19 +1146,11 @@ impl Role for MainRole<'_> {
             return self.park(step, "MissingRead");
         }
         let id = saved.response_id.clone();
-        let current = self.load(step)?;
-        if !current.acceptance.is_empty() {
-            let session = self.queue.session(self.token)?;
-            if current.acceptance.iter().any(|proof| {
-                !text.contains(proof)
-                    || !session.work["items"].as_array().is_some_and(|items| {
-                        items
-                            .iter()
-                            .any(|item| item["acceptance_receipt"] == *proof)
-                    })
-            }) {
-                return self.park(step, "InvalidCommitmentReceipt");
-            }
+        if current.text
+            && (!current.acceptance.is_empty() || text.contains("wacc_"))
+            && !current.receipts_match(&self.queue.session(self.token)?, &text)
+        {
+            return self.park(step, "InvalidCommitmentReceipt");
         }
         if current.guidance_pending {
             self.commit(
@@ -1431,7 +1579,10 @@ impl Turn {
                 // including displacement caused by withdrawn visibility.
                 // Expiry remains Closed in Call. Resume can only restore the
                 // slot to its owner. Only call.renew can issue a new binding.
-                if self.view.waits == ["Uncertain"] || self.view.waits == ["ExpiredUnsent"] {
+                if self.view.waits == ["Uncertain"]
+                    || self.view.waits == ["ExpiredUnsent"]
+                    || self.view.waits == ["PendingReview"]
+                {
                     self.view.waits.clear();
                 }
                 if !self.view.waits.is_empty() {
@@ -1464,6 +1615,21 @@ impl Turn {
                 }
                 self.view.waits.clear();
                 self.view.parked = None;
+                "Replanned"
+            }
+            Control::ReplanActive(cfg, rev) => {
+                if parked.is_some() || !self.view.waits.is_empty() || *rev <= self.settings_rev {
+                    return Err(Error::Conflict);
+                }
+                let mut fresh = cfg.as_ref().clone();
+                if matches!(self.settings()?.mode, Mode::Strict) {
+                    fresh.mode = Mode::Strict;
+                }
+                fresh.allowance = self.settings()?.allowance;
+                fresh.auto_renew = self.settings()?.auto_renew.clone();
+                self.settings = Some(fresh);
+                self.settings_rev = *rev;
+                self.view.settings_rev = *rev;
                 "Replanned"
             }
             Control::End(reason) => {
@@ -1592,7 +1758,8 @@ impl MainRole<'_> {
                 && (&command!=key || grant!=*rev ||current.decision.is_none()){
                 return Err(Error::Denied)
             }
-            let sources=session.sources(&current.view.candidate);
+            let sources = current.sources(&session)?;
+            let active_tools = session.tools.clone().unwrap_or_else(crate::action::tools);
             let notice=session.input(&expected.owner)?.notice.clone().unwrap_or_default();
             let ctx=ActionContext{
                 session:&session,
@@ -1613,11 +1780,11 @@ impl MainRole<'_> {
                 read_io:&worker,
             };
             let result=if valid && (pure || !current.guidance_pending){
-                crate::action::execute(&ctx,&name,&args)?
+                crate::action::execute(&ctx,&name,&args,&active_tools)?
             }else{
                 let code=if valid{
                     "StaleGuidance"
-                }else if crate::action::tools().iter().any(|v|v["function"]["name"]==name){
+                }else if active_tools.iter().any(|v|v["function"]["name"]==name){
                     "InvalidArguments"
                 }else{"UnlistedTool"};
                 let content=json!({
@@ -1669,6 +1836,12 @@ impl MainRole<'_> {
                     commitment.then(|| calls.to_vec()),
                 ),
             )?;
+            return Err(Error::NoProgress);
+        }
+        if approved == Some(true) && result.error.as_deref() == Some("PendingReview") {
+            // A later correction is unresolved. Keep the original approval
+            // and ToolKey, so resumption must recheck rather than consume it.
+            self.park(step, "PendingReview")?;
             return Err(Error::NoProgress);
         }
         let local = result.work.is_some() || result.notices.is_some();

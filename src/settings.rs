@@ -118,6 +118,15 @@ fn same_target(previous: &Settings, next: &Settings) -> bool {
     {
         return true;
     }
+    #[cfg(test)]
+    if let (crate::call::Endpoint::Loopback(a), crate::call::Endpoint::OpenCode) =
+        (previous.limits.endpoint, next.limits.endpoint)
+        && a > 0
+        && previous.limits.evidence == "controlled-v2"
+        && crate::call::provider::is_authenticated_live(&next.limits)
+    {
+        return true;
+    }
     false
 }
 

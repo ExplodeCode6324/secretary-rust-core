@@ -4,6 +4,8 @@ use super::{
     AttemptAdapter, CallStatus, Control, Observation, Outcome, Probe, Reading, Verification,
     VerificationReply, transport,
 };
+#[cfg(test)]
+use super::{CallEvidence, StorageAccounting, TransferTiming};
 use super::{
     CallSlot, CallState, Calls, Endpoint, Frozen, RequestPlan, Resolved, SendPermit, Snapshot,
     Transmission, now_ms, provider,
@@ -280,6 +282,34 @@ impl Calls for Queue {
 }
 
 impl Queue {
+    /// Owner-only read of the frozen request, inspection, status, and (when
+    /// Saved) raw SSE stream for a committed Call slot in unit tests.
+    ///
+    /// Re-verifies live authorization over every referenced source before and
+    /// after reading CAS pins; never mutates business state or mints a permit.
+    #[cfg(test)]
+    pub(crate) fn call_evidence(&self, token: &str, slot: &CallSlot) -> Result<CallEvidence> {
+        read(self, "call_snapshot", token, slot, |host, slot| {
+            host.store.io.call_evidence(&host.actor, slot)
+        })
+    }
+
+    /// Owner-only read of storage, WAL, and deduplicated CAS byte accounting in tests.
+    #[cfg(test)]
+    pub(crate) fn storage_accounting(&self, token: &str) -> Result<StorageAccounting> {
+        let cred = token.to_owned();
+        self.call_job(
+            CallJob::Read,
+            "storage_accounting",
+            token.len(),
+            move |store| {
+                store.require_ready()?;
+                let actor = store.authenticate(&cred)?;
+                store.io.storage_accounting(&actor.actor)
+            },
+        )
+    }
+
     // These paths still require a fresh owner and slot check at commit.
     // The public Calls API never upgrades a caller-supplied step.
     pub(crate) fn replan_step(
@@ -613,6 +643,8 @@ fn verify_reply(
             slot: slot.clone(),
             attempt_id: attempt.to_owned(),
             facts: None,
+            #[cfg(test)]
+            timing: TransferTiming::default(),
             raw: super::RawResponse {
                 bytes: raw,
                 event_stream: false,

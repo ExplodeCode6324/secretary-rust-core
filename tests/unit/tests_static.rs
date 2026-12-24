@@ -1043,7 +1043,7 @@ fn audit_call_boundary(call_raw: &str, files: &[(String, String)]) -> Result<(),
     check_private_struct_fields(
         &code,
         "pub struct Transmission",
-        &["slot", "attempt_id", "raw", "outcome", "facts"],
+        &["slot", "attempt_id", "raw", "outcome", "facts", "timing"],
     )
     .map_err(|e| format!("Transmission: {e}"))?;
     for (header, banned) in [
@@ -1537,6 +1537,8 @@ pub struct Transmission {
     raw: Vec<u8>,
     outcome: Outcome,
     facts: Option<TransferFacts>,
+    #[cfg(test)]
+    timing: TransferTiming,
 }
 
 pub(crate) struct Dispatch {
@@ -1600,6 +1602,13 @@ pub(crate) struct Dispatch {
             LEGAL_CALL_SAMPLE.replace(
                 "    facts: Option<TransferFacts>,",
                 "    pub facts: Option<TransferFacts>,",
+            ),
+        ),
+        (
+            "pub_timing",
+            LEGAL_CALL_SAMPLE.replace(
+                "    timing: TransferTiming,",
+                "    pub timing: TransferTiming,",
             ),
         ),
         (
