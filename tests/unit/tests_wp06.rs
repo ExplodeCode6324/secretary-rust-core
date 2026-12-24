@@ -1,4 +1,4 @@
-//! WP06 #16 S1 tests (docs/fix/2026-12-24-issue16-wp06/cases.zh-CN.md).
+//! WP06 #16 tests (docs/fix/2026-12-24-issue16-wp06/cases.zh-CN.md).
 //! Module assembly only; each module documents its own scope.
 
 #[path = "wp06/fixture.rs"]
@@ -24,3 +24,24 @@ mod live;
 
 #[path = "wp06/fields.rs"]
 mod fields;
+
+#[path = "wp06/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "wp06/text_trial.rs"]
+mod text_trial;
+
+#[path = "wp06/text_fault.rs"]
+mod text_fault;
+
+#[path = "wp06/text_controls.rs"]
+mod text_controls;
+
+#[path = "wp06/text_bind.rs"]
+mod text_bind;
+
+#[path = "wp06/text_admission.rs"]
+mod text_admission;
+
+#[path = "wp06/text_paging.rs"]
+mod text_paging;

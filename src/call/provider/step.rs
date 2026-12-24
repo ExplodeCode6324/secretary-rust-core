@@ -6,6 +6,32 @@ use super::*;
 pub(super) const REV: u64 = 2;
 pub(super) const VERSION: &str = "DeepSeek V4.1 Flash 1214";
 
+/// The exact five tools admitted on WP06 Main role-owned steps.
+pub(crate) const MAIN_TOOLS: [&str; 5] = [
+    "conscious_query",
+    "conscious_update",
+    "log_list",
+    "log_read",
+    "master_notify",
+];
+
+/// Host-bound metadata names that must never appear as model tool parameters.
+const FORBIDDEN_HOST_PARAMS: [&str; 9] = [
+    "author",
+    "command_id",
+    "domain_id",
+    "grant_rev",
+    "principal",
+    "restore_epoch",
+    "route",
+    "takeover_id",
+    "tool_key",
+];
+
+pub(crate) fn is_main_tool(name: &str) -> bool {
+    MAIN_TOOLS.contains(&name)
+}
+
 // The catalog uses per-field inheritance. In particular, the endpoint's
 // tools object can specify choices only, inheriting support from the model.
 // For this pinned profile reject contradictory declarations at either level.
@@ -103,11 +129,7 @@ pub(super) fn admit(plan: &RequestPlan, size: usize, now: u64) -> Result<()> {
     {
         return Err(Error::Unsupported);
     }
-    for tool in &plan.tools {
-        if !closed(&tool["function"]["parameters"]) {
-            return Err(Error::Unsupported);
-        }
-    }
+    validate_step_tools(&plan.tools)?;
     if size > MAX_WIRE {
         return Err(Error::Capacity(size));
     }
@@ -139,6 +161,76 @@ fn closed(schema: &Value) -> bool {
         Some("array") => closed(&schema["items"]),
         _ => true,
     }
+}
+
+fn no_forbidden_host_params(schema: &Value) -> bool {
+    match schema["type"].as_str() {
+        Some("object") => schema["properties"].as_object().is_some_and(|props| {
+            props.iter().all(|(k, sub)| {
+                !FORBIDDEN_HOST_PARAMS.contains(&k.as_str()) && no_forbidden_host_params(sub)
+            })
+        }),
+        Some("array") => no_forbidden_host_params(&schema["items"]),
+        _ => true,
+    }
+}
+
+/// Validate and canonically sort tool definitions for a WP06 Main step.
+/// Syntax/schema errors return `Invalid`; unlisted, unclosed, or host-bound
+/// tool schemas return `Unsupported`.
+pub(crate) fn validate_step_tools(tools: &[Value]) -> Result<Vec<&Value>> {
+    if tools.is_empty() {
+        return Err(Error::Unsupported);
+    }
+    let defs = sorted_definitions(tools)?;
+    for tool in &defs {
+        let name = tool["function"]["name"].as_str().ok_or(Error::Invalid)?;
+        let params = &tool["function"]["parameters"];
+        if !is_main_tool(name) || !closed(params) || !no_forbidden_host_params(params) {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(defs)
+}
+
+/// Validate one closed tool group independently of wire serialization.
+/// Only `log_read` may attach an authorized original `Span`; all other tool
+/// outcomes and error settlements are non-source results (`source: None`).
+pub(crate) fn validate_group(group: &crate::runtime::NativeGroup) -> Result<()> {
+    if group.calls.is_empty() || group.calls.len() != group.results.len() {
+        return Err(Error::Invalid);
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for (call, result) in group.calls.iter().zip(&group.results) {
+        let function = &call["function"];
+        let Some(name) = function["name"].as_str().filter(|n| tools::valid_name(n)) else {
+            return Err(Error::Invalid);
+        };
+        let Some(args) = function["arguments"].as_str() else {
+            return Err(Error::Invalid);
+        };
+        if !json::decode(args.as_bytes()).is_ok_and(|v| v.is_object())
+            || !ids.insert(&result.call_id)
+            || !tools::valid_id(&result.call_id)
+            || call["id"] != result.call_id
+            || call["type"] != "function"
+            || call.as_object().is_none_or(|v| v.len() != 3)
+            || function.as_object().is_none_or(|v| v.len() != 2)
+        {
+            return Err(Error::Invalid);
+        }
+        if let Some(span) = &result.source
+            && (name != "log_read"
+                || span.source.0.is_empty()
+                || span.rev != 1
+                || span.start >= span.end
+                || span.end > i64::MAX as usize
+                || span.end.checked_sub(span.start) != Some(result.content.len()))
+        {
+            return Err(Error::Invalid);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn messages(plan: &RequestPlan) -> Result<Vec<Value>> {
@@ -191,33 +283,14 @@ pub(super) fn inspect_groups(
             Ok(())
         };
     for group in &step.groups {
-        if group.calls.is_empty() || group.calls.len() != group.results.len() {
-            return Err(Error::Invalid);
-        }
+        validate_group(group)?;
         take(
             json!({"role":"assistant","tool_calls":group.calls}),
             "assistant",
             &serde_json::to_vec(&group.calls).map_err(|_| Error::Invalid)?,
             None,
         )?;
-        let mut ids = std::collections::BTreeSet::new();
-        for (call, result) in group.calls.iter().zip(&group.results) {
-            let function = &call["function"];
-            if !ids.insert(&result.call_id)
-                || !tools::valid_id(&result.call_id)
-                || call["id"] != result.call_id
-                || call["type"] != "function"
-                || call.as_object().is_none_or(|v| v.len() != 3)
-                || function.as_object().is_none_or(|v| v.len() != 2)
-                || !function["name"].as_str().is_some_and(tools::valid_name)
-                || result.source.as_ref().is_some_and(|span| {
-                    span.source.0.is_empty()
-                        || span.rev != 1
-                        || span.end.checked_sub(span.start) != Some(result.content.len())
-                })
-            {
-                return Err(Error::Invalid);
-            }
+        for result in &group.results {
             take(
                 json!({"role":"tool","tool_call_id":result.call_id,"content":result.content}),
                 "tool",
@@ -414,6 +487,103 @@ pub fn step_estimate(wire: &[u8]) -> Result<StepEstimate> {
         }
     }
     let bytes = wire.len() as u64;
+    let expanded = count
+        .template
+        .checked_add(count.special)
+        .ok_or(Error::Unsupported)?;
+    Ok(StepEstimate {
+        bytes,
+        template: count.template,
+        special: count.special,
+        estimate: bytes.max(expanded),
+    })
+}
+
+/// Deterministic rev-2 budget estimate from a `RequestPlan` and exact UTF-8
+/// source byte lengths, reusing the same 1214 expansion envelope as
+/// `step_estimate` without allocating buffers for large source texts.
+pub(crate) fn estimate_plan(
+    plan: &RequestPlan,
+    history_lens: &[usize],
+    current_len: usize,
+) -> Result<StepEstimate> {
+    if !history_lens.len().is_multiple_of(2)
+        || plan.instructions.is_empty()
+        || plan.trusted.is_empty()
+        || current_len == 0
+    {
+        return Err(Error::Invalid);
+    }
+    let defs = validate_step_tools(&plan.tools)?;
+    let native = messages(plan)?;
+    let base_messages = [
+        WireMessage::Plain(Message {
+            role: "system",
+            content: plan.instructions.as_str().into(),
+        }),
+        WireMessage::Plain(Message {
+            role: "system",
+            content: plan.trusted.as_str().into(),
+        }),
+        WireMessage::Plain(Message {
+            role: "user",
+            content: "".into(),
+        }),
+    ]
+    .into_iter()
+    .chain(native.into_iter().map(WireMessage::Native))
+    .collect();
+    let envelope = serde_json::to_vec(&Request {
+        model: &plan.limits.model,
+        tools: defs.clone(),
+        messages: base_messages,
+        max_tokens: plan.budget.output,
+        stream: true,
+        stream_options: json!({"include_usage":true}),
+        thinking: json!({"type":"disabled"}),
+    })
+    .map_err(|_| Error::Invalid)?;
+
+    // Account for `current` bytes plus each closed (user, assistant) pair's
+    // JSON message object framing (`{"role":"user","content":""},` = 29 B,
+    // `{"role":"assistant","content":""},` = 34 B) without allocating copies.
+    let mut bytes = (envelope.len() as u64)
+        .checked_add(current_len as u64)
+        .ok_or(Error::Unsupported)?;
+    for (i, &len) in history_lens.iter().enumerate() {
+        let framing = if i % 2 == 0 { 29u64 } else { 34u64 };
+        bytes = bytes
+            .checked_add(framing)
+            .and_then(|n| n.checked_add(len as u64))
+            .ok_or(Error::Unsupported)?;
+    }
+
+    let mut count = Expansion::default();
+    count.add(0, 1)?; // BOS
+    count.add(1024, 13)?; // render_tools
+    for tool in defs {
+        count.json(tool.get("function").ok_or(Error::Invalid)?)?;
+        count.add(1, 0)?;
+    }
+    count.add(0, 1)?;
+    count.text(&plan.instructions)?;
+    for (i, &len) in history_lens.iter().enumerate() {
+        count.add(len as u64, if i % 2 == 0 { 3 } else { 1 })?;
+    }
+    count.add(0, 1)?;
+    count.text(&plan.trusted)?;
+    count.add(current_len as u64, 3)?;
+    if let Some(step) = &plan.step {
+        for group in &step.groups {
+            validate_group(group)?;
+            count.add(0, 1)?;
+            count.calls(&group.calls)?;
+            for result in &group.results {
+                count.add(29, 3)?;
+                count.text(&result.content)?;
+            }
+        }
+    }
     let expanded = count
         .template
         .checked_add(count.special)

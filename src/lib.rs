@@ -1,15 +1,23 @@
 //! Secretary's host-side entry points. A Store owns a local domain exclusively;
 //! adapters can be given an authenticated handle but never its write connection.
+pub mod action;
 mod application;
 mod backup;
 pub mod call;
+pub mod context;
 pub mod diagnostics;
 pub mod log;
+#[path = "session.rs"]
+pub mod main;
 mod main_turn;
 mod marker;
+pub mod notification;
+pub mod observation;
 pub mod queue;
 pub mod runtime;
+pub mod settings;
 pub mod trace;
+pub mod work;
 
 pub use backup::{Backup, BackupObject, Collection, Manifest};
 pub use marker::Inspection;

@@ -45,25 +45,31 @@ jobs:
           for module in tests_rotation::rotation_windows tests_call::recover tests_call::recovery \
                         tests_call::system tests_call_output::tests_lockloss \
                         tests_wp06::control tests_wp06::versions tests_wp06::storage \
-                        tests_wp06::recovery tests_wp06::admission tests_wp06::live tests_wp06::fields; do
+                        tests_wp06::recovery tests_wp06::admission tests_wp06::live tests_wp06::fields \
+                        tests_wp06::text_trial tests_wp06::text_admission tests_wp06::text_controls \
+                        tests_wp06::text_bind tests_wp06::text_paging tests_wp06::text_fault; do
             grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
               echo "No tests registered for $module"
               exit 1
             }
           done
-          # Only list manual entries. Both loopback rehearsals run in CI.
+          # Only list manual entries. Loopback rehearsals run in CI.
           live=tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05
           offline=tests_call_live::t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05
           rehearsal=tests_call_live::t02_02_send_save_cut_a01_save_rehearsal_after_save_c_normal_wp05
           v2=tests_wp06::versions::v1_storage_v2_fixture_refused_zero_change_c_normal_wp06
           a51=tests_wp06::live::t02_05_tool_group_order_a51_advance_live_read_none_l_normal_wp06
           a51_rehearsal=tests_wp06::live::t02_05_tool_group_order_a51_advance_rehearsal_read_none_c_normal_wp06
+          d01=tests_wp06::text_trial::m1_01_recall_d01_main_accept_correction_cold_restart
           boundary=tests_static::t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06
-          for required in "$boundary" "$rehearsal" "$a51_rehearsal" "$live" "$offline" "$v2" "$a51"; do
+          for required in "$boundary" "$rehearsal" "$a51_rehearsal" "$live" "$offline" "$v2" "$a51" \
+                          "${d01}_c_normal_wp06" "${d01}_c_fixture_wp06" \
+                          "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06"; do
             grep -Fxq "$required: test" "$RUNNER_TEMP/lib-tests"
           done
           cargo test --locked --lib -- --ignored --list > "$RUNNER_TEMP/lib-ignored"
-          printf '%s: test\n' "$live" "$offline" "$v2" "$a51" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
+          printf '%s: test\n' "$live" "$offline" "$v2" "$a51" \
+            "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
           grep ': test$' "$RUNNER_TEMP/lib-ignored" | LC_ALL=C sort > "$RUNNER_TEMP/actual-ignored"
           diff -u "$RUNNER_TEMP/expected-ignored" "$RUNNER_TEMP/actual-ignored"
           for file in tests/*.rs; do

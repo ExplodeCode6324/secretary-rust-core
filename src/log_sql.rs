@@ -68,7 +68,9 @@ pub(crate) fn verify_input(db: &rusqlite::Connection, actor: &str, input: &Input
     let locators_valid =
         match Origin::parse(&serde_json::from_slice(&args).map_err(|_| Error::Domain)?)? {
             Some(Origin::Input) => r.followups.is_empty(),
-            Some(Origin::Accept(_)) => r.followups.as_slice() == std::slice::from_ref(&r.source_id),
+            Some(Origin::Accept(_) | Origin::Text(..)) => {
+                r.followups.as_slice() == std::slice::from_ref(&r.source_id)
+            }
             _ => false,
         };
     if actual != *input || digest(&args) != r.intent_digest || r.result.is_some() || !locators_valid
@@ -402,6 +404,21 @@ impl Local {
                 if span.rev != 1 {
                     return Err(Error::Conflict);
                 }
+                // A scoped listing or Work projection carries access edges,
+                // not a quotation. Requiring a payload read here would turn
+                // metadata enumeration into an unregistered bulk read.
+                if let Some(Origin::Turn(cmd)) = batch.origin()
+                    && let crate::main_turn::Op::Effect(_, effect) = &cmd.op
+                    && effect.dependencies.contains(span)
+                {
+                    self.check_scope(p, &span.source, true, None)?;
+                    if span.start != 0
+                        || self.reference(&span.source, Role::Text)?.length != span.end
+                    {
+                        return Err(Error::Conflict);
+                    }
+                    continue;
+                }
                 let (_, bytes) = self.read_object(p, &span.source, Role::Text)?;
                 let text = std::str::from_utf8(&bytes).map_err(|_| Error::CorruptObject)?;
                 if text.get(span.start..span.end).is_none() {
@@ -436,7 +453,7 @@ impl LogPort for Local {
         let correlation = CorrelationId::new(correlation).map_err(|_| Error::Domain)?;
         let intent = serde_json::from_slice(&args).map_err(|_| Error::Domain)?;
         match Origin::parse(&intent)? {
-            Some(Origin::Input | Origin::Accept(_)) => {
+            Some(Origin::Input | Origin::Accept(_) | Origin::Text(..)) => {
                 let object = self.reference(&receipt.source_id, Role::Text)?;
                 let input = InputRef::from_record(
                     receipt,
@@ -462,7 +479,7 @@ impl LogPort for Local {
                     CallRef::from_record(receipt, *input, scope, object.length, object.digest);
                 Ok(Some(Original::Call(Box::new(call))))
             }
-            Some(Origin::Turn(_)) | None => Err(Error::Conflict),
+            Some(Origin::Turn(_) | Origin::Session(_)) | None => Err(Error::Conflict),
         }
     }
 
@@ -936,7 +953,7 @@ impl Local {
                 "UPDATE domain SET tx_head=tx_head+1,event_head=event_head+?1
                  WHERE singleton=1 AND tx_head<9223372036854775807 AND event_head<=9223372036854775807-?1
                  RETURNING tx_head,event_head",[count],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        let accepting = matches!(batch.origin(), Some(Origin::Accept(_)));
+        let accepting = matches!(batch.origin(), Some(Origin::Accept(_) | Origin::Text(..)));
         if accepting {
             crate::stage!("after_row");
         }

@@ -2,6 +2,7 @@
 //! commands and Call intents. Never persist a second copy of the send state.
 use crate::call::{self, CallStatus, RequestPlan, Saved, Snapshot, provider};
 use crate::log::{self, Author, Entry, InputRef, Origin, Span, Stream};
+use crate::main::{ActionContext, ActionResult, Control, Effect, NoticeGrant, SessionView};
 use crate::queue::{CallJob, Queue};
 use crate::runtime::*;
 use crate::types::{Principal, Result, digest, issued_id};
@@ -19,37 +20,74 @@ pub(crate) struct Command {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Op {
     Claim(Box<Settings>),
+    TextClaim(Box<Settings>, u64, Option<u64>),
+    Control(StepRef, Control),
+    Await(StepRef, String, String, u64, Option<Vec<Value>>),
+    Effect(StepRef, Box<Effect>),
     Guide(StepRef, String),
     Cancel(StepRef),
     Park(StepRef, String),
     Register(StepRef, ReadEvidence),
     Settle(StepRef, String, u32, NativeResult, Option<String>),
     Close(StepRef, String, NativeGroup),
+    SourceGap(StepRef, String),
+    Supersede(StepRef, String),
     Output(StepRef, String, String),
 }
 
+const SOURCE_GAP: &str =
+    "部分原始依据当前不可核验，无法确认最终结论。请恢复读取权限或提供可核验的新依据。";
+const NOT_ACCEPTED: &str = "本次新增承诺未获批准，未接受。已有承诺保持不变，本组剩余操作未执行。";
 impl Op {
     fn expected(&self) -> Option<&StepRef> {
         match self {
-            Self::Claim(_) => None,
-            Self::Guide(s, _)
+            Self::Claim(_) | Self::TextClaim(..) => None,
+            Self::Control(s, _)
+            | Self::Await(s, ..)
+            | Self::Effect(s, _)
+            | Self::Guide(s, _)
             | Self::Cancel(s)
             | Self::Park(s, _)
             | Self::Register(s, _)
             | Self::Settle(s, ..)
             | Self::Close(s, ..)
+            | Self::SourceGap(s, ..)
+            | Self::Supersede(s, ..)
             | Self::Output(s, ..) => Some(s),
         }
     }
     pub fn entry(&self) -> Entry {
         let (author, text) = match self {
-            Self::Claim(_) => (Author::Environment, "turn.claimed".into()),
+            Self::Claim(_) | Self::TextClaim(..) => (Author::Environment, "turn.claimed".into()),
+            Self::Await(..) => (Author::Environment, "approval.pending".into()),
+            Self::Control(_, control) => (
+                if matches!(control, Control::Decline(_)) {
+                    Author::Environment
+                } else {
+                    Author::Master
+                },
+                match control {
+                    Control::Reply(..) => "turn.reply",
+                    Control::Wait(_) => "turn.wait",
+                    Control::Resume => "turn.resume",
+                    Control::Replan(..) => "turn.replan",
+                    Control::End => "turn.end",
+                    Control::Grant(_) => "turn.grant",
+                    Control::AutoGrant => "turn.auto_grant",
+                    Control::Decide(..) => "approval.decide",
+                    Control::Decline(_) => NOT_ACCEPTED,
+                }
+                .into(),
+            ),
+            Self::Effect(_, e) => (Author::Tool, e.result.content.clone()),
             Self::Cancel(_) => (Author::Master, "turn.cancelled".into()),
             Self::Guide(_, text) => (Author::Master, text.clone()),
             Self::Park(_, reason) => (Author::Environment, format!("turn.parked.{reason}")),
             Self::Register(..) => (Author::Environment, "read.registered".into()),
             Self::Settle(_, _, _, result, _) => (Author::Tool, result.content.clone()),
             Self::Close(..) => (Author::Environment, "group.closed".into()),
+            Self::SourceGap(..) => (Author::Environment, SOURCE_GAP.into()),
+            Self::Supersede(..) => (Author::Environment, "turn.superseded".into()),
             Self::Output(_, _, text) => (Author::Model, text.clone()),
         };
         Entry {
@@ -64,12 +102,26 @@ impl Op {
 pub(crate) struct Turn {
     pub view: TurnView,
     pub source: SourceId,
+    pub text: bool,
+    pub settings_rev: u64,
+    pub notice: Option<NoticeGrant>,
+    pub decision: Option<bool>,
+    pub awaiting: Option<(String, u64)>,
+    pub question: Option<String>,
+    pub(crate) commitment_calls: Option<Vec<Value>>,
+    acceptance: Vec<String>,
     pub length: usize,
     pub settings: Option<Settings>,
     pub guidance: Vec<String>,
+    pub guidance_pending: bool,
+    batch_start: usize,
     pub boot: String,
 }
 pub(crate) trait TurnPort {
+    fn session_view(&self, p: &Principal) -> Result<SessionView>;
+    fn session_view_at(&self, p: &Principal, upper: u64) -> Result<SessionView>;
+    fn origin_at(&self, p: &Principal, r: &Receipt) -> Result<Origin>;
+    fn step_at(&self, p: &Principal, r: &Receipt, step: &StepRef) -> Result<StepRef>;
     fn load_turn(&self, p: &Principal, owner: &SourceId) -> Result<Turn>;
     fn turn_input(&self, p: &Principal, owner: &SourceId) -> Result<InputRef>;
 }
@@ -84,10 +136,20 @@ impl Turn {
     ) -> Self {
         Self {
             source,
+            text: false,
+            settings_rev: 1,
+            notice: None,
+            decision: None,
+            awaiting: None,
+            question: None,
+            commitment_calls: None,
+            acceptance: vec![],
             length,
             boot,
             settings: None,
             guidance: vec![],
+            guidance_pending: false,
+            batch_start: 0,
             view: TurnView {
                 step: StepRef {
                     owner,
@@ -97,7 +159,13 @@ impl Turn {
                     revision: 1,
                 },
                 candidate,
+                pending: None,
+                waits: vec![],
+                controls: vec![],
                 used: 0,
+                allowance: 0,
+                quota_expires_at: None,
+                renewals: 0,
                 reads: vec![],
                 groups: vec![],
                 output: None,
@@ -198,24 +266,55 @@ impl Turn {
             }),
         })
     }
+    pub(crate) fn partial_read(&self) -> bool {
+        self.view
+            .reads
+            .iter()
+            .any(|r| r.error.as_deref() == Some("UnauthorizedReference"))
+            && self
+                .view
+                .reads
+                .iter()
+                .any(|r| r.paired && r.result.as_ref().is_some_and(|p| p.source.is_some()))
+    }
+
     // Applied both before committing a mutation and while reconstructing a
     // cold Turn. The same guard rejects a stale owner or a mismatched result.
     pub fn apply(&mut self, op: &Op) -> Result<()> {
-        if self.view.output.is_some() || self.view.parked.is_some() {
+        if self.view.output.is_some()
+            || self.view.parked.as_deref() == Some("Cancelled")
+            || (self.view.parked.is_some()
+                && !(self.text && matches!(op, Op::Control(..) | Op::Cancel(_) | Op::Guide(..))))
+        {
             return Err(Error::Conflict);
         }
-        if let Op::Settle(expected, ..) = op {
-            self.check_registered(expected)?;
-        } else if let Some(expected) = op.expected() {
-            self.check(expected)?;
+        match op {
+            Op::Settle(expected, ..) => self.check_registered(expected)?,
+            Op::Effect(expected, e) if e.attempt > 0 && e.work.is_none() && e.notices.is_none() => {
+                self.check_registered(expected)?
+            }
+            _ => {
+                if let Some(expected) = op.expected() {
+                    self.check(expected)?
+                }
+            }
         }
         let next = crate::application::revision_next(self.view.revision)?;
         match op {
-            Op::Claim(settings) => {
+            Op::Claim(settings) | Op::TextClaim(settings, ..) => {
+                if self.text != matches!(op, Op::TextClaim(..)) {
+                    return Err(Error::Conflict);
+                }
+                self.view.allowance = settings.allowance;
+                if let Op::TextClaim(_, revision, deadline) = op {
+                    self.view.quota_expires_at = *deadline;
+                    self.settings_rev = *revision;
+                }
                 if self.settings.is_some() {
                     return Err(Error::Conflict);
                 }
-                if settings.allowance > i64::MAX as u64
+                if settings.fair_batch == 0
+                    || settings.allowance > i64::MAX as u64
                     || settings.timeout_ms == 0
                     || settings.page_bytes == 0
                     || settings.page_bytes > log::MAX_PAGE
@@ -232,10 +331,83 @@ impl Turn {
                     return Err(Error::Invalid);
                 }
                 self.guidance.push(text.clone());
+                self.guidance_pending = self.text;
+                self.view.controls.push("GuidanceAccepted".into());
                 self.view.step.revision = next;
             }
-            Op::Cancel(_) => self.view.parked = Some("Cancelled".into()),
-            Op::Park(_, r) => self.view.parked = Some(r.clone()),
+            Op::Cancel(_) => {
+                self.view.parked = Some("Cancelled".into());
+                self.view.controls.push("Cancelled".into());
+            }
+            Op::Park(_, r) => {
+                self.view.parked = Some(r.clone());
+                self.view.waits.push(r.clone());
+            }
+            Op::Control(_, c) => {
+                if !self.text {
+                    return Err(Error::Conflict);
+                }
+                self.apply_control(c, next)?;
+            }
+            Op::Await(_, key, binding, grant, calls) => {
+                self.commitment_calls = calls.clone();
+                if !self.text
+                    || self.awaiting.is_some()
+                    || !self
+                        .view
+                        .reads
+                        .iter()
+                        .any(|r| r.command_id == *key && r.result.is_none())
+                {
+                    return Err(Error::Conflict);
+                }
+                self.awaiting = Some((key.clone(), *grant));
+                self.view.pending = Some(binding.clone());
+                self.view.parked = Some("Approval".into());
+                self.view.waits.push("Approval".into());
+            }
+            Op::Effect(_, e) => {
+                if !self.text || e.result.content.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                let r = self
+                    .view
+                    .reads
+                    .iter_mut()
+                    .find(|r| r.command_id == e.key)
+                    .ok_or(Error::Conflict)?;
+                if r.result.is_some() || r.attempts != e.attempt || r.call_id != e.result.call_id {
+                    return Err(Error::Conflict);
+                }
+                if let Some((ref key, grant)) = self.awaiting {
+                    if key != &e.key || grant != e.grant_rev || self.decision.is_none() {
+                        return Err(Error::Conflict);
+                    }
+                    if (e.work.is_some() || e.notices.is_some()) && !e.consumed {
+                        return Err(Error::Denied);
+                    }
+                }
+                if e.consumed && (self.decision != Some(true) || self.awaiting.is_none()) {
+                    return Err(Error::Denied);
+                }
+                if e.work.is_some() {
+                    let receipt: Value =
+                        serde_json::from_str(&e.result.content).map_err(|_| Error::Domain)?;
+                    if receipt["first_commitment"] == true {
+                        let proof = receipt["acceptance_receipt"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or(Error::Domain)?;
+                        self.acceptance.push(proof.into());
+                    }
+                }
+                self.decision = None;
+                self.commitment_calls = None;
+                self.awaiting = None;
+                self.view.pending = None;
+                r.result = Some(e.result.clone());
+                r.error = e.error.clone();
+            }
             Op::Register(_, new) => {
                 if !issued_id(&new.response_id)
                     || !issued_id(&new.boot)
@@ -249,7 +421,7 @@ impl Turn {
                             digest(new.call_id.as_bytes())
                         )
                     || new.call_id.is_empty()
-                    || new.offset.is_some_and(|n| n >= self.length)
+                    || (!self.text && new.offset.is_some_and(|n| n >= self.length))
                 {
                     return Err(Error::Invalid);
                 }
@@ -357,6 +529,7 @@ impl Turn {
                         })
                 }) {
                     self.view.parked = Some("NoProgress".into());
+                    self.view.waits.push("NoProgress".into());
                 }
                 self.view.groups.push(group.clone());
                 if self.view.groups.len() > retain {
@@ -366,12 +539,42 @@ impl Turn {
                 self.view.step.generation = 0;
                 self.view.step.revision = next;
             }
+            Op::SourceGap(_, response) => {
+                if !self.text
+                    || !self.partial_read()
+                    || !issued_id(response)
+                    || self.view.reads.iter().any(|r| !r.paired)
+                {
+                    return Err(Error::Conflict);
+                }
+                self.view.controls.push("SourceGap".into());
+                self.view.output = Some(SOURCE_GAP.into());
+            }
+            Op::Supersede(_, response) => {
+                if !self.text
+                    || !self.guidance_pending
+                    || !issued_id(response)
+                    || self.view.reads.iter().any(|r| !r.paired)
+                {
+                    return Err(Error::Conflict);
+                }
+                self.view.controls.push("DraftSuperseded".into());
+                self.view.step.ordinal = crate::application::revision_next(self.view.step.ordinal)?;
+                self.view.step.generation = 0;
+                self.view.step.revision = next;
+            }
             Op::Output(_, response, text) => {
+                if self.guidance_pending {
+                    return Err(Error::Conflict);
+                }
                 if text.trim().is_empty()
                     || !issued_id(response)
                     || self.view.reads.iter().any(|r| !r.paired)
                 {
                     return Err(Error::Invalid);
+                }
+                if !self.guidance.is_empty() {
+                    self.view.controls.push("GuidanceConfirmed".into());
                 }
                 self.view.output = Some(text.clone());
                 self.view.response = Some(response.clone());
@@ -454,7 +657,13 @@ impl Queue {
         )
     }
 
-    fn change_turn(&self, token: &str, key: &str, owner: &SourceId, op: Op) -> Result<Receipt> {
+    pub(crate) fn change_turn(
+        &self,
+        token: &str,
+        key: &str,
+        owner: &SourceId,
+        op: Op,
+    ) -> Result<Receipt> {
         let (token, id, owner) = (token.to_owned(), key.to_owned(), owner.clone());
         let size = serde_json::to_vec(&op).map_err(|_| Error::Invalid)?.len()
             + token.len()
@@ -466,45 +675,82 @@ impl Queue {
             CallJob::Control
         };
         self.call_job(job, key, size, move |store| {
-            let actor = store.authenticate(&token)?;
-            // Replaying an identical registration is not a permit to read.
-            // This check and the registration run in a single queue job.
-            if matches!(op, Op::Register(..)) && actor.receipt(&id)?.is_some() {
-                return Err(Error::Busy);
-            }
-            let io = &store.io;
-            let turn = io.load_turn(&actor.actor, &owner)?;
-            let input = io.turn_input(&actor.actor, &owner)?;
-            let mut entry = op.entry();
-            entry.correlation = Some(input.correlation.clone());
-            entry.causes.push(input.receipt.event_seq);
-            if matches!(op, Op::Settle(..) | Op::Close(..) | Op::Output(..)) {
-                entry.dependencies.push(Span {
-                    source: owner.clone(),
-                    start: 0,
-                    end: input.length,
-                    rev: 1,
-                });
-                if let Op::Settle(_, _, _, result, _) = &op {
-                    entry.dependencies.extend(result.source.iter().cloned());
-                } else {
-                    entry.dependencies.extend(
-                        turn.view
-                            .reads
-                            .iter()
-                            .filter_map(|r| r.result.as_ref()?.source.clone()),
-                    );
-                }
-            }
-            let cmd = Command { owner, op };
-            store.record_batch(
-                &token,
-                &id,
-                &[entry],
-                Some(Origin::Turn(Box::new(cmd))),
-                None,
-            )
+            Self::write_turn(store, &token, &id, &owner, op)
         })
+    }
+    pub(crate) fn write_turn(
+        store: &crate::Store,
+        token: &str,
+        id: &str,
+        owner: &SourceId,
+        op: Op,
+    ) -> Result<Receipt> {
+        let actor = store.authenticate(token)?;
+        // Replaying an identical registration is not a permit to read.
+        // This check and the registration run in a single queue job.
+        if matches!(op, Op::Register(..)) && actor.receipt(id)?.is_some() {
+            return Err(Error::Busy);
+        }
+        let io = &store.io;
+        let turn = io.load_turn(&actor.actor, owner)?;
+        let input = io.turn_input(&actor.actor, owner)?;
+        let mut entry = op.entry();
+        entry.correlation = Some(input.correlation.clone());
+        entry.causes.push(input.receipt.event_seq);
+        if matches!(
+            op,
+            Op::Settle(..) | Op::Close(..) | Op::Output(..) | Op::SourceGap(..)
+        ) {
+            entry.dependencies.push(Span {
+                source: owner.clone(),
+                start: 0,
+                end: input.length,
+                rev: 1,
+            });
+            if let Op::Settle(_, _, _, result, _) = &op {
+                entry.dependencies.extend(result.source.iter().cloned());
+            } else {
+                entry.dependencies.extend(
+                    turn.view
+                        .reads
+                        .iter()
+                        .filter_map(|r| r.result.as_ref()?.source.clone()),
+                );
+            }
+        }
+        if turn.text
+            && matches!(
+                op,
+                Op::TextClaim(..)
+                    | Op::Control(..)
+                    | Op::Await(..)
+                    | Op::Guide(..)
+                    | Op::Cancel(..)
+            )
+        {
+            entry
+                .dependencies
+                .push(crate::main::span(owner, input.length));
+        }
+        if let Op::Control(_, Control::Reply(_, source, text)) = &op {
+            entry
+                .dependencies
+                .push(crate::main::span(source, text.len()));
+        }
+        if let Op::Effect(_, effect) = &op {
+            entry
+                .dependencies
+                .push(crate::main::span(owner, input.length));
+            entry
+                .dependencies
+                .extend(effect.result.source.iter().cloned());
+            entry.dependencies.extend_from_slice(&effect.dependencies);
+        }
+        let cmd = Command {
+            owner: owner.clone(),
+            op,
+        };
+        store.record_batch(token, id, &[entry], Some(Origin::Turn(Box::new(cmd))), None)
     }
 
     pub fn main_claim(
@@ -524,7 +770,7 @@ impl Queue {
         })
     }
 
-    fn inspect_turn<R: Send + 'static>(
+    pub(crate) fn inspect_turn<R: Send + 'static>(
         &self,
         token: &str,
         owner: &SourceId,
@@ -564,6 +810,32 @@ impl Queue {
     }
     pub fn cancel_turn(&self, token: &str, key: &str, step: &StepRef) -> Result<Receipt> {
         self.change_turn(token, key, &step.owner, Op::Cancel(step.clone()))
+    }
+
+    /// Reassemble a stale unsent checkpoint or a confirmed capacity refusal
+    /// from the original role and current authorization. Never mint a permit.
+    pub fn replace_turn_step(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        expected: &Snapshot,
+    ) -> Result<Snapshot> {
+        if expected.slot != step.slot() {
+            return Err(Error::Conflict);
+        }
+        let role = MainRole { queue: self, token };
+        let now = self.turn(token, &step.owner)?;
+        if now.step.ordinal != step.ordinal
+            || now.step.role != step.role
+            || now.step.revision != step.revision
+            || !(now.step.generation == step.generation
+                || Some(now.step.generation) == step.generation.checked_add(1))
+        {
+            return Err(Error::Conflict);
+        }
+        let plan = role.context(&now.step)?;
+        self.replan_step(token, key, expected, plan)
     }
 
     /// Explicit decision on an expired, never dispatched step. The Call
@@ -635,11 +907,16 @@ impl Role for MainRole<'_> {
         self.queue
             .inspect_turn(self.token, &step.owner, move |t, host| {
                 t.check(&expected)?;
-                if t.view.used >= t.settings()?.allowance {
+                if t.view.used >= t.settings()?.allowance || t.expired(call::now_ms()?) {
                     return Err(Error::NoProgress);
                 }
                 let input = host.store.io.turn_input(&host.actor, &expected.owner)?;
-                t.plan(input, host.store.status()?.grant_revision)
+                let grant = host.store.status()?.grant_revision;
+                if t.text {
+                    t.text_plan(input, grant, &host.store.io.session_view(&host.actor)?)
+                } else {
+                    t.plan(input, grant)
+                }
             })
     }
     fn originals(&self, saved: &Snapshot) -> Result<(Vec<u8>, Vec<u8>)> {
@@ -648,31 +925,84 @@ impl Role for MainRole<'_> {
     fn check_model(&self, step: &StepRef, saved: &Saved) -> Result<()> {
         provider::verify_step_model(&self.load(step)?.settings()?.limits, saved)
     }
+    fn interrupted(&self, step: &StepRef, snapshot: &Snapshot) -> Result<Yield> {
+        use crate::call::Calls;
+        let current = self.load(step)?;
+        let reason = if snapshot.state == call::CallState::Uncertain {
+            "Uncertain"
+        } else {
+            "Closed"
+        };
+        if !current.text {
+            return Ok(Yield::Wait(reason.into()));
+        }
+        let status = self.queue.call_status(self.token, &snapshot.slot)?;
+        if status.snapshot != *snapshot {
+            return Err(Error::Conflict);
+        }
+        let reason = match status.disposition {
+            Some(call::Disposition::Capacity) => "Capacity",
+            Some(call::Disposition::ExpiredUnsent) => "ExpiredUnsent",
+            _ => reason,
+        };
+        self.park(step, reason)
+    }
     fn park(&self, step: &StepRef, reason: &str) -> Result<Yield> {
         self.commit(
             step,
-            &step.key("park"),
+            &step.key(&format!("park/{}", step.revision)),
             Op::Park(step.clone(), reason.into()),
         )?;
         Ok(Yield::Wait(reason.into()))
     }
     fn complete(&self, step: &StepRef, saved: &Saved, text: String) -> Result<Yield> {
         if text.trim().is_empty()
-            || !self
-                .state(step)?
-                .reads
-                .iter()
-                .any(|r| r.paired && r.result.as_ref().is_some_and(|page| page.source.is_some()))
+            || !self.load(step)?.text
+                && !self.state(step)?.reads.iter().any(|r| {
+                    r.paired && r.result.as_ref().is_some_and(|page| page.source.is_some())
+                })
         {
             return self.park(step, "MissingRead");
         }
         let id = saved.response_id.clone();
-        self.commit(
-            step,
-            &step.key(&format!("output/{id}")),
-            Op::Output(step.clone(), id.clone(), text),
-        )?;
-        Ok(Yield::Output(id))
+        let current = self.load(step)?;
+        if !current.acceptance.is_empty() {
+            let session = self.queue.session(self.token)?;
+            if current.acceptance.iter().any(|proof| {
+                !text.contains(proof)
+                    || !session.work["items"].as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item["acceptance_receipt"] == *proof)
+                    })
+            }) {
+                return self.park(step, "InvalidCommitmentReceipt");
+            }
+        }
+        if current.guidance_pending {
+            self.commit(
+                step,
+                &step.key(&format!("supersede/{id}")),
+                Op::Supersede(step.clone(), id),
+            )?;
+            return Ok(Yield::Next(self.queue.turn(self.token, &step.owner)?.step));
+        }
+        // Never convert a partial, access-restricted retrieval into a
+        // positive assertion merely because the model supplied an answer.
+        let op =
+            if current.text && current.partial_read() && self.queue.session(self.token)?.restricted
+            {
+                Op::SourceGap(step.clone(), id.clone())
+            } else {
+                Op::Output(step.clone(), id.clone(), text)
+            };
+        let host_message = matches!(op, Op::SourceGap(..));
+        let receipt = self.commit(step, &step.key(&format!("output/{id}")), op)?;
+        Ok(Yield::Output(if host_message {
+            receipt.source_id.0
+        } else {
+            id
+        }))
     }
     fn close(&self, step: &StepRef, saved: &Saved, group: NativeGroup) -> Result<Yield> {
         self.commit(
@@ -686,8 +1016,11 @@ impl Role for MainRole<'_> {
             None => Yield::Next(now.step),
         })
     }
-    fn execute(&self, step: &StepRef, inv: &Invocation) -> Result<NativeResult> {
+    fn execute(&self, step: &StepRef, inv: &Invocation, calls: &[Value]) -> Result<NativeResult> {
         let t = self.load(step)?;
+        if t.text {
+            return self.execute_text(step, inv, t, calls);
+        }
         let cfg = t.settings()?;
         let i = &inv.intent;
         if step.owner != i.owner || t.view.parked.is_some() {
@@ -837,4 +1170,417 @@ fn rejected(reason: &str) -> (String, Option<Span>, Option<String>) {
         "correct": "Use only the current authorized ref and an optional UTF-8 byte offset inside that source."
     });
     (content.to_string(), None, Some(reason.into()))
+}
+
+impl Turn {
+    pub(crate) fn expired(&self, now: u64) -> bool {
+        self.view
+            .quota_expires_at
+            .is_some_and(|deadline| now >= deadline)
+    }
+
+    // New call IDs and repeated coverage of old bytes do not count.
+    fn advanced(&self) -> bool {
+        let mut spans = Vec::<&Span>::new();
+        for (i, read) in self.view.reads.iter().enumerate() {
+            if !read.paired {
+                continue;
+            }
+            if let Some(span) = read.result.as_ref().and_then(|r| r.source.as_ref()) {
+                if i >= self.batch_start {
+                    let mut cursor = span.start;
+                    while let Some(next) = spans
+                        .iter()
+                        .filter(|s| s.source == span.source && s.start <= cursor && cursor < s.end)
+                        .map(|s| s.end)
+                        .max()
+                    {
+                        cursor = next;
+                    }
+                    if cursor < span.end {
+                        return true;
+                    }
+                }
+                spans.push(span);
+            }
+        }
+        false
+    }
+    fn apply_control(&mut self, control: &Control, next: u64) -> Result<()> {
+        let parked = self.view.parked.as_deref();
+        let phase = match control {
+            Control::Wait(id) => {
+                if id.trim().is_empty() || self.question.is_some() {
+                    return Err(Error::Conflict);
+                }
+                self.view.parked = Some("Reply".into());
+                self.view.waits.push("Reply".into());
+                self.question = Some(id.clone());
+                "QuestionAccepted"
+            }
+            Control::Reply(id, _, text) => {
+                if self.question.as_ref() != Some(id) || text.trim().is_empty() {
+                    return Err(Error::Conflict);
+                }
+                self.guidance.push(text.clone());
+                self.guidance_pending = self.text;
+                self.view.waits.retain(|x| x != "Reply");
+                self.question = None;
+                "ReplyBound"
+            }
+            Control::Grant(_) | Control::AutoGrant => {
+                if !self.view.waits.iter().any(|w| w == "Quota") {
+                    return Err(Error::Conflict);
+                }
+                let (count, base) = match control {
+                    Control::Grant(extra) if *extra > 0 => {
+                        self.view.quota_expires_at = None;
+                        (*extra, self.view.used)
+                    }
+                    Control::AutoGrant => {
+                        let policy = self.settings()?.auto_renew.as_ref().ok_or(Error::Denied)?;
+                        if self.view.quota_expires_at.is_none()
+                            || self.view.renewals >= policy.max_batches
+                            || !self.advanced()
+                        {
+                            return Err(Error::NoProgress);
+                        }
+                        let extra = policy.batch_size;
+                        self.view.renewals = crate::application::revision_next(self.view.renewals)?;
+                        (extra, self.view.allowance)
+                    }
+                    _ => return Err(Error::Invalid),
+                };
+                let ceiling = base
+                    .checked_add(count)
+                    .filter(|v| *v <= i64::MAX as u64)
+                    .ok_or(Error::Invalid)?;
+                self.view.allowance = ceiling;
+                self.settings.as_mut().ok_or(Error::Conflict)?.allowance = ceiling;
+                self.batch_start = self.view.reads.len();
+                self.view.waits.retain(|x| x != "Quota");
+                "QuotaGranted"
+            }
+            Control::Decline(binding) => {
+                let (key, _) = self.awaiting.as_ref().ok_or(Error::Conflict)?;
+                if self.view.pending.as_ref() != Some(binding) || self.decision.is_some() {
+                    return Err(Error::Conflict);
+                }
+                let calls = self.commitment_calls.clone().ok_or(Error::Conflict)?;
+                let pending = self
+                    .view
+                    .reads
+                    .iter()
+                    .find(|r| r.command_id == *key)
+                    .ok_or(Error::Conflict)?;
+                let response = pending.response_id.clone();
+                let ordinal = pending.ordinal;
+                let mut results = Vec::with_capacity(calls.len());
+                for (index, item) in calls.iter().enumerate() {
+                    let id = item["id"].as_str().ok_or(Error::Domain)?;
+                    let denied = NativeResult {
+                        call_id: id.into(),
+                        source: None,
+                        content: if index == ordinal {
+                            json!({"error":"Denied","accepted":false})
+                        } else {
+                            json!({"error":"NotExecuted"})
+                        }
+                        .to_string(),
+                    };
+                    if index <= ordinal {
+                        let row = self
+                            .view
+                            .reads
+                            .iter_mut()
+                            .find(|r| {
+                                r.response_id == response && r.ordinal == index && r.call_id == id
+                            })
+                            .ok_or(Error::Domain)?;
+                        if index == ordinal {
+                            row.result = Some(denied);
+                            row.error = Some("Denied".into());
+                        }
+                        results.push(row.result.clone().ok_or(Error::Domain)?);
+                        row.paired = true;
+                    } else {
+                        results.push(denied)
+                    }
+                }
+                self.view.groups.push(NativeGroup { calls, results });
+                if self.view.groups.len() > self.settings()?.retained_groups {
+                    self.view.groups.remove(0);
+                }
+                self.view.pending = None;
+                self.view.output = Some(NOT_ACCEPTED.into());
+                self.view.parked = None;
+                self.view.waits.clear();
+                "NotAccepted"
+            }
+            Control::Decide(binding, allow) => {
+                if self.view.pending.as_ref() != Some(binding) || self.decision.is_some() {
+                    return Err(Error::Conflict);
+                }
+                self.decision = Some(*allow);
+                self.view.waits.retain(|x| x != "Approval");
+                if *allow { "Approved" } else { "Denied" }
+            }
+            Control::Resume => {
+                // The serialized writer checks the session's prior slot,
+                // including displacement caused by withdrawn visibility.
+                if self.view.waits == ["Uncertain"] {
+                    self.view.waits.clear();
+                }
+                if !self.view.waits.is_empty() {
+                    return Err(Error::Conflict);
+                }
+                self.view.parked = None;
+                "Resumed"
+            }
+            Control::Replan(cfg, rev) => {
+                if parked != Some("Capacity")
+                    || self.view.waits != ["Capacity"]
+                    || *rev <= self.settings_rev
+                {
+                    return Err(Error::Conflict);
+                }
+                let mut fresh = cfg.as_ref().clone();
+                if matches!(self.settings()?.mode, Mode::Strict) {
+                    fresh.mode = Mode::Strict;
+                }
+                fresh.allowance = self.settings()?.allowance;
+                fresh.auto_renew = self.settings()?.auto_renew.clone();
+                self.settings = Some(fresh);
+                self.settings_rev = *rev;
+                self.view.waits.clear();
+                self.view.parked = None;
+                "Replanned"
+            }
+            Control::End => {
+                self.view.parked = Some("Cancelled".into());
+                "Ended"
+            }
+        };
+        if !self.view.waits.is_empty() && !matches!(control, Control::End) {
+            self.view.parked = self.view.waits.first().cloned();
+        }
+        self.view.controls.push(phase.into());
+        self.view.step.revision = next;
+        Ok(())
+    }
+}
+
+impl MainRole<'_> {
+    fn execute_text(
+        &self,
+        step: &StepRef,
+        inv: &Invocation,
+        t: Turn,
+        calls: &[Value],
+    ) -> Result<NativeResult> {
+        let i = &inv.intent;
+        if step.owner != i.owner || t.view.parked.is_some() {
+            return Err(Error::Conflict);
+        }
+        let args: Value = serde_json::from_str(&i.arguments).map_err(|_| Error::Invalid)?;
+        let fingerprint = digest(json!([i.name, args]).to_string().as_bytes());
+        let key = inv.key();
+        let pure =
+            inv.valid && matches!(i.name.as_str(), "log_read" | "log_list" | "conscious_query");
+        let offset = pure.then_some(args["offset"].as_u64().unwrap_or(0) as usize);
+        let now = call::now_ms()?;
+        let old = t.view.reads.iter().find(|r| r.command_id == key);
+        let record = if let Some(old) = old {
+            if old.arguments_digest != fingerprint
+                || old.call_id != i.call_id
+                || old.offset != offset
+            {
+                return Err(Error::Conflict);
+            }
+            if let Some(result) = &old.result {
+                return Ok(result.clone());
+            }
+            let mut row = old.clone();
+            if pure {
+                if row.boot == t.boot {
+                    return Err(Error::Busy);
+                }
+                if row.attempts >= 2 || now >= row.deadline {
+                    return Err(Error::NoProgress);
+                }
+                row.attempts += 1;
+                row.boot = t.boot.clone();
+            }
+            row
+        } else {
+            ReadEvidence {
+                response_id: i.response_id.clone(),
+                ordinal: i.ordinal,
+                call_id: i.call_id.clone(),
+                command_id: key.clone(),
+                arguments_digest: fingerprint,
+                attempts: u32::from(pure),
+                result: None,
+                paired: false,
+                boot: t.boot.clone(),
+                deadline: now
+                    .checked_add(t.settings()?.timeout_ms)
+                    .ok_or(Error::Invalid)?,
+                offset,
+                error: None,
+            }
+        };
+        if old.is_none() || pure {
+            crate::observe!("before_register");
+            self.commit(
+                step,
+                &format!("{key}/begin/{}", record.attempts),
+                Op::Register(step.clone(), record.clone()),
+            )?;
+        }
+        let command = key.clone();
+        let expected = step.clone();
+        let name = i.name.clone();
+        let commitment =
+            name == "conscious_update" && args["op"] == "create" && args["kind"] == "commitment";
+        let valid = inv.valid;
+        let registered = record.clone();
+        if pure {
+            crate::observe!("before_read");
+        }
+        // The read is on the queue worker. Report execution to the
+        // thread-local test observer after joining, including failed I/O.
+        #[cfg(test)]
+        let read_io = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(test)]
+        let worker = read_io.clone();
+        let dispatched=self.queue.inspect_turn(self.token,&step.owner,move |current,host|{
+            if pure {
+                current.check_registered(&expected)?;
+            }else{
+                current.check(&expected)?;
+            }
+            if current.view.parked.is_some()||!current.view.reads.contains(&registered){
+                return Err(Error::Conflict)
+            }
+            let now=call::now_ms()?;
+            if now>=registered.deadline {
+                return Err(Error::NoProgress)
+            }
+            let session=host.store.io.session_view(&host.actor)?;
+            let grant=host.store.status()?.grant_revision;
+            if session.active.as_ref()!=Some(&expected.owner)||current.settings_rev!=session.settings_rev{
+                return Err(Error::Conflict)
+            }
+            if let Some((key,rev))=&current.awaiting
+                && (&command!=key || grant!=*rev ||current.decision.is_none()){
+                return Err(Error::Denied)
+            }
+            let sources=session.sources(&current.view.candidate);
+            let notice=session.input(&expected.owner)?.notice.clone().unwrap_or_default();
+            let ctx=ActionContext{
+                session:&session,
+                sources:&sources,
+                step:&expected,
+                settings:current.settings()?,
+                key:&command,
+                now_ms:now,
+                deadline_ms:registered.deadline,
+                grant_rev:grant,
+                origin:notice.origin,
+                purpose:notice.purpose,
+                opportunity:notice.opportunity,
+                settings_rev:current.settings_rev,
+                host,
+                approved:current.decision,
+                #[cfg(test)]
+                read_io:&worker,
+            };
+            let result=if valid && (pure || !current.guidance_pending){
+                crate::action::execute(&ctx,&name,&args)?
+            }else{
+                let code=if valid{
+                    "StaleGuidance"
+                }else if crate::action::tools().iter().any(|v|v["function"]["name"]==name){
+                    "InvalidArguments"
+                }else{"UnlistedTool"};
+                let content=json!({
+                    "error":code,"field":name,
+                    "correct":"Use only the fields and values of the current authorized tool definition."
+                }).to_string();
+                ActionResult{content,source:None,error:Some(code.into()),work:None,notices:None,approval:false}
+            };
+            let dependencies = if valid && name!="log_read" && result.error.is_none(){
+                sources.iter().filter(|s|s.id!=expected.owner).map(|s|crate::main::span(&s.id,s.length)).collect()
+            }else{vec![]};
+            Ok((result,session.revision,grant,current.decision,dependencies))
+        });
+        #[cfg(test)]
+        if read_io.load(std::sync::atomic::Ordering::Acquire) {
+            crate::observe!("runtime_read_io");
+        }
+        let (result, rev, grant, approved, dependencies) = match dispatched {
+            Err(Error::CorruptObject | Error::MissingObject) if pure => {
+                self.park(step, "SourceUnavailable")?;
+                return Err(Error::NoProgress);
+            }
+            other => other?,
+        };
+        if pure {
+            crate::observe!("after_read");
+        }
+        if result.approval {
+            let binding = digest(
+                json!([
+                    step,
+                    key,
+                    record.arguments_digest,
+                    t.settings_rev,
+                    grant,
+                    record.deadline
+                ])
+                .to_string()
+                .as_bytes(),
+            );
+            self.commit(
+                step,
+                &format!("{key}/approval"),
+                Op::Await(
+                    step.clone(),
+                    key,
+                    binding,
+                    grant,
+                    commitment.then(|| calls.to_vec()),
+                ),
+            )?;
+            return Err(Error::NoProgress);
+        }
+        let local = result.work.is_some() || result.notices.is_some();
+        let native = NativeResult {
+            call_id: record.call_id,
+            content: result.content,
+            source: result.source,
+        };
+        let effect = Effect {
+            key: key.clone(),
+            attempt: record.attempts,
+            result: native.clone(),
+            error: result.error,
+            work: result.work,
+            notices: result.notices,
+            consumed: local && approved == Some(true),
+            dependencies,
+            revision: rev,
+            grant_rev: grant,
+        };
+        if local {
+            crate::observe!("before_local_commit");
+        }
+        self.commit(step, &key, Op::Effect(step.clone(), Box::new(effect)))?;
+        if local {
+            crate::observe!("after_local_commit");
+        }
+        crate::observe!("after_settle");
+        Ok(native)
+    }
 }

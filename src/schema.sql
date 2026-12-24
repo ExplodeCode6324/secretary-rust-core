@@ -140,6 +140,7 @@ CREATE TABLE turn_events (
     owner TEXT NOT NULL REFERENCES sources(source_id),
     revision INTEGER NOT NULL CHECK(revision>0),
     candidate TEXT UNIQUE,
+    registration BLOB CHECK(registration IS NULL OR revision=1),
     proof TEXT NOT NULL CHECK(length(proof)=64),
     CHECK ((revision=1)=(candidate IS NOT NULL)),
     UNIQUE(owner,revision)

@@ -163,25 +163,7 @@ impl Calls for Queue {
         if replacement.step.is_some() {
             return Err(Error::Denied);
         }
-        if !matches!(expected.state, CallState::Prepared | CallState::Closed)
-            || expected.saved.is_some()
-            || expected.slot.owner != replacement.slot().owner
-            || expected.slot.ordinal != replacement.slot().ordinal
-        {
-            return Err(Error::Conflict);
-        }
-        let expected = expected.clone();
-        let size = encoded_size(&replacement)?
-            .checked_add(expected.request_id.len())
-            .and_then(|n| n.checked_add(expected.wire_digest.len()))
-            .ok_or(Error::Busy)?;
-        submit(self, CallJob::Prepare, token, key, size, move |host, id| {
-            let (resolved, frozen) = host.assemble(replacement)?;
-            host.store
-                .io
-                .prepare_call_tx(&host.actor, id, &resolved, &frozen, Some(&expected), None)
-                .inspect(trace::call_state)
-        })
+        self.replan_inner(token, key, expected, replacement)
     }
 
     fn call_status(&self, token: &str, slot: &CallSlot) -> Result<CallStatus> {
@@ -300,6 +282,47 @@ impl Calls for Queue {
 impl Queue {
     // These paths still require a fresh owner and slot check at commit.
     // The public Calls API never upgrades a caller-supplied step.
+    pub(crate) fn replan_step(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &Snapshot,
+        replacement: RequestPlan,
+    ) -> Result<Snapshot> {
+        if replacement.step.is_none() {
+            return Err(Error::Denied);
+        }
+        self.replan_inner(token, key, expected, replacement)
+    }
+
+    fn replan_inner(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &Snapshot,
+        replacement: RequestPlan,
+    ) -> Result<Snapshot> {
+        if !matches!(expected.state, CallState::Prepared | CallState::Closed)
+            || expected.saved.is_some()
+            || expected.slot.owner != replacement.slot().owner
+            || expected.slot.ordinal != replacement.slot().ordinal
+        {
+            return Err(Error::Conflict);
+        }
+        let expected = expected.clone();
+        let size = encoded_size(&replacement)?
+            .checked_add(expected.request_id.len())
+            .and_then(|n| n.checked_add(expected.wire_digest.len()))
+            .ok_or(Error::Busy)?;
+        submit(self, CallJob::Prepare, token, key, size, move |host, id| {
+            let (resolved, frozen) = host.assemble(replacement)?;
+            host.store
+                .io
+                .prepare_call_tx(&host.actor, id, &resolved, &frozen, Some(&expected), None)
+                .inspect(trace::call_state)
+        })
+    }
+
     pub(crate) fn prepare_step(
         &self,
         token: &str,

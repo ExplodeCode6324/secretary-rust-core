@@ -263,7 +263,7 @@ fn verify_metadata(db: &Connection, tx: u64, actor: &str, raw: &[u8]) -> Result<
         use crate::log::Origin;
         let origin = Origin::parse(&intent)?;
         match &origin {
-            None | Some(Origin::Turn(_)) => {
+            None | Some(Origin::Turn(_) | Origin::Session(_) | Origin::Text(..)) => {
                 if metadata.is_empty() || metadata.len() != objects.len() {
                     return Err(Error::Domain);
                 }

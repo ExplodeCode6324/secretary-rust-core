@@ -65,6 +65,8 @@ impl Pin {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preparation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exits: Option<crate::context::Assembly>,
     request_id: String,
     predecessor: Option<Box<Snapshot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -693,6 +695,48 @@ pub(crate) fn verify_calls(db: &Connection, id: &Identity) -> Result<()> {
 }
 
 impl Local {
+    // Read committed preparation facts without reopening any historical
+    // permission or touching a provider. No retirement on a failed preflight.
+    pub(super) fn context_exits(
+        &self,
+        p: &Principal,
+        upper: u64,
+    ) -> Result<Vec<(u64, crate::context::Assembly)>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT c.tx_seq,c.event_seq,c.command_id,c.body,c.proof,min(f.event_seq)
+             FROM call_receipts c JOIN call_receipts f USING(source_id,ordinal,generation,principal)
+             WHERE c.principal=?1 AND c.action='prepare' AND f.action='finish'
+             AND f.event_seq<=?2 AND c.tx_seq<f.tx_seq
+             AND json_type(CAST(c.body AS TEXT), '$.change.Prepare.exits')='object'
+             GROUP BY c.tx_seq ORDER BY min(f.event_seq)",
+        )?;
+        let mut rows = stmt.query(params![p.0, upper])?;
+        let mut out = vec![];
+        while let Some(row) = rows.next()? {
+            let body: Vec<u8> = row.get(3)?;
+            let command: String = row.get(2)?;
+            let expected = stamp(
+                &self.identity,
+                &p.0,
+                &command,
+                row.get(0)?,
+                row.get(1)?,
+                &body,
+            )?;
+            if expected != row.get::<_, String>(4)? {
+                return Err(Error::Domain);
+            }
+            let record: Transition = serde_json::from_slice(&body).map_err(|_| Error::Domain)?;
+            let Change::Prepare(prep) = record.change else {
+                return Err(Error::Domain);
+            };
+            if let Some(assembly) = prep.exits {
+                out.push((row.get(5)?, assembly));
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn call_key_used(&self, actor: &Principal, key: CommandId<'_>) -> Result<bool> {
         self.db
             .prepare_cached("SELECT 1 FROM call_receipts WHERE principal=?1 AND command_id=?2")?
@@ -1326,7 +1370,39 @@ impl CallPort for Local {
             return Err(Error::Unsupported);
         }
         provider::verify_mapping(resolved, frozen)?;
+        let exits = if plan.step.is_some() {
+            use crate::main_turn::TurnPort;
+            let turn = self.load_turn(actor, &plan.input.receipt.source_id)?;
+            if turn.text {
+                let (checked, assembly) = turn.text_assembly(
+                    plan.input.clone(),
+                    plan.grant_rev,
+                    &self.session_view(actor)?,
+                )?;
+                if &checked != plan {
+                    return Err(Error::Conflict);
+                }
+                // Exiting a protected group requires verified direct readback.
+                // This preflight runs before opening the write transaction.
+                if !assembly.forced_exits.is_empty() {
+                    let session = self.session_view(actor)?;
+                    for (q, a) in &session.history {
+                        if assembly.forced_exits.contains(&q.source) {
+                            self.read_object(actor, &q.source, Role::Text)?;
+                            self.read_object(actor, &a.source, Role::Text)?;
+                        }
+                    }
+                }
+                (!assembly.safe_exits.is_empty() || !assembly.forced_exits.is_empty())
+                    .then_some(assembly)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let first = Preparation {
+            exits,
             request_id: random_id(),
             predecessor: predecessor.cloned().map(Box::new),
             renewal,

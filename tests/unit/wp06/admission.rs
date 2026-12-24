@@ -51,14 +51,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const MODEL: &str = "deepseek-v4.1-flash";
+pub(super) const MODEL: &str = "deepseek-v4.1-flash";
 const BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
 const CATALOG_PATH: &str = "/inference/v1/models";
 /// The fixed input submitted by `fixture::claim`.
 const INPUT: &str = "Ask for the code";
-const O: u64 = 2_048;
-const G: u64 = 512;
-const S: u64 = 512;
+pub(super) const O: u64 = 2_048;
+pub(super) const G: u64 = 512;
+pub(super) const S: u64 = 512;
 /// Seeded original for the system path: JSON escapes and multi-byte text.
 const ORIGINAL: &str = "MK-ADM-ORIG code 7731 中文🙂 \"quoted\" back\\slash tab\tnew\nline";
 const ANSWER: &str = "MK-ADM-ANSWER The code is 7731.";
@@ -97,10 +97,10 @@ const PAGES: [&str; 2] = [
 // ------------------------------------------------------------------ helpers
 
 /// Resets the thread-local test clock even when an assertion fails.
-struct Clock;
+pub(super) struct Clock;
 
 impl Clock {
-    fn at(ms: u64) -> Self {
+    pub(super) fn at(ms: u64) -> Self {
         set_test_time(Some(ms));
         Clock
     }
@@ -119,7 +119,7 @@ fn workspace() -> tempfile::TempDir {
         .expect("private workspace")
 }
 
-fn span(source: &SourceId, text: &str) -> Span {
+pub(super) fn span(source: &SourceId, text: &str) -> Span {
     Span {
         source: source.clone(),
         rev: 1,
@@ -128,11 +128,11 @@ fn span(source: &SourceId, text: &str) -> Span {
     }
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn freeze(r: &Resolved, what: &str) -> Frozen {
+pub(super) fn freeze(r: &Resolved, what: &str) -> Frozen {
     encode(r).unwrap_or_else(|e| panic!("{what}: encode refused a valid plan: {e:?}"))
 }
 
@@ -203,7 +203,7 @@ fn offline() -> Offline {
 
 /// Controlled rev-2 limits from the shared fixture with fixed native limits,
 /// so that the configured input of `step_budget` is the binding term.
-fn step_limits(port: u16) -> ModelLimits {
+pub(super) fn step_limits(port: u16) -> ModelLimits {
     let mut m = limits(port);
     m.native = Limits {
         window: Limit::Known(16_384),
@@ -213,7 +213,7 @@ fn step_limits(port: u16) -> ModelLimits {
     m
 }
 
-fn step_budget() -> Budget {
+pub(super) fn step_budget() -> Budget {
     Budget {
         configured: Limits {
             window: Limit::Unbounded,
@@ -345,7 +345,7 @@ struct Messages<'a> {
 }
 
 /// Byte ranges of the top-level message elements in the frozen wire.
-fn elems(wire: &[u8]) -> Vec<(usize, usize)> {
+pub(super) fn elems(wire: &[u8]) -> Vec<(usize, usize)> {
     let m: Messages<'_> = serde_json::from_slice(wire).expect("wire has a messages array");
     m.messages
         .iter()
@@ -358,7 +358,7 @@ fn elems(wire: &[u8]) -> Vec<(usize, usize)> {
 
 /// Rebuilds the wire with the message elements in `order`, keeping the
 /// encoder's own bytes before, between and after them.
-fn splice(wire: &[u8], e: &[(usize, usize)], order: &[usize]) -> Vec<u8> {
+pub(super) fn splice(wire: &[u8], e: &[(usize, usize)], order: &[usize]) -> Vec<u8> {
     let sep = &wire[e[0].1..e[1].0];
     let mut out = wire[..e[0].0].to_vec();
     for (k, &i) in order.iter().enumerate() {
@@ -371,12 +371,12 @@ fn splice(wire: &[u8], e: &[(usize, usize)], order: &[usize]) -> Vec<u8> {
     out
 }
 
-fn no_content(m: &Value) -> bool {
+pub(super) fn no_content(m: &Value) -> bool {
     m.get("content").is_none_or(|c| c.is_null() || c == "")
 }
 
 /// Frozen request parameters of the new shape (ST3), on any decoded body.
-fn check_params(v: &Value, what: &str) {
+pub(super) fn check_params(v: &Value, what: &str) {
     assert_eq!(v["model"], json!(MODEL), "{what}: model");
     assert_eq!(v["stream"], json!(true), "{what}: stream");
     assert_eq!(
@@ -393,7 +393,7 @@ fn check_params(v: &Value, what: &str) {
 }
 
 /// Every object schema is closed with an explicit `additionalProperties: false`.
-fn closed(schema: &Value, at: &str) {
+pub(super) fn closed(schema: &Value, at: &str) {
     if schema["type"] == "object" {
         assert_eq!(
             schema.get("additionalProperties"),
@@ -438,7 +438,7 @@ fn check_log_read(tools: &Value) {
 /// The complete frozen layout re-read from the bytes: rules, closed history,
 /// one trailing trusted system block, the current input, then each closed
 /// group as assistant(tool_calls) followed by its ordered tool results.
-fn check_step_wire(r: &Resolved, wire: &[u8]) {
+pub(super) fn check_step_wire(r: &Resolved, wire: &[u8]) {
     let v: Value = serde_json::from_slice(wire).expect("frozen wire is JSON");
     check_params(&v, "offline");
     let mut defs = r.plan.tools.clone();
@@ -485,7 +485,7 @@ fn check_step_wire(r: &Resolved, wire: &[u8]) {
 /// stable_end lies at the end of the stable history, before the dynamic
 /// trusted block. Each tool result has a WireSpan inside its own element that
 /// keeps the host source interval.
-fn check_positions(r: &Resolved, f: &Frozen) {
+pub(super) fn check_positions(r: &Resolved, f: &Frozen) {
     let e = elems(&f.wire);
     let h = r.history.len();
     let stable = f.inspection.stable_end;
@@ -556,7 +556,7 @@ fn py_json_len(v: &Value) -> u64 {
 /// Independent 1214 template count for one closed group: DSML calls wrapper,
 /// invoke/parameter tags (raw strings else Python-spaced JSON), and merged
 /// `<tool_result>` blocks in the next user turn.
-fn group_1214_ref(g: &NativeGroup) -> (u64, u64) {
+pub(super) fn group_1214_ref(g: &NativeGroup) -> (u64, u64) {
     // Assistant EOS (1) + DSML function_calls open/close (2).
     let mut special = 3u64;
     let mut text = ("function_calls>\n".len() + "\n</function_calls>".len()) as u64;
@@ -594,7 +594,7 @@ fn group_1214_ref(g: &NativeGroup) -> (u64, u64) {
 /// derived from DeepSeek-V4.1-Flash-1214 encoding/encoding.py @8108c1f.
 /// Excludes only the unseen < 1 KiB fixed tool-instruction prose, so any
 /// underestimation of rendered content or control tokens is caught.
-fn template_1214_ref(r: &Resolved) -> (u64, u64) {
+pub(super) fn template_1214_ref(r: &Resolved) -> (u64, u64) {
     // One BOS + 13 specials from the once-injected 1214 tool template.
     let mut special = 1u64 + 13;
     let mut text = 0u64;
@@ -625,7 +625,7 @@ fn template_1214_ref(r: &Resolved) -> (u64, u64) {
 
 /// ST2: B is the exact wire length, T and K dominate the independent 1214
 /// template counts, and E = max(B, T + K) without overflow. Returns (B, T, K, E).
-fn check_estimate(r: &Resolved, f: &Frozen, what: &str) -> (u64, u64, u64, u64) {
+pub(super) fn check_estimate(r: &Resolved, f: &Frozen, what: &str) -> (u64, u64, u64, u64) {
     let est = step_estimate(&f.wire)
         .unwrap_or_else(|e| panic!("{what}: step_estimate refused a frozen wire: {e:?}"));
     assert_eq!(
@@ -706,7 +706,7 @@ fn refuse(label: &str, tweak: impl FnOnce(&mut Settings)) -> Result<Error, Strin
     out
 }
 
-fn saved(model: Option<&str>) -> Saved {
+pub(super) fn saved(model: Option<&str>) -> Saved {
     Saved {
         response_id: "adm-response-1".into(),
         attempt_id: "adm-attempt-1".into(),
@@ -753,29 +753,29 @@ fn step_catalog() -> Value {
     json!({ "object": "list", "data": [step_entry("deepseek-v4.1-flash-free"), step_entry(MODEL)] })
 }
 
-fn target(v: &mut Value) -> &mut Value {
+pub(super) fn target(v: &mut Value) -> &mut Value {
     &mut v["data"][1]
 }
 
-fn api_caps(v: &mut Value) -> &mut Value {
+pub(super) fn api_caps(v: &mut Value) -> &mut Value {
     &mut v["data"][1]["api"]["chat-completions"]["capabilities"]
 }
 
-fn remove(v: &mut Value, key: &str) {
+pub(super) fn remove(v: &mut Value, key: &str) {
     v.as_object_mut().expect("object").remove(key);
 }
 
 type Mutation = (&'static str, fn(&mut Value));
 
-fn catalog_bytes(f: fn(&mut Value)) -> Vec<u8> {
+pub(super) fn catalog_bytes(f: fn(&mut Value)) -> Vec<u8> {
     let mut v = step_catalog();
     f(&mut v);
     serde_json::to_vec(&v).expect("catalog bytes")
 }
 
 /// Answers every GET with one fixed JSON body and records the request lines.
-struct CatalogServer {
-    port: u16,
+pub(super) struct CatalogServer {
+    pub(super) port: u16,
     arrivals: Arc<AtomicUsize>,
     lines: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
@@ -783,7 +783,7 @@ struct CatalogServer {
 }
 
 impl CatalogServer {
-    fn start(body: Vec<u8>) -> Self {
+    pub(super) fn start(body: Vec<u8>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
         let port = listener.local_addr().expect("local addr").port();
         let arrivals = Arc::new(AtomicUsize::new(0));
@@ -832,7 +832,7 @@ impl CatalogServer {
         }
     }
 
-    fn arrivals(&self) -> usize {
+    pub(super) fn arrivals(&self) -> usize {
         self.arrivals.load(SeqCst)
     }
 }

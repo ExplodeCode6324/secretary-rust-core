@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 pub(crate) mod json;
 mod step;
 mod tools;
-pub(crate) use step::verify_step_model;
 pub use step::{StepEstimate, step_estimate};
+pub(crate) use step::{estimate_plan, validate_group, validate_step_tools, verify_step_model};
 pub(crate) use tools::native_calls;
 pub use tools::{ToolIntent, ToolResult, encode_tool_group, inspect_tool_group, tool_intents};
 
@@ -19,7 +19,7 @@ const MODEL: &str = "deepseek-v4.1-flash";
 pub(super) const BASE: &str = "https://opencode.ai/inference/openai/v1";
 const REV: u64 = 1;
 const CAPABILITY_TTL_MS: u64 = 600_000;
-const MAX_WIRE: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_WIRE: usize = 8 * 1024 * 1024;
 
 fn number(n: u64) -> Result<i64> {
     i64::try_from(n).map_err(|_| Error::Range)

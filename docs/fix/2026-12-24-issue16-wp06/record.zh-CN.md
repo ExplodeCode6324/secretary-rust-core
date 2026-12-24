@@ -2,12 +2,12 @@
 
 [English](record.en.md) · [#16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16) · [方案](plan.zh-CN.md) · [测试预期](cases.zh-CN.md) · [复核流程](../../../workflows/review.md)
 
-**2026-12-24 · Master 已批准按 `b9b061b` 实施及开展计划内 OpenCode `deepseek-v4.1-flash` 实试。** 本地 agy 的 `PASS_PENDING_CI` 仅覆盖方案与测试规格。S1 正在做受控验证。尚无产品候选复核、PR 或远端 CI 结论。
+**2026-12-24 · Master 已批准按 `b9b061b` 实施及开展计划内 OpenCode `deepseek-v4.1-flash` 实试。** 本地 agy 的 `PASS_PENDING_CI` 仅覆盖方案与测试规格。a51 在 `d61d638` 首演通过。S2 正在做受控验证。尚无产品候选复核、PR 或远端 CI 结论。
 
 ## 送审与核对
 
 - `ExplodeCode6324/secretary-rust-core`，`codex/issue16-wp06-runtime` → `main@b4ec206f29b5773365b5688a9eb8340e932fa40e`。调度只分派与验收，Codex 子代理拟定功能方案，Claude Code 2.1.336 独立编写和修订用例。每轮另开只读 Claude Code 参考会话，向本地 agy 1.6.3 披露测试作者身份。agy 先独立封存初判，再按同一提交核实参考意见。原始报告私存。
-- 对照 #16 正文、[字段决定](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7979434532)与[首消费要求](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7989594603)，核查 [WP06 清单](../../architecture/acceptance/decisions/WP06.zh-CN.md)、WP04/05 接续、调用、存储与备份源码以及 CI 分组。首交 a51 的单工具受控回放及自主实试，随后依次交 d01、d02、d03。16 个实试模板均待执行。
+- 对照 #16 正文、[字段决定](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7979434532)与[首消费要求](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7989594603)，核查 [WP06 清单](../../architecture/acceptance/decisions/WP06.zh-CN.md)、WP04/05 接续、调用、存储与备份源码以及 CI 分组。首交 a51 的单工具受控回放及自主实试，随后依次交 d01、d02、d03。16 个实试模板中仅 a51 已完成首演。
 - `git diff --numstat cb6b88d b4ec206` 核实首轮参考第 7 条的勘误。WP06 总表双语各增删 3 行，A–D、fields 与配套 CSV 未变。[字段合同](../../architecture/contracts/fields-store.zh-CN.md#host-field-assignment)双语各新增 12 行，第二版已纳入。双语用例各 28 个标题、77 个表格编号，顺序一致。链接、锚点和 `git diff --check` 通过。
 
 ## 两轮结论
@@ -28,7 +28,7 @@ Codex 子代理分别接入 Runtime、调用适配与集成。[S1 测试](../../
 - [受理和认领](../../../src/main_turn.rs)由 `Queue::main_accept`、`Queue::main_claim` 执行。首个异步受理把输入和首个轮修订同笔持久化，后续定位沿用 `Receipt.followups`。[Runtime::advance](../../../src/runtime.rs) 按角色端口取当前步骤，调用前登记读尝试，结算后才配对并推进。重开时先查原键。
 - [存储](../../../src/sqlite/turn.rs)用新域 v3。工具组和 `StepContext` 改变请求检查点，故标记升级至 `3/1/3/3`，调用索引按步骤区分。同步更新 [whole-v3 备份](../../../src/backup.rs)及解码器，保留非零步骤引用。旧域由 `Store::inspect` 识别为不可写，`Store::open` 和 `Backup::open` 返回 `Error::Domain`。
 - [适配器](../../../src/call/provider/step.rs)按新修订核能力、工具组和字节上界。独立 P1 预检一次认证 `GET /inference/v1/models` 返回 HTTP 200，目录原件 SHA-256 前缀 `c1e0cee18987`。唯一目标项为 DeepSeek V4.1 Flash 1214，窗口 1,000,000，输出上限 384,000，支持工具、系统更新与关闭推理。获取模板原文首遇 TLS 错误，改核[发布版本](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/commit/8108c1f477ea07125394e8be834696f6f9b13cfe)。预检生成请求数为零。正式运行须经生产接口重新取证。
-- [CI](../../../.github/workflows/rust.yml) 与[测试入口](../../../tests/README.md)同步检查 WP06 子模块、两套回环预演及四个手动入口。用 WP04 模块和名称前缀限定重开组，避免后续工作包沿用相同编号时误分组。
+- [CI](../../../.github/workflows/rust.yml) 与[测试入口](../../../tests/README.md)在首演版同步检查 WP06 子模块、两套回环预演及四个手动入口。用 WP04 模块和名称前缀限定重开组，避免后续工作包沿用相同编号时误分组。
 - 运行环境为 macOS arm64、Rust 与 Cargo 1.97.1。开发中并行写入时首个构建见尚未闭合的模块，完成接线后 `cargo build --locked` 通过。独立构建保留在 `prebuild/build.log`。当前最小角色只处理已指定授权来源的读取请求，缺有效配对读页时返回 `Wait("MissingRead")`。语义采用另核。
 
 ### 首轮本地证据
@@ -50,9 +50,32 @@ Codex 子代理分别接入 Runtime、调用适配与集成。[S1 测试](../../
 ### 首次集成检查
 
 - `roster1` 的 `src`、`tests` 和 CI 文件清单前后 SHA-256 前缀均为 `8c53350178ac`。本机执行 CI 登记步骤和四阶段 `--list`。库内 36、1,712、157、6 项拼接排序后与 1,911 项全量登记相同。另三个集成目标共 8 项。保留基线全部 1,834 个库内名称和 8 个集成名称。WP06 七个模块共 77 项，仅入第二组。全库精确忽略 4 项。以上为名册检查。
-- 精确运行 `tests_wp06::live` 的三个离线入口，3/3 通过。回环预演 `wp06-a51-l7-v1` 的 `lane=c` 记录 24 个检查通过、8 项备注，核对实际读页、下一请求带入、闭组和冷开。私证 `summary.json` SHA-256 前缀 `de6ce249a7b5`。模型自主实试仍为 `NOT_TESTED`。
+- 精确运行 `tests_wp06::live` 的三个离线入口，3/3 通过。回环预演 `wp06-a51-l7-v1` 的 `lane=c` 记录 24 个检查通过、8 项备注，核对实际读页、下一请求带入、闭组和冷开。私证 `summary.json` SHA-256 前缀 `de6ce249a7b5`。该快照模型自主实试为 `NOT_TESTED`。
 
 ### 首演冻结前复验
 
 - 登记 `roster2` 加入 `tests_static` 中独立的 L6 依赖检查并核对其全名。七个 WP06 模块 77 项加 L6 共 78 项，均在第二组。四组为 36、1,713、157、6，合计 1,912 项，无重漏。集成目标另计 8 项。库内忽略仍为 4 项。清单 SHA-256 前缀 `2a7f26689f95`，回环三项复验通过，摘要前缀 `a02d5a5320e3`。
 - `legacy3.log` 定向复验 18/18，含修订后的端口与两项表清单断言。测试侧在独立副本执行 `cargo test --locked --lib -- tests_wp06:: tests_static::`，通过 83 项（75 + 8），手动忽略 2 项。单独运行 V1，通过 1 项。新生成的 v2 输入清单 SHA-256 前缀 `de95ffb22315`，含 29 项和两个已提交 WAL 帧。私证 `final-s1.log`、`generate2.log`、`final-v1-v2.log`。
+
+### S1 首演 · d61d638
+
+首演冻结提交 `d61d6386a8c96c0b2aa9c429acc5f896c9e9ef05`。该结果只覆盖本次最小交付，最终候选另验。
+
+- **实发前。** 本机重跑上述 S0 三组，268/268。S1 与架构 83 项通过，忽略的 V1 独立指定真实 v2 输入后通过，L7 留给实试。既有表数断言 2/2，回环 3/3，回环证据 24 项通过、8 项备注。私证 `d61d638-01/commands.log` 记录完整命令，`evidence.sha256`（前缀 `2ae3440efe6b`）77/77 核验通过。测试副本的 86 个源码、测试与构建文件与冻结版一致。L4 共 19 项通过，23 次子进程退出为 SIGKILL。4 个隔离变异均触发预期断言，涵盖 H2 两种错署名、ST2 低估和 ST4 截断误放行。
+- **自主试用。** 按[手动入口](../../../tests/README.md)仅选 [a51 L7](../../../tests/unit/wp06/live.rs)，运行 `cargo test --locked --offline --lib -- --exact tests_wp06::live::t02_05_tool_group_order_a51_advance_live_read_none_l_normal_wp06 --ignored --test-threads=1`，1/1。Cargo 的离线参数仅限制依赖获取。独立新域 `run01`、`lane=l`、normal、`wp06-a51-l7-v1`，重新取得 OpenCode 目录及版本 1214，返回 `deepseek-v4.1-flash`。首发无随机答案，模型自主调用一次 `log_read`，参数跨两帧。获权原文 91 字节，只配对一次，下一实发体包含该页。两步流式草稿 0、200 字节，正式答复含随机码，Tool、Model 作者分开，冷开一致。
+- **计量与边界。** 两个槽各一次尝试，均 Saved，无重试。实发体 1,506 和 1,867 字节，估算 2,261 和 2,558，均在 30,208 内。原生输入 1,143、输出 131，共 1,274 token。两步各 3,279、1,681 ms，总历时 6,502 ms。返回 cost 合计 0.00020004，网关实际接收次数和结算均为 `UNKNOWN`。私证 `run01/live/evidence/summary.json` 前缀 `1b31f048af0a`，25 项通过、9 项备注、1 项非阻塞未知。原请求标识见同目录 `snapshots.json`。只读核 SQLite 和 16 个 CAS 摘要，`run01/SHA256SUMS`（前缀 `883bc78f1f32`）43/43 通过。裁剪重读由 L4e 受控检查证明，未在本次实发触发。
+
+## S2 · 五工具文本入口
+
+从首演提交接续。Codex 子代理负责 M、R 和集成，四个独立 agy 执行会话分别负责 S、W、N、O。Claude Code 额度耗尽后，独立测试方由 Gemini App 分会话编写与修订。
+
+- [M](../../../src/session.rs) 通过原单写者、Log 与调用回执受理、认领和重拟。保留单工具角色。[S](../../../src/context.rs) 在正式准备时保存退出范围，最终按实际编码量守卫。[R](../../../src/action.rs) 按现权及当轮引用绑定 `log_list`、`log_read`、`conscious_query`、`conscious_update`、`master_notify`。
+- [W](../../../src/work.rs) 处理保护登记和承诺。整件裁定依赖明确的 Master 输入，首承诺需精确原文或 strict 具体批准。尚无通用自由文本语义分项验收。[N](../../../src/notification.rs) 区分本地发布、各客户端呈现和已读。[O](../../../src/observation.rs) 分开投题、观察与输出权。初次集成见模块未齐及模块名错误，接线后库构建和 `cargo clippy --offline --locked --lib -- -D warnings` 通过。
+- 受控首错包含空 Work 视图、Queue 工作线程实际读计数和失权投影。私证 `bind-first.log`、`ap1.log`、`fault1.log`、`bcp3.log`。早期 `trial2.log` 的 d01 与准入组通过 11 项，2 个实试入口忽略。该开发快照早于后续接线变更。须在同一冻结版核对 c01/07/11/17/24、H1–6、ST1–5、d04 和两种配置回环。d01 两种真实试用均为 `NOT_TESTED`。
+- **d01 远端历史。** [DeepSeek 多轮协议](https://api-docs.deepseek.com/guides/multi_round_chat/)要求 Chat Completions 调用方提供历史。[OpenCode 路由](https://opencode.ai/docs/console/harnesses)会为非原生协议做转换，也识别会话头。每次核生产目录为原生 Chat Completions，[传输](../../../src/call/transport.rs)每许可新建客户端、无 Cookie 或会话头，[实发体检查](../../../tests/unit/wp06/text_fixture.rs)排除远端会话、续接及保存字段。此依据只覆盖当前协议和请求。历史来源不明或任一处泄题时不判通过。另核正式答复引用、采纳、禁令与未决事项，保留首次机器判定。
+
+### S2 集成前核查
+
+- 独立开发副本 `mirror01` 将 M 等六包的早期实现与首演测试合并，按[测试指南](../../../tests/README.md)四组顺序运行。库内各组通过 36、1,708、157、6 项，另 4 项手动忽略、1 项失败。第二组因失败中止后补跑集成目标 8/8，文档测试 0 项。唯一失败 `tests_static::t01_04_tx_cut_d04_build_ports_none_c_normal_wp04` 在非 UTF-8 边界切片，见 `step-5.log` 和 `static-failure.log`。Gemini App 修订扫描器并加入多字节正反例，静态组复验 8/8。最终候选需另跑全套。
+- d01 独立回环 `warm` 通过 2/2，normal 和 fixture 的证据分别有 28 和 32 个检查通过，各 15 项备注，均为受控路径。H6 旧引用失权时的投影和 c24 竞争轮拒绝首次承诺后的回执断言，分别留有 `bs7.log` 和 `pp10.log`，后续定向复验见 `pp8.log`、`pp12.log`。`roster01` 四组 36、1,784、157、6 共 1,983 项，保留首演全部登记。[CI](../../../.github/workflows/rust.yml)核对第二组新增的 71 项和全库 6 个手动入口。
+- d04 复权后直接认领新请求首遇 `Busy`（`pp11.log`）。按[失权处置](../../architecture/acceptance/decisions/WP06-C.zh-CN.md)和[公平顺序](../../architecture/system/dependencies.zh-CN.md)，复权后先核旧轮 `AccessInterrupted` 已就绪、未自动激活、无输出。显式 `turn_end` 后核 `Cancelled`、零新增调用和无输出，再以新请求恢复。保留公平限制、原键与原登记。单例复验 `pp13.log` 通过 1/1。

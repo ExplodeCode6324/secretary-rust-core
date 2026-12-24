@@ -2,8 +2,10 @@
 //! Log command. Resolve all references under the requesting principal before
 //! disclosing a projection or interpreting its persisted protocol content.
 use super::Local;
+use crate::application::UnitOfWork;
 use crate::call::{CallPort, RequestPlan};
 use crate::log::{Batch, InputRef, LogPort, Origin, Original};
+use crate::main::{Control, SessionView, TextInput, notice_grant};
 use crate::main_turn::{Op, Turn, TurnPort};
 use crate::types::*;
 use rusqlite::{Connection, Transaction, params};
@@ -17,10 +19,19 @@ fn proof(
     revision: u64,
     candidate: &Option<String>,
     intent: &str,
+    registration: Option<&[u8]>,
 ) -> Result<String> {
     Ok(digest(
-        &serde_json::to_vec(&("turn.v3", tx, owner, revision, candidate, intent))
-            .map_err(|_| Error::Domain)?,
+        &serde_json::to_vec(&(
+            "turn.v3",
+            tx,
+            owner,
+            revision,
+            candidate,
+            intent,
+            registration.map(digest),
+        ))
+        .map_err(|_| Error::Domain)?,
     ))
 }
 fn ledger(db: &Connection, t: &mut Turn, before: u64) -> Result<()> {
@@ -36,6 +47,12 @@ fn ledger(db: &Connection, t: &mut Turn, before: u64) -> Result<()> {
         return Err(Error::Domain);
     }
     step.generation = generation;
+    // "Included" requires an actual send intent after the guidance event.
+    // A late correction can supersede a saved draft but never alter its wire.
+    if used > t.view.used && t.guidance_pending {
+        t.guidance_pending = false;
+        t.view.controls.push("GuidanceIncluded".into());
+    }
     t.view.used = used;
     if used > t.settings.as_ref().map_or(0, |s| s.allowance) {
         return Err(Error::Domain);
@@ -46,7 +63,7 @@ fn ledger(db: &Connection, t: &mut Turn, before: u64) -> Result<()> {
 fn reconstruct(db: &Connection, p: &str, owner: &SourceId, boot: &str) -> Result<Turn> {
     let mut st = db.prepare_cached(
         "SELECT t.tx_seq,t.revision,t.candidate,t.proof,r.args,r.source_id,r.intent_digest,r.principal,
-                e.author,o.digest
+                e.author,o.digest,o.length,t.registration
          FROM turn_events t JOIN receipts r USING(tx_seq) JOIN events e USING(event_seq,tx_seq,source_id)
           JOIN object_refs o USING(source_id)
          WHERE t.owner=?1 AND o.role='text' ORDER BY t.tx_seq")?;
@@ -58,9 +75,17 @@ fn reconstruct(db: &Connection, p: &str, owner: &SourceId, boot: &str) -> Result
         let candidate: Option<String> = row.get(2)?;
         let raw: Vec<u8> = row.get(4)?;
         let intent = row.get::<_, String>(6)?;
+        let registration: Option<Vec<u8>> = row.get(11)?;
         if row.get::<_, String>(7)? != p
             || digest(&raw) != intent
-            || proof(tx, &owner.0, revision, &candidate, &intent)? != row.get::<_, String>(3)?
+            || proof(
+                tx,
+                &owner.0,
+                revision,
+                &candidate,
+                &intent,
+                registration.as_deref(),
+            )? != row.get::<_, String>(3)?
         {
             return Err(Error::Domain);
         }
@@ -88,6 +113,24 @@ fn reconstruct(db: &Connection, p: &str, owner: &SourceId, boot: &str) -> Result
                     boot.to_owned(),
                 ));
             }
+            (Some(Origin::Text(_, _)), None)
+                if row.get::<_, String>(5)? == owner.0 && revision == 1 =>
+            {
+                let candidate = candidate
+                    .filter(|c| issued_id(c) && c != &owner.0)
+                    .ok_or(Error::Domain)?;
+                let mut t = Turn::accepted(
+                    owner.clone(),
+                    candidate,
+                    owner.clone(),
+                    row.get(10)?,
+                    boot.to_owned(),
+                );
+                t.text = true;
+                let (_, grant) = decode_registration(registration.as_deref())?;
+                t.notice = grant;
+                turn = Some(t);
+            }
             (Some(Origin::Turn(cmd)), Some(t)) if cmd.owner == *owner => {
                 ledger(db, t, tx)?;
                 let entry = cmd.op.entry();
@@ -97,6 +140,14 @@ fn reconstruct(db: &Connection, p: &str, owner: &SourceId, boot: &str) -> Result
                     return Err(Error::Domain);
                 }
                 t.apply(&cmd.op).map_err(|_| Error::Domain)?;
+                // Host dispositions are addressed by their own Log original.
+                // Never hand out the superseded provider draft as the answer.
+                if matches!(
+                    cmd.op,
+                    Op::SourceGap(..) | Op::Control(_, Control::Decline(_))
+                ) {
+                    t.view.response = Some(row.get(5)?);
+                }
                 if t.view.revision != revision {
                     return Err(Error::Domain);
                 }
@@ -117,7 +168,7 @@ pub(crate) fn verify_turns(db: &Connection) -> Result<()> {
     while let Some(row) = rows.next()? {
         let owner: Option<String> = row.get(3)?;
         match origin(&row.get::<_, Vec<u8>>(0)?)? {
-            Some(Origin::Accept(_)) => {
+            Some(Origin::Accept(_) | Origin::Text(..)) => {
                 let id = SourceId(row.get(1)?);
                 if owner.as_ref() != Some(&id.0) {
                     return Err(Error::Domain);
@@ -129,7 +180,8 @@ pub(crate) fn verify_turns(db: &Connection) -> Result<()> {
                     && db
                         .prepare_cached("SELECT 1 FROM turn_events WHERE owner=?1 AND revision=1")?
                         .exists([&cmd.owner.0])? => {}
-            None | Some(Origin::Input | Origin::Call(_)) if owner.is_none() => {}
+            None | Some(Origin::Input | Origin::Call(_) | Origin::Session(_))
+                if owner.is_none() => {}
             _ => return Err(Error::Domain),
         }
     }
@@ -137,10 +189,46 @@ pub(crate) fn verify_turns(db: &Connection) -> Result<()> {
 }
 
 impl TurnPort for Local {
+    fn origin_at(&self, p: &Principal, r: &Receipt) -> Result<Origin> {
+        self.require(p, "owner")?;
+        self.check_scope(p, &r.source_id, true, None)?;
+        let bytes: Vec<u8> = self.db.query_row(
+            "SELECT args FROM receipts WHERE tx_seq=?1 AND principal=?2 AND source_id=?3",
+            params![r.tx_seq, p.0, r.source_id.0],
+            |row| row.get(0),
+        )?;
+        if digest(&bytes) != r.intent_digest {
+            return Err(Error::Domain);
+        }
+        origin(&bytes)?.ok_or(Error::Conflict)
+    }
+    fn step_at(
+        &self,
+        p: &Principal,
+        r: &Receipt,
+        step: &crate::runtime::StepRef,
+    ) -> Result<crate::runtime::StepRef> {
+        self.load_turn(p, &step.owner)?;
+        let revision = self.db.query_row(
+            "SELECT revision FROM turn_events WHERE tx_seq=?1 AND owner=?2",
+            params![r.tx_seq, step.owner.0],
+            |row| row.get(0),
+        )?;
+        Ok(crate::runtime::StepRef {
+            revision,
+            ..step.clone()
+        })
+    }
+    fn session_view(&self, p: &Principal) -> Result<SessionView> {
+        self.session_view_at(p, i64::MAX as u64)
+    }
+    fn session_view_at(&self, p: &Principal, upper: u64) -> Result<SessionView> {
+        self.project_session(p, true, upper)
+    }
     fn load_turn(&self, p: &Principal, owner: &SourceId) -> Result<Turn> {
         self.require(p, "owner")?;
         self.check_scope(p, owner, true, None)?;
-        let t = reconstruct(&self.db, &p.0, owner, &self.boot)?;
+        let mut t = reconstruct(&self.db, &p.0, owner, &self.boot)?;
         self.check_scope(p, &t.source, true, None)?;
         let mut stmt = self.db.prepare_cached(
             "SELECT source_id FROM receipts JOIN turn_events USING(tx_seq) WHERE owner=?1",
@@ -148,6 +236,21 @@ impl TurnPort for Local {
         let mut rows = stmt.query([&owner.0])?;
         while let Some(row) = rows.next()? {
             self.check_dependencies(p, &SourceId(row.get(0)?))?;
+        }
+        if t.text
+            && t.settings.is_some()
+            && t.view.output.is_none()
+            && t.view.parked.is_none()
+            && self
+                .db
+                .prepare_cached(
+                    "SELECT 1 FROM turn_events WHERE owner<>?1 AND revision>1 AND tx_seq>
+                (SELECT max(tx_seq) FROM turn_events WHERE owner=?1)",
+                )?
+                .exists([&owner.0])?
+            && self.session_view(p)?.input(owner)?.parked.as_deref() == Some("AccessInterrupted")
+        {
+            t.view.parked = Some("AccessInterrupted".into());
         }
         Ok(t)
     }
@@ -169,24 +272,34 @@ impl TurnPort for Local {
 impl Local {
     pub(super) fn receipt_locators(&self, receipt: &mut Receipt, args: &[u8]) -> Result<()> {
         match origin(args)? {
-            Some(Origin::Accept(source)) => {
+            Some(Origin::Accept(source) | Origin::Text(Some(source), _)) => {
                 self.check_scope(&Principal(receipt.principal.clone()), &source, true, None)?;
-                if !self
-                    .db
-                    .prepare_cached(
-                        "SELECT 1 FROM turn_events WHERE tx_seq=?1 AND owner=?2 AND revision=1",
-                    )?
-                    .exists(params![receipt.tx_seq, receipt.source_id.0])?
-                {
-                    return Err(Error::Domain);
-                }
-                receipt.followups.push(receipt.source_id.clone());
+                self.link_accepted(receipt)?;
             }
-            Some(Origin::Turn(cmd)) if matches!(cmd.op, Op::Output(..)) => {
+            Some(Origin::Text(None, _)) => self.link_accepted(receipt)?,
+            Some(Origin::Turn(cmd))
+                if matches!(
+                    cmd.op,
+                    Op::Output(..) | Op::SourceGap(..) | Op::Control(_, Control::Decline(_))
+                ) =>
+            {
                 receipt.result = Some(receipt.source_id.clone())
             }
             _ => {}
         }
+        Ok(())
+    }
+    fn link_accepted(&self, receipt: &mut Receipt) -> Result<()> {
+        if !self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM turn_events WHERE tx_seq=?1 AND owner=?2 AND revision=1",
+            )?
+            .exists(params![receipt.tx_seq, receipt.source_id.0])?
+        {
+            return Err(Error::Domain);
+        }
+        receipt.followups.push(receipt.source_id.clone());
         Ok(())
     }
 
@@ -212,10 +325,16 @@ impl Local {
     ) -> Result<()> {
         let turn = self.load_turn(p, &plan.input.receipt.source_id)?;
         let settings = turn.settings.as_ref().ok_or(Error::Conflict)?;
-        if pre_debit && turn.view.used >= settings.allowance {
+        if pre_debit
+            && (turn.view.used >= settings.allowance || turn.expired(crate::call::now_ms()?))
+        {
             return Err(Error::NoProgress);
         }
-        let expected = turn.plan(plan.input.clone(), plan.grant_rev)?;
+        let expected = if turn.text {
+            turn.text_plan(plan.input.clone(), plan.grant_rev, &self.session_view(p)?)?
+        } else {
+            turn.plan(plan.input.clone(), plan.grant_rev)?
+        };
         if expected != *plan {
             return Err(Error::Conflict);
         }
@@ -228,14 +347,132 @@ impl Local {
         batch: &Batch<'_>,
         r: &mut Receipt,
     ) -> Result<()> {
+        let mut registration = None;
         let (owner, revision, candidate) = match batch.origin() {
             Some(Origin::Accept(source)) => {
                 self.check_scope(p, source, true, None)?;
                 r.followups.push(r.source_id.clone());
                 (r.source_id.clone(), 1, Some(random_id()))
             }
+            Some(Origin::Text(source, explicit)) => {
+                if let Some(s) = source {
+                    self.check_scope(p, s, true, None)?;
+                    if !self.db.prepare_cached("SELECT 1 FROM events WHERE source_id=?1 AND kind='Append' AND author='Master'")?.exists([&s.0])?{return Err(Error::Denied)}
+                }
+                // Derive the protected Work delta once, inside the admission
+                // transaction, with the real source ID and acceptance order.
+                let candidate = random_id();
+                let text = &batch.iter().next().ok_or(Error::Invalid)?.0.text;
+                let session = self.project_session(p, false, i64::MAX as u64)?;
+                let next = crate::action::register(&session.work, &r.source_id, r.event_seq, text)?;
+                let delta = (next != session.work).then_some(next);
+                let grant = explicit.clone().or_else(|| notice_grant(text));
+                registration =
+                    Some(serde_json::to_vec(&(delta, grant)).map_err(|_| Error::Invalid)?);
+                r.followups.push(r.source_id.clone());
+                (r.source_id.clone(), 1, Some(candidate))
+            }
             Some(Origin::Turn(cmd)) => {
                 let mut t = self.load_turn(p, &cmd.owner)?;
+                if t.text {
+                    let session = self.session_view(p)?;
+                    match &cmd.op {
+                        Op::Control(_, Control::AutoGrant)
+                            if t.expired(crate::call::now_ms()?)
+                                || t.settings_rev != session.settings_rev =>
+                        {
+                            return Err(Error::NoProgress);
+                        }
+                        Op::TextClaim(cfg, rev, _) | Op::Control(_, Control::Replan(cfg, rev)) => {
+                            session.require_slot(&cmd.owner, t.settings.is_some())?;
+                            if *rev != session.settings_rev
+                                || session.settings.as_ref() != Some(cfg.as_ref())
+                            {
+                                return Err(Error::Conflict);
+                            }
+                        }
+                        Op::Control(_, Control::Resume) => {
+                            session.require_slot(&cmd.owner, true)?;
+                            if t.view.waits == ["Uncertain"]
+                                && self
+                                    .call_snapshot(p, &t.view.step.slot())?
+                                    .is_none_or(|s| s.saved.is_none())
+                            {
+                                return Err(Error::Conflict);
+                            }
+                            if session.input(&cmd.owner)?.parked.is_none() {
+                                return Err(Error::Conflict);
+                            }
+                            if t.settings_rev != session.settings_rev {
+                                return Err(Error::Conflict);
+                            }
+                        }
+                        Op::Control(_, Control::Reply(question, answer, _)) => {
+                            if session
+                                .inputs
+                                .iter()
+                                .filter(|i| !i.closed && i.question.as_ref() == Some(question))
+                                .count()
+                                != 1
+                            {
+                                return Err(Error::Conflict);
+                            }
+                            let input = session.input(answer)?;
+                            if input.claimed
+                                || input.closed
+                                || input.seq <= session.input(&cmd.owner)?.seq
+                            {
+                                return Err(Error::Conflict);
+                            }
+                        }
+                        Op::Control(_, Control::Decide(_, true))
+                            if t.settings_rev != session.settings_rev
+                                || t.awaiting.as_ref().is_none_or(|(_, rev)| {
+                                    self.status()
+                                        .map(|s| s.grant_revision != *rev)
+                                        .unwrap_or(true)
+                                }) =>
+                        {
+                            return Err(Error::Denied);
+                        }
+                        Op::Output(..) | Op::SourceGap(..) => {
+                            let gap = session.restricted && t.partial_read();
+                            if gap != matches!(cmd.op, Op::SourceGap(..))
+                                || session.active.as_ref() != Some(&cmd.owner)
+                                || session.settings_rev != t.settings_rev
+                            {
+                                return Err(Error::Conflict);
+                            }
+                        }
+                        Op::Effect(_, effect) => {
+                            if (effect.attempt == 0 && session.revision != effect.revision)
+                                || session.settings_rev != t.settings_rev
+                                || session.active.as_ref() != Some(&cmd.owner)
+                            {
+                                return Err(Error::Conflict);
+                            }
+                            if self.status()?.grant_revision != effect.grant_rev {
+                                return Err(Error::Denied);
+                            }
+                            let attempt = t
+                                .view
+                                .reads
+                                .iter()
+                                .find(|r| r.command_id == effect.key)
+                                .ok_or(Error::Conflict)?;
+                            if crate::call::now_ms()? >= attempt.deadline {
+                                return Err(Error::NoProgress);
+                            }
+                            if effect.notices.is_some() || effect.work.is_some() {
+                                if session.restricted {
+                                    return Err(Error::Denied);
+                                }
+                                crate::stage!("commit_local");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let expected = match &cmd.op {
                     Op::Register(_, read) => {
                         if read.boot != self.boot || crate::call::now_ms()? >= read.deadline {
@@ -243,8 +480,12 @@ impl Local {
                         }
                         Some(&read.response_id)
                     }
-                    Op::Close(_, response, _) => Some(response),
-                    Op::Output(_, response, _) => {
+                    Op::Close(_, response, _) | Op::Supersede(_, response) => Some(response),
+                    Op::Control(_, Control::Decline(_)) => {
+                        r.result = Some(r.source_id.clone());
+                        None
+                    }
+                    Op::SourceGap(_, response) | Op::Output(_, response, _) => {
                         r.result = Some(r.source_id.clone());
                         Some(response)
                     }
@@ -264,14 +505,169 @@ impl Local {
             }
             _ => return Ok(()),
         };
-        let binding = proof(r.tx_seq, &owner.0, revision, &candidate, &r.intent_digest)?;
+        let binding = proof(
+            r.tx_seq,
+            &owner.0,
+            revision,
+            &candidate,
+            &r.intent_digest,
+            registration.as_deref(),
+        )?;
         tx.execute(
-            "INSERT INTO turn_events(tx_seq,owner,revision,candidate,proof) VALUES(?1,?2,?3,?4,?5)",
-            params![r.tx_seq, owner.0, revision, candidate, binding],
+            "INSERT INTO turn_events(tx_seq,owner,revision,candidate,proof,registration) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![r.tx_seq,owner.0,revision,candidate,binding,registration],
         )?;
         if revision == 1 {
             crate::stage!("after_followup");
         }
         Ok(())
+    }
+}
+
+fn decode_registration(
+    bytes: Option<&[u8]>,
+) -> Result<(Option<serde_json::Value>, Option<crate::main::NoticeGrant>)> {
+    serde_json::from_slice(bytes.ok_or(Error::Domain)?).map_err(|_| Error::Domain)
+}
+impl Local {
+    fn admitted_source(&self, p: &Principal, id: &SourceId) -> Result<bool> {
+        match self.check_scope(p, id, true, None) {
+            Ok(()) => Ok(true),
+            Err(Error::Denied | Error::Withdrawn) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    fn project_session(&self, p: &Principal, filter: bool, upper: u64) -> Result<SessionView> {
+        self.require(p, "owner")?;
+        let mut session = SessionView::default();
+        let mut exits = self.context_exits(p, upper)?.into_iter().peekable();
+        let mut restricted = std::collections::HashSet::new();
+        let mut hidden_inputs = std::collections::HashSet::new();
+        let mut stmt = self.db.prepare_cached(
+            "SELECT r.args,r.intent_digest,r.source_id,e.event_seq,o.length,t.registration
+            FROM receipts r JOIN events e USING(event_seq,tx_seq,source_id)
+            JOIN object_refs o USING(source_id) LEFT JOIN turn_events t USING(tx_seq)
+            WHERE r.principal=?1 AND o.role='text' AND e.stream='Main' AND e.event_seq<=?2 ORDER BY r.tx_seq",
+        )?;
+        let mut rows = stmt.query(params![p.0, upper])?;
+        while let Some(row) = rows.next()? {
+            let raw: Vec<u8> = row.get(0)?;
+            let source = SourceId(row.get(2)?);
+            let seq: u64 = row.get(3)?;
+            while let Some((_, assembly)) = exits.next_if(|(e, _)| *e < seq) {
+                session.retire(assembly)
+            }
+            if digest(&raw) != row.get::<_, String>(1)? {
+                return Err(Error::Domain);
+            }
+            match origin(&raw)? {
+                Some(Origin::Session(change)) => {
+                    if !matches!(change.admin, crate::main::Admin::Review(..)) {
+                        self.check_scope(p, &source, true, None)?;
+                    }
+                    session.apply_admin(&change, &source, seq)?;
+                }
+                Some(Origin::Text(..)) => {
+                    if filter && !self.admitted_source(p, &source)? {
+                        hidden_inputs.insert(source.0.clone());
+                        restricted.insert(source.0.clone());
+                    }
+                    let length = row.get(4)?;
+                    let registration: Vec<u8> = row.get(5)?;
+                    let (state, grant) = decode_registration(Some(&registration))?;
+                    if let Some(work) = state {
+                        session.work = work
+                    }
+                    session.inputs.push(TextInput {
+                        owner: source,
+                        seq,
+                        len: length,
+                        claimed: false,
+                        parked: None,
+                        answered: false,
+                        output: None,
+                        reviewed: false,
+                        closed: false,
+                        waits: vec![],
+                        question: None,
+                        ready: None,
+                        notice: grant,
+                    });
+                    session.revision = seq;
+                }
+                Some(Origin::Turn(cmd)) if session.inputs.iter().any(|x| x.owner == cmd.owner) => {
+                    if filter && !self.admitted_source(p, &source)? {
+                        restricted.insert(cmd.owner.0.clone());
+                    }
+                    session.apply_turn(&cmd.owner, &cmd.op, &source, seq)?;
+                }
+                _ => {}
+            }
+        }
+        for (_, assembly) in exits {
+            session.retire(assembly)
+        }
+        // Repeated failed calls can stop a turn as part of group closure.
+        // Closing that group and releasing the slot are one durable event.
+        if upper == i64::MAX as u64
+            && let Some(owner) = session.active.clone()
+            && let Some(reason) = reconstruct(&self.db, &p.0, &owner, &self.boot)?.view.parked
+        {
+            let item = session
+                .inputs
+                .iter_mut()
+                .find(|i| i.owner == owner)
+                .ok_or(Error::Domain)?;
+            item.parked = Some(reason.clone());
+            item.waits.push(reason);
+            session.active = None;
+        }
+        if !restricted.is_empty() {
+            if session
+                .active
+                .as_ref()
+                .is_some_and(|v| restricted.contains(&v.0))
+            {
+                session.active = None;
+            }
+            // A revoked dependency of a tool result hides the dependent
+            // turn, not its independently authorized original user input.
+            session
+                .inputs
+                .retain(|x| !hidden_inputs.contains(&x.owner.0));
+            for input in &mut session.inputs {
+                if restricted.contains(&input.owner.0) {
+                    input.output = None;
+                    input.answered = false;
+                    input.ready = None;
+                    input.question = None;
+                    input.waits.clear();
+                    input.parked = None;
+                }
+            }
+            session
+                .forced_evicted
+                .retain(|id| !restricted.contains(&id.0));
+            session.evicted.retain(|id| !restricted.contains(&id.0));
+            let mut times = std::mem::take(&mut session.close_seq).into_iter();
+            session.history.retain(|(a, _)| {
+                let time = times.next().expect("paired close sequence");
+                if restricted.contains(&a.source.0) {
+                    false
+                } else {
+                    session.close_seq.push(time);
+                    true
+                }
+            });
+            let ids = session
+                .inputs
+                .iter()
+                .map(|v| v.owner.clone())
+                .collect::<Vec<_>>();
+            (session.work, session.notices) =
+                crate::action::filter(&session.work, &session.notices, &ids)?;
+            session.restricted = true;
+        }
+        Ok(session)
     }
 }

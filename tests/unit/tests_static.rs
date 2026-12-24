@@ -73,6 +73,9 @@ fn strip_comments_and_strings(src: &str) -> String {
                     i += 1;
                 }
             }
+            if depth > 0 {
+                i = len;
+            }
             out.push(' ');
             continue;
         }
@@ -137,8 +140,9 @@ fn strip_comments_and_strings(src: &str) -> String {
             out.push_str("\"\"");
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -382,7 +386,8 @@ fn find_struct_constructors(code: &str, struct_name: &str) -> Vec<String> {
                 }
             }
         }
-        i += 1;
+        let ch = rest.chars().next().unwrap();
+        i += ch.len_utf8();
     }
     out
 }
@@ -396,9 +401,7 @@ fn find_public_reexports(
 ) -> Vec<String> {
     let mut hits = Vec::new();
     let bytes = code.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i < len {
+    for (i, _) in code.char_indices() {
         let rest = &code[i..];
         let boundary = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
         if boundary && rest.starts_with("pub") {
@@ -431,7 +434,6 @@ fn find_public_reexports(
                 }
             }
         }
-        i += 1;
     }
     hits
 }
@@ -449,7 +451,7 @@ fn contains_ident(text: &str, ident: &str) -> bool {
         if left_ok && right_ok {
             return true;
         }
-        start = abs + 1;
+        start = abs + text[abs..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -1137,6 +1139,45 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         )
         .is_empty(),
         "{V}: scanner must distinguish pub(crate) use from public pub use"
+    );
+    // 3b) UTF-8 multibyte controls (Chinese char literals & emoji): catch forbidden
+    //     public re-exports without panicking, and ignore comments/strings.
+    let utf8_leak = strip_comments_and_strings(
+        r#"const CN: char = '中'; const EMOJI: char = '🙂';
+// 中文注释 🙂
+const S: &str = "中文字符串 🙂";
+pub use crate::domain::ChangeSet;
+pub mod sqlite;
+"#,
+    );
+    let utf8_hits = find_public_reexports(&utf8_leak, &["ChangeSet"], &["sqlite"]);
+    assert_eq!(
+        utf8_hits.len(),
+        2,
+        "{V}: scanner must catch pub use/pub mod after Chinese char and emoji literals: {utf8_hits:?}"
+    );
+    let utf8_safe = strip_comments_and_strings(
+        r##"const CN: char = '？'; const EMOJI: char = '🙂';
+// 中文注释 🙂 pub use crate::domain::ChangeSet;
+/* 块注释 中文 🙂 pub mod sqlite; */
+const S: &str = "中文字符串 🙂 pub use crate::domain::ChangeSet;";
+const R: &str = r#"原始字符串 中文 🙂 pub mod sqlite;"#;
+pub(crate) use crate::domain::ChangeSet;
+"##,
+    );
+    assert!(
+        find_public_reexports(&utf8_safe, &["ChangeSet"], &["sqlite"]).is_empty(),
+        "{V}: scanner must not false-positive on comments/strings or panic on multibyte chars"
+    );
+    assert_eq!(
+        find_struct_constructors(
+            &strip_comments_and_strings(
+                "const C: char = '中'; const E: char = '🙂'; pub(crate) fn forge() -> ChangeSet { ChangeSet { text } }"
+            ),
+            "ChangeSet",
+        ),
+        vec!["forge"],
+        "{V}: find_struct_constructors must handle multibyte Chinese char and emoji literals"
     );
     // 4) Tolerate rustfmt multiline signature wraps while rejecting wrong ID types/lifetimes.
     assert!(
@@ -2116,6 +2157,9 @@ fn strip_comments_preserve_strings(src: &str) -> String {
                 } else {
                     i += 1;
                 }
+            }
+            if depth > 0 {
+                i = len;
             }
             out.push(' ');
             continue;
