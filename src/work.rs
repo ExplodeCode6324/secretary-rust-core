@@ -752,6 +752,23 @@ impl Work {
         let next = next_rev(item.rev)?;
         let delta = parsed.delta.trim().to_owned();
 
+        // Being newer or merely readable cannot authorize attaching an
+        // unrelated input to this item. Criterion updates have their own
+        // exact proof checks below. Preserve same-source follow-ups.
+        let original_basis = item.registered_at == seq && item.basis.contains(source);
+        if !original_basis && parsed.criteria.as_ref().is_none_or(Vec::is_empty) {
+            let evidence =
+                directive_evidence_digest(OP_PROGRESS, &item.id, item.rev, None, &delta)?;
+            if !self.proofs.get(&source.0).is_some_and(|proof| {
+                proof.seq == seq
+                    && proof
+                        .directives
+                        .iter()
+                        .any(|d| d.op == OP_PROGRESS && d.evidence_digest == evidence)
+            }) {
+                return Err(Error::Denied);
+            }
+        }
         let mut criteria = item.criteria.clone();
         if let Some(list) = &parsed.criteria {
             for entry in list {
@@ -1487,6 +1504,14 @@ impl Work {
             });
         }
 
+        if let Some(proof) = self.progress_directive(seq, trimmed)? {
+            directives.push(proof);
+            return Ok(ParsedOriginal {
+                registrations,
+                prohibitions,
+                directives,
+            });
+        }
         for (sentence, is_question) in split_sentences(trimmed) {
             if is_question || is_interrogative(&sentence) {
                 continue;
@@ -1526,6 +1551,74 @@ impl Work {
         })
     }
 
+    /// Bind a direct, single-purpose progress instruction while the
+    /// original text and the then-current item revisions are both known.
+    fn progress_directive(&self, seq: u64, text: &str) -> Result<Option<DirectiveProof>> {
+        let sentences = split_sentences(text);
+        let [(sentence, false)] = sentences.as_slice() else {
+            return Ok(None);
+        };
+        let Some((header, change)) = sentence.split_once(['：', ':', '，', ',']) else {
+            return Ok(None);
+        };
+        let change = change.trim();
+        if change.is_empty()
+            || is_interrogative(change)
+            || is_prohibition_clause(change)
+            || is_registration_clause(change)
+        {
+            return Ok(None);
+        }
+        let header = header.trim().to_ascii_lowercase();
+        let header = header
+            .strip_prefix('请')
+            .or_else(|| header.strip_prefix("please "))
+            .unwrap_or(&header)
+            .trim();
+        if header.starts_with("登记") || header.starts_with("register ") {
+            return Ok(None);
+        }
+        let title = if let Some(name) = header
+            .strip_prefix("更新")
+            .or_else(|| header.strip_prefix("记录"))
+        {
+            name.trim().trim_end_matches("进展").trim_end_matches('的')
+        } else if let Some(name) = header.strip_suffix("进展") {
+            name.trim().trim_end_matches('的')
+        } else if let Some(name) = header
+            .strip_prefix("update ")
+            .or_else(|| header.strip_prefix("progress on "))
+        {
+            name
+        } else {
+            return Ok(None);
+        };
+        let topic = normalize_topic(title);
+        if topic.is_empty() {
+            return Ok(None);
+        }
+        let mut found = self
+            .items
+            .iter()
+            .filter(|item| item.state == STATE_OPEN && normalize_topic(&item.summary) == topic);
+        let (Some(item), None) = (found.next(), found.next()) else {
+            return Ok(None);
+        };
+        Ok(Some(DirectiveProof {
+            op: OP_PROGRESS.into(),
+            seq,
+            target_id: Some(item.id.clone()),
+            target_rev: Some(item.rev),
+            criterion_id: None,
+            evidence_digest: directive_evidence_digest(
+                OP_PROGRESS,
+                &item.id,
+                item.rev,
+                None,
+                change,
+            )?,
+        }))
+    }
     /// Parse an unambiguous single-line `work:<op> ...` structured directive.
     /// Destructive / target-bound directives (`cancel`, `fulfill`, `reopen`,
     /// `satisfy`) require both exact item ID and `rev=<n>` matching `item.rev`.

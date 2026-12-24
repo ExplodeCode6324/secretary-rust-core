@@ -40,16 +40,16 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "conscious_query",
-            "Read visible work or verify an existing commitment. Read only, never accepts new work.",
+            "Read visible work or verify a commitment. Open items remain outstanding even with no acceptance criteria. Read only.",
             json!({"id":{"type":"string"},"state":{"type":"string"},"limit":{"type":"integer"},"cursor":{"type":"string"}}),
             &[],
         ),
         tool(
             "conscious_update",
-            "Apply a work change supported by a user source. Create needs kind. A new commitment needs explicit scope in delta and nonempty acceptance criteria. Other changes need target and expected_rev.",
+            "Change a specific Work item only on explicit user direction. Ordinary notes and corrections are already logged. Create needs kind. A new commitment needs explicit scope in delta and nonempty criteria. Other changes need target and expected_rev. For progress from a new source, it must name the item. Copy the stated progress verbatim into delta.",
             json!({"op":{"type":"string","enum":["create","progress","fulfill","cancel","reopen"]},
                 "kind":{"type":"string","enum":["commitment","tracking","follow_up","prohibition","review","lead","question"]},"target":{"type":"string"},"expected_rev":{"type":"integer"},
-                "basis":basis,"delta":{"type":"string"},"criteria":{"type":"array","items":{"type":"string"}}}),
+                "basis":{"type":"string","description":"Ref of the user input authorizing this change. Use authorized_source.ref for current instructions. A prior registration alone does not authorize new changes."},"delta":{"type":"string"},"criteria":{"type":"array","items":{"type":"string"}}}),
             &["op", "basis", "delta"],
         ),
         tool(
@@ -213,9 +213,23 @@ fn local(value: Value) -> ActionResult {
 }
 
 fn failure(code: &str) -> ActionResult {
+    let mut reply = json!({"error":code});
+    match code {
+        "PendingReview" => {
+            reply["guidance"] = json!(
+                "No change was made. Later user input still needs review. Do not retry or substitute a reference. Check the relevant originals. Answer from verified evidence or request clarification if a change is needed."
+            )
+        }
+        "MissingAuthorization" => {
+            reply["guidance"] = json!(
+                "No change was made. The source does not authorize this action on that target. Do not retry. Keep unrelated notes separate and ask for clarification only if needed."
+            )
+        }
+        _ => {}
+    }
     ActionResult {
         error: Some(code.into()),
-        ..local(json!({"error":code}))
+        ..local(reply)
     }
 }
 

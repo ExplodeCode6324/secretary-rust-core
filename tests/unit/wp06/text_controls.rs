@@ -1747,3 +1747,622 @@ fn c24_competing_same_text_sigkill_resume_c_fixture_wp06() {
     });
     probe::observe(|_| {});
 }
+
+// ---------------------------------- d01: cross-source progress controls
+
+fn tool_result_json(q: &Queue, token: &str, owner: &SourceId, call_id: &str) -> Value {
+    let v = q.turn(token, owner).expect("turn view for tool result");
+    let raw = v
+        .groups
+        .last()
+        .and_then(|g| g.results.iter().find(|r| r.call_id == call_id))
+        .unwrap_or_else(|| panic!("missing tool result for {call_id}"))
+        .content
+        .as_str();
+    serde_json::from_str(raw).expect("tool result JSON")
+}
+
+fn assert_error_with_guidance(res: &Value, expected_code: &str, what: &str) {
+    assert_eq!(
+        res["error"].as_str(),
+        Some(expected_code),
+        "{what} error code: {res}"
+    );
+    assert!(
+        res["guidance"]
+            .as_str()
+            .is_some_and(|g| !g.trim().is_empty()),
+        "{what} must include non-empty guidance: {res}"
+    );
+}
+
+fn last_trusted_json(peer: &Peer) -> Value {
+    peer.bodies()
+        .last()
+        .and_then(|body| body["messages"].as_array().cloned())
+        .and_then(|msgs| {
+            msgs.into_iter().rev().find_map(|m| {
+                if m["role"].as_str() != Some("system") {
+                    return None;
+                }
+                let trusted: Value = serde_json::from_str(m["content"].as_str()?).ok()?;
+                let has_auth = trusted.get("authorized_source").is_some();
+                has_auth.then_some(trusted)
+            })
+        })
+        .expect("trusted system JSON on current wire")
+}
+
+/// Lists authorized sources on the current turn and returns the host-issued
+/// opaque SHA-256 `ref` matching `target_seq` (works for older originals too).
+fn fetch_listed_ref_for_seq(
+    q: &Queue,
+    token: &str,
+    peer: &Peer,
+    step: &StepRef,
+    call_id: &str,
+    target_seq: u64,
+) -> (StepRef, String) {
+    peer.reply(calls(&[(call_id, "log_list", "{}")]));
+    let s1 = next_step(advance(q, token, step), "log_list for target seq");
+    let parsed = tool_result_json(q, token, &step.owner, call_id);
+    let opaque_ref = parsed["items"]
+        .as_array()
+        .expect("log_list items array")
+        .iter()
+        .find(|item| item["seq"].as_u64() == Some(target_seq))
+        .and_then(|item| item["ref"].as_str())
+        .unwrap_or_else(|| panic!("missing log_list ref for seq {target_seq}: {parsed}"))
+        .to_owned();
+    assert!(
+        is_sha256_hex(&opaque_ref),
+        "listed source ref must be a 64-hex digest: {opaque_ref}"
+    );
+    (s1, opaque_ref)
+}
+
+fn register_and_finish(
+    q: &Queue,
+    token: &str,
+    peer: &Peer,
+    key_prefix: &str,
+    text: &str,
+) -> (Receipt, u64) {
+    let r = q
+        .accept_text(token, &format!("{key_prefix}-accept"), text)
+        .expect("accept registration");
+    let seq = find_input(
+        &q.session(token).expect("session after accept"),
+        &r.source_id,
+    )
+    .seq;
+    let s0 = q
+        .claim_text(token, &format!("{key_prefix}-claim"), &r.source_id)
+        .expect("claim registration");
+    let (s1, _basis_ref) = fetch_authorized_ref(q, token, peer, &s0, &format!("{key_prefix}_list"));
+    finish_text(q, token, peer, &s1, "Registered.", key_prefix);
+    (r, seq)
+}
+
+/// d01 positive control + summary semantics + reuse/stale negative checks:
+/// - registering `登记庭院修整。` creates one protected `tracking` item at
+///   `rev == 1` with no acceptance criteria; on the wire, `Work.summary`
+///   reports `outstanding_items == 1` and `outstanding_criteria_count == 0`.
+/// - a later Master input explicitly naming the unique item and stating
+///   progress (`请更新庭院修整进展，已完成测量。`) allows one cross-source
+///   `conscious_update(progress)` advancing `rev` from `1 -> 2`.
+/// - reusing that same newer source with `expected_rev == 2` to fabricate a
+///   second progress is rejected with `MissingAuthorization` + non-empty
+///   `guidance`, leaving full `Work` unchanged.
+/// - stale `expected_rev == 1` is still rejected with `Conflict`.
+/// - cold reopen preserves full `Work` and finished step idempotence.
+#[test]
+fn d01_cross_source_progress_positive_and_reopen_c_normal_wp06() {
+    bounded(
+        "d01_cross_source_progress_positive_and_reopen_c_normal_wp06",
+        || {
+            let (_tmp, dir, creds, peer) = fresh_domain("d01-pos");
+            let p = creds.p.as_str();
+            let mut q = open(&dir);
+            activate_settings(
+                &q,
+                p,
+                "d01-pos-cfg",
+                text_settings(&peer, Mode::Default, 10),
+            );
+
+            register_and_finish(&q, p, &peer, "d01-pos-r1", "登记庭院修整。");
+            let work1 = q.session(p).expect("session after register").work;
+            let items1 = work1["items"]
+                .as_array()
+                .expect("Work.items after register");
+            assert_eq!(items1.len(), 1, "exactly one registered Work item");
+            let item_id = items1[0]["id"].as_str().expect("item id").to_owned();
+            assert_eq!(items1[0]["kind"].as_str(), Some("tracking"));
+            assert_eq!(items1[0]["state"].as_str(), Some("Open"));
+            assert_eq!(items1[0]["rev"].as_u64(), Some(1));
+            assert_eq!(items1[0]["protected"].as_bool(), Some(true));
+            assert!(
+                items1[0]["criteria"].as_array().is_some_and(Vec::is_empty),
+                "registered tracking item has zero acceptance criteria"
+            );
+
+            let r2 = q
+                .accept_text(p, "d01-pos-r2-accept", "请更新庭院修整进展，已完成测量。")
+                .expect("accept progress instruction");
+            let s0 = q
+                .claim_text(p, "d01-pos-r2-claim", &r2.source_id)
+                .expect("claim progress turn");
+            let (s1, basis_r2) = fetch_authorized_ref(&q, p, &peer, &s0, "d01_pos_list_r2");
+
+            // Protected open item with zero criteria: outstanding_items=1 vs criteria=0.
+            let trusted = last_trusted_json(&peer);
+            assert_eq!(
+                trusted["work"]["outstanding_items"].as_u64(),
+                Some(1),
+                "Work.summary must count open criterion-free protected item as outstanding"
+            );
+            assert_eq!(
+                trusted["work"]["outstanding_criteria_count"].as_u64(),
+                Some(0),
+                "Work.summary must report zero outstanding criteria"
+            );
+            assert_eq!(trusted["work"]["protected_count"].as_u64(), Some(1));
+
+            let prog_args = json!({
+                "op": "progress",
+                "target": item_id,
+                "expected_rev": 1,
+                "basis": basis_r2,
+                "delta": "已完成测量"
+            })
+            .to_string();
+            peer.reply(calls(&[("d01_pos_prog", "conscious_update", &prog_args)]));
+            let s2 = next_step(advance(&q, p, &s1), "d01 positive progress");
+
+            let res_json = tool_result_json(&q, p, &r2.source_id, "d01_pos_prog");
+            assert!(
+                res_json.get("error").is_none(),
+                "cross-source unique progress must succeed: {res_json}"
+            );
+            assert_eq!(res_json["id"].as_str(), Some(item_id.as_str()));
+            assert_eq!(res_json["rev"].as_u64(), Some(2));
+            assert_eq!(res_json["protected"].as_bool(), Some(true));
+
+            let work2 = q.session(p).expect("session after progress").work;
+            let items2 = work2["items"]
+                .as_array()
+                .expect("Work.items after progress");
+            assert_eq!(items2.len(), 1, "progress must not create extra Work items");
+            assert_eq!(items2[0]["id"].as_str(), Some(item_id.as_str()));
+            assert_eq!(items2[0]["rev"].as_u64(), Some(2));
+            assert_eq!(items2[0]["state"].as_str(), Some("Open"));
+            assert_eq!(items2[0]["protected"].as_bool(), Some(true));
+            assert!(
+                items2[0]["history"]
+                    .as_array()
+                    .is_some_and(|h| h.iter().any(|n| n["delta"].as_str() == Some("已完成测量"))),
+                "history must persist progress delta"
+            );
+
+            // Reusing the same cross-source progress input with latest rev=2 to
+            // fabricate another progress must fail with MissingAuthorization + guidance.
+            let reuse_args = json!({
+                "op": "progress",
+                "target": item_id,
+                "expected_rev": 2,
+                "basis": basis_r2,
+                "delta": "再次捏造进展"
+            })
+            .to_string();
+            let stale_args = json!({
+                "op": "progress",
+                "target": item_id,
+                "expected_rev": 1,
+                "basis": basis_r2,
+                "delta": "已完成测量"
+            })
+            .to_string();
+            peer.reply(calls(&[
+                ("d01_reuse_prog", "conscious_update", &reuse_args),
+                ("d01_stale_prog", "conscious_update", &stale_args),
+            ]));
+            let s3 = next_step(advance(&q, p, &s2), "d01 reuse + stale checks");
+
+            let reuse_json = tool_result_json(&q, p, &r2.source_id, "d01_reuse_prog");
+            assert_error_with_guidance(&reuse_json, "MissingAuthorization", "cross-source reuse");
+            let stale_json = tool_result_json(&q, p, &r2.source_id, "d01_stale_prog");
+            assert_eq!(
+                stale_json["error"].as_str(),
+                Some("Conflict"),
+                "stale expected_rev must still return Conflict: {stale_json}"
+            );
+            assert_eq!(
+                q.session(p).expect("work after reuse+stale").work,
+                work2,
+                "rejected reuse and stale attempts must leave full Work unchanged"
+            );
+
+            let out_id = finish_text(&q, p, &peer, &s3, "Progress recorded.", "d01 pos finish");
+            close(q);
+            q = open(&dir);
+            assert_eq!(q.session(p).expect("reopen work").work, work2);
+            assert_eq!(
+                advance(&q, p, &s3),
+                Ok(Yield::Output(out_id)),
+                "finished step idempotent after reopen"
+            );
+            progress_b(&q, p, &peer, "d01-pos-b");
+            close(q);
+        },
+    );
+}
+
+/// d01 single-variable negative controls: unrelated input, interrogative text,
+/// model-fabricated `delta`, and ambiguous duplicate-title items must each
+/// fail with `MissingAuthorization` and non-empty `guidance`. Because
+/// `accept_text` legitimately records authorization proofs in `Work.proofs`,
+/// each check asserts `items`/`receipts` equal the baseline first, snapshots
+/// full `Work` right before the rejected tool call, and asserts exact full
+/// `Work` equality after rejection and on cold reopen.
+#[test]
+fn d01_cross_source_progress_negative_controls_c_normal_wp06() {
+    bounded(
+        "d01_cross_source_progress_negative_controls_c_normal_wp06",
+        || {
+            // Part A: unrelated input, interrogative text, fabricated delta.
+            let (_tmp, dir, creds, peer) = fresh_domain("d01-neg");
+            let p = creds.p.as_str();
+            let mut q = open(&dir);
+            activate_settings(
+                &q,
+                p,
+                "d01-neg-cfg",
+                text_settings(&peer, Mode::Default, 12),
+            );
+
+            register_and_finish(&q, p, &peer, "d01-neg-r1", "登记庭院修整。");
+            let work_init = q.session(p).expect("base session").work;
+            let items_init = work_init["items"].as_array().expect("base items").clone();
+            let receipts_init = work_init["receipts"].clone();
+            assert_eq!(items_init.len(), 1);
+            let item_id = items_init[0]["id"].as_str().expect("item id").to_owned();
+
+            let cases = [
+                ("unrelated", "今天天气不错，顺便买点咖啡豆。", "已完成测量"),
+                (
+                    "question",
+                    "请更新庭院修整进展，已完成测量吗？",
+                    "已完成测量",
+                ),
+                (
+                    "fabricated_delta",
+                    "请更新庭院修整进展，已完成测量。",
+                    "已全部竣工并付款",
+                ),
+            ];
+
+            let mut last_work_before_action = work_init.clone();
+            for (label, text, delta) in cases {
+                let r = q
+                    .accept_text(p, &format!("d01-neg-{label}-accept"), text)
+                    .expect("accept negative input");
+                let work_before_action = q.session(p).expect("work before action").work;
+                assert_eq!(
+                    work_before_action["items"].as_array(),
+                    Some(&items_init),
+                    "{label} accept must not change Work.items"
+                );
+                assert_eq!(
+                    work_before_action["receipts"], receipts_init,
+                    "{label} accept must not change Work.receipts"
+                );
+
+                let s0 = q
+                    .claim_text(p, &format!("d01-neg-{label}-claim"), &r.source_id)
+                    .expect("claim negative turn");
+                let call_list_id = format!("d01_neg_list_{label}");
+                let (s1, current_basis) = fetch_authorized_ref(&q, p, &peer, &s0, &call_list_id);
+
+                let args = json!({
+                    "op": "progress",
+                    "target": item_id,
+                    "expected_rev": 1,
+                    "basis": current_basis,
+                    "delta": delta
+                })
+                .to_string();
+                let call_id = format!("d01_neg_{label}");
+                peer.reply(calls(&[(&call_id, "conscious_update", &args)]));
+                let s2 = next_step(advance(&q, p, &s1), &format!("d01 neg {label}"));
+
+                let res_json = tool_result_json(&q, p, &r.source_id, &call_id);
+                assert_error_with_guidance(&res_json, "MissingAuthorization", label);
+                assert_eq!(
+                    q.session(p).expect("work after reject").work,
+                    work_before_action,
+                    "{label} must not mutate full Work relative to before-action snapshot"
+                );
+                last_work_before_action = work_before_action;
+                finish_text(&q, p, &peer, &s2, "Rejected.", &format!("finish {label}"));
+            }
+
+            close(q);
+            q = open(&dir);
+            assert_eq!(
+                q.session(p).expect("reopen neg work").work,
+                last_work_before_action,
+                "cold reopen preserves exact last Work snapshot"
+            );
+            close(q);
+
+            // Part B: ambiguous duplicate-title items cannot be updated by title match.
+            let (_tmp2, dir2, creds2, peer2) = fresh_domain("d01-dup");
+            let p2 = creds2.p.as_str();
+            let mut q2 = open(&dir2);
+            activate_settings(
+                &q2,
+                p2,
+                "d01-dup-cfg",
+                text_settings(&peer2, Mode::Default, 8),
+            );
+            register_and_finish(&q2, p2, &peer2, "d01-dup-r1", "登记庭院修整。");
+            register_and_finish(&q2, p2, &peer2, "d01-dup-r2", "登记庭院修整。");
+
+            let work_dup_init = q2.session(p2).expect("dup session").work;
+            let dup_items_init = work_dup_init["items"]
+                .as_array()
+                .expect("dup items")
+                .clone();
+            let dup_receipts_init = work_dup_init["receipts"].clone();
+            assert_eq!(
+                dup_items_init.len(),
+                2,
+                "two distinct protected items registered"
+            );
+            let first_dup_id = dup_items_init[0]["id"]
+                .as_str()
+                .expect("first dup id")
+                .to_owned();
+
+            let r3 = q2
+                .accept_text(p2, "d01-dup-r3-accept", "请更新庭院修整进展，已完成测量。")
+                .expect("accept ambiguous progress");
+            let work_before_dup = q2.session(p2).expect("work before dup action").work;
+            assert_eq!(work_before_dup["items"].as_array(), Some(&dup_items_init));
+            assert_eq!(work_before_dup["receipts"], dup_receipts_init);
+
+            let s0 = q2
+                .claim_text(p2, "d01-dup-r3-claim", &r3.source_id)
+                .expect("claim ambiguous turn");
+            let (s1, basis_r3) = fetch_authorized_ref(&q2, p2, &peer2, &s0, "d01_dup_list");
+
+            let dup_args = json!({
+                "op": "progress",
+                "target": first_dup_id,
+                "expected_rev": 1,
+                "basis": basis_r3,
+                "delta": "已完成测量"
+            })
+            .to_string();
+            peer2.reply(calls(&[("d01_dup_prog", "conscious_update", &dup_args)]));
+            let s2 = next_step(advance(&q2, p2, &s1), "d01 ambiguous progress");
+
+            let dup_res = tool_result_json(&q2, p2, &r3.source_id, "d01_dup_prog");
+            assert_error_with_guidance(
+                &dup_res,
+                "MissingAuthorization",
+                "ambiguous duplicate title",
+            );
+            assert_eq!(
+                q2.session(p2).expect("work after dup reject").work,
+                work_before_dup,
+                "ambiguous reject must not mutate full Work"
+            );
+            finish_text(&q2, p2, &peer2, &s2, "Ambiguous.", "d01 dup finish");
+            close(q2);
+            q2 = open(&dir2);
+            assert_eq!(
+                q2.session(p2).expect("reopen dup work").work,
+                work_before_dup
+            );
+            close(q2);
+        },
+    );
+}
+
+/// d01 `PendingReview` + `NoProgress` explicit end + strict recovery:
+/// - citing the current turn's listed ref for the old registration source
+///   while a newer unreviewed input exists returns `PendingReview` with
+///   non-empty `guidance` (leaving full `Work` equal to before-action);
+/// - repeating the exact same failing call triggers `Yield::Wait("NoProgress")`;
+/// - `turn_resume` is refused (`Conflict`) because `waits` holds `NoProgress`,
+///   so Master explicitly ends the turn via `turn_end`;
+/// - after reviewing the later input and handling it, a fresh normal request
+///   in `Mode::Strict` requires explicit Master approval (`approval_decide`),
+///   then advances `rev` from `1 -> 2` and survives cold reopen.
+#[test]
+fn d01_pending_review_noprogress_and_repair_c_normal_wp06() {
+    bounded(
+        "d01_pending_review_noprogress_and_repair_c_normal_wp06",
+        || {
+            let (_tmp, dir, creds, peer) = fresh_domain("d01-pending");
+            let p = creds.p.as_str();
+            let mut q = open(&dir);
+            activate_settings(
+                &q,
+                p,
+                "d01-pend-cfg",
+                text_settings(&peer, Mode::Strict, 12),
+            );
+
+            let (_r1, r1_seq) = register_and_finish(&q, p, &peer, "d01-pend-r1", "登记庭院修整。");
+            let work_init = q.session(p).expect("base session").work;
+            let items_init = work_init["items"].as_array().expect("base items").clone();
+            let receipts_init = work_init["receipts"].clone();
+            let item_id = items_init[0]["id"].as_str().expect("item id").to_owned();
+
+            let r2 = q
+                .accept_text(p, "d01-pend-r2-accept", "请更新庭院修整进展，已完成测量。")
+                .expect("accept progress turn");
+            let r3 = q
+                .accept_text(p, "d01-pend-r3-accept", "补充备注：请先核对尺寸。")
+                .expect("accept later unreviewed input");
+            let work_before_action = q.session(p).expect("work before PendingReview").work;
+            assert_eq!(work_before_action["items"].as_array(), Some(&items_init));
+            assert_eq!(work_before_action["receipts"], receipts_init);
+
+            let s0 = q
+                .claim_text(p, "d01-pend-r2-claim", &r2.source_id)
+                .expect("claim progress turn");
+            // Fetch current turn's host-authorized ref for the OLD registration seq.
+            let (s1, old_r1_ref_in_r2) =
+                fetch_listed_ref_for_seq(&q, p, &peer, &s0, "d01_pend_list", r1_seq);
+
+            let old_basis_args = json!({
+                "op": "progress",
+                "target": item_id,
+                "expected_rev": 1,
+                "basis": old_r1_ref_in_r2,
+                "delta": "已完成测量"
+            })
+            .to_string();
+
+            peer.reply(calls(&[(
+                "d01_pend_1",
+                "conscious_update",
+                &old_basis_args,
+            )]));
+            let s2 = next_step(advance(&q, p, &s1), "first PendingReview call");
+            let err1 = tool_result_json(&q, p, &r2.source_id, "d01_pend_1");
+            assert_error_with_guidance(&err1, "PendingReview", "first old-basis call");
+            assert_eq!(
+                q.session(p).expect("work after first PendingReview").work,
+                work_before_action,
+                "PendingReview must not mutate full Work"
+            );
+
+            // Repeating the exact same failing call must trigger NoProgress.
+            peer.reply(calls(&[(
+                "d01_pend_2",
+                "conscious_update",
+                &old_basis_args,
+            )]));
+            assert_eq!(
+                advance(&q, p, &s2),
+                Ok(Yield::Wait("NoProgress".into())),
+                "repeated identical PendingReview failure must trigger NoProgress"
+            );
+            let err2 = tool_result_json(&q, p, &r2.source_id, "d01_pend_2");
+            assert_error_with_guidance(&err2, "PendingReview", "repeated old-basis call");
+            assert_eq!(
+                q.session(p).expect("work after NoProgress").work,
+                work_before_action,
+                "NoProgress must leave full Work unchanged"
+            );
+
+            // `Control::Resume` rejects non-empty waits containing NoProgress.
+            let t2_parked = q.turn(p, &r2.source_id).expect("parked turn 2");
+            assert_eq!(
+                q.turn_resume(p, "d01-pend-resume-refused", &t2_parked.step),
+                Err(Error::Conflict),
+                "NoProgress wait must not be directly resumable"
+            );
+            q.turn_end(p, "d01-pend-end", &t2_parked.step)
+                .expect("explicitly end NoProgress turn");
+            assert_eq!(q.session(p).expect("session after turn_end").active, None);
+            assert_eq!(
+                q.turn(p, &r2.source_id)
+                    .expect("ended turn 2")
+                    .parked
+                    .as_deref(),
+                Some("Cancelled")
+            );
+
+            // Review r3 and finish it before claiming the fresh recovery request (FIFO).
+            q.input_review(p, "d01-pend-review-r3", &r3.source_id)
+                .expect("review later input");
+            let s3 = q
+                .claim_text(p, "d01-pend-r3-claim", &r3.source_id)
+                .expect("claim r3");
+            finish_text(&q, p, &peer, &s3, "Noted.", "d01 pend finish r3");
+
+            // Independent fresh normal request in Mode::Strict requires explicit approval.
+            let r4 = q
+                .accept_text(p, "d01-pend-r4-accept", "请更新庭院修整进展，已完成测量。")
+                .expect("accept fresh recovery request");
+            let s4_0 = q
+                .claim_text(p, "d01-pend-r4-claim", &r4.source_id)
+                .expect("claim r4");
+            let (s4_1, basis_r4) = fetch_authorized_ref(&q, p, &peer, &s4_0, "d01_pend_list_r4");
+
+            let ok_args = json!({
+                "op": "progress",
+                "target": item_id,
+                "expected_rev": 1,
+                "basis": basis_r4,
+                "delta": "已完成测量"
+            })
+            .to_string();
+            peer.reply(calls(&[("d01_pend_ok", "conscious_update", &ok_args)]));
+            assert_eq!(
+                advance(&q, p, &s4_1),
+                Ok(Yield::Wait("Approval".into())),
+                "Mode::Strict cross-source progress must await explicit approval"
+            );
+
+            assert_eq!(
+                q.session(p).expect("session before approve").consumed,
+                0,
+                "rejected PendingReview/NoProgress controls must consume zero approvals"
+            );
+            let sends_before_approve = peer.count();
+            let t4_pending = q.turn(p, &r4.source_id).expect("turn 4 pending approval");
+            let binding = t4_pending.pending.clone().expect("approval binding");
+            q.approval_decide(p, "d01-pend-approve", &t4_pending.step, &binding, true)
+                .expect("Master explicitly approves progress");
+            let t4_approved = q.turn(p, &r4.source_id).expect("turn 4 after approve");
+            assert_ne!(
+                t4_approved.step, t4_pending.step,
+                "approval_decide advances the turn step revision"
+            );
+            assert_eq!(
+                q.turn_resume(p, "d01-pend-r4-stale-resume", &t4_pending.step),
+                Err(Error::Conflict),
+                "stale pre-approval step must be rejected by turn_resume"
+            );
+            let s4_resumed = q
+                .turn_resume(p, "d01-pend-r4-resume", &t4_approved.step)
+                .expect("resume approved turn 4");
+            let s4_2 = next_step(advance(&q, p, &s4_resumed), "settle approved progress");
+            assert_eq!(
+                q.session(p).expect("session after approve").consumed,
+                1,
+                "approved progress must consume exactly one approval"
+            );
+            assert_eq!(
+                peer.count(),
+                sends_before_approve,
+                "approval decide, resume and settle must not issue extra HTTP requests"
+            );
+
+            let ok_json = tool_result_json(&q, p, &r4.source_id, "d01_pend_ok");
+            assert!(
+                ok_json.get("error").is_none(),
+                "approved progress must succeed once later input is reviewed: {ok_json}"
+            );
+            assert_eq!(ok_json["rev"].as_u64(), Some(2));
+
+            let work_final = q.session(p).expect("work after repair").work;
+            assert_eq!(work_final["items"].as_array().map(Vec::len), Some(1));
+            assert_eq!(work_final["items"][0]["rev"].as_u64(), Some(2));
+
+            finish_text(&q, p, &peer, &s4_2, "Repaired.", "d01 pend finish r4");
+            close(q);
+            q = open(&dir);
+            assert_eq!(q.session(p).expect("reopen repaired work").work, work_final);
+            progress_b(&q, p, &peer, "d01-pend-b");
+            close(q);
+        },
+    );
+}

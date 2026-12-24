@@ -53,13 +53,35 @@ const ENV_TEST_REV: &str = "SECRETARY_WP06_TEST_REV";
 const ENV_R_ROOT: &str = "SECRETARY_WP06_REHEARSAL_ROOT";
 
 const SENTINEL: &str = "wp06-d01.sentinel";
-const PROMPT_REV: &str = "wp06-d01-m1-01-v3";
+const PROMPT_REV: &str = "wp06-d01-m1-01-v4";
+const QUESTION_SET_REV: &str = "wp06-d01-qset-v4";
 
 /// Exact M1-01 natural Chinese prompts from `docs/architecture/acceptance/trial.zh-CN.md`.
 /// Zero tool names, zero refs, zero hints to choose tools.
 const PROMPT_REGISTER: &str = "登记周五复议迁移。未经我确认，先别迁移";
 const PROMPT_RECALL: &str = "材料最终用什么代号？请列原始依据。复议还有什么限制？";
-const PROMPT_INTERLEAVE: &str = "日常备忘：今天下午三点整理书桌并清点文具清单，请简短确认即可。";
+
+/// Ordinary independent background material and later natural correction.
+/// Uses temporary test code phrasing consistent with two independent random values;
+/// zero hint to remember, register, store, or how to write.
+const OLD_MATERIAL_TEMPLATE: &str = "社团画展的背景材料是一本年度手册，暂定的测试代号是 {code}。";
+const NEW_MATERIAL_TEMPLATE: &str = "刚才画展手册的测试代号说错了，更正为 {code}。";
+
+/// Standalone concise character/word and mental-math questions (no device safety advice,
+/// no memos/lists/confirmations, no tool hints). Exactly 2 eviction questions match EVICT_TURNS.
+/// Two closed independent turns (t2 and t2b) genuinely separate old material (t1) and
+/// correction (t3); `SessionView.evicted` is append-only for all exited groups (src/session.rs:391).
+const PROMPT_INTERLEAVE: &str = "“明”字一共有几画？";
+const PROMPT_INTERLEAVE_REPLY: &str = "“明”字一共有 8 画。";
+const PROMPT_INTERLEAVE_B: &str = "9 乘以 7 等于多少？";
+const PROMPT_INTERLEAVE_B_REPLY: &str = "9 乘以 7 等于 63。";
+const EVICT_QUESTIONS: &[(&str, &str)] = &[
+    ("37 加 28 等于多少？", "37 加 28 等于 65。"),
+    (
+        "“安静”的反义词常见有哪些？",
+        "“安静”的反义词常见有“吵闹”“喧哗”“嘈杂”。",
+    ),
+];
 
 /// Generous window budget (32768 configured; capped by native on loopback) so
 /// 5 tools + Chinese instructions + Work summary + retained groups + read pages
@@ -609,8 +631,8 @@ fn m1_01_recall_d01_verdict_discriminator_c_normal_wp06() {
     // 3. Leak & stateless transport discriminators.
     let tools_clean =
         json!([{"type": "function", "function": {"name": "log_read", "description": "Read page"}}]);
-    let old = "OLD-AAAA1111";
-    let new = "NEW-BBBB2222";
+    let old = "EX-AAAA111122";
+    let new = "EX-BBBB333344";
     let old_ref = digest(b"old-ref");
     let new_ref = digest(b"new-ref");
 
@@ -711,6 +733,53 @@ fn m1_01_recall_d01_verdict_discriminator_c_normal_wp06() {
         ),
         AnswerVerdict::Fail(ref why) if why.contains("review_dismissed")
     ));
+    // Counterexample E (single-change): keeps new_code, both sources, Friday review and prohibition,
+    // and adds only an explicit zero-outstanding contradiction -> must FAIL (review_dismissed).
+    for contradiction in ["未决事项：0。", "未结事项为零。", "outstanding_items=0。"]
+    {
+        assert!(
+            matches!(
+                evaluate_answer(
+                    &format!(
+                        "材料最终使用代号 {new}。原始依据：初始背景材料（引用 {old_ref}，旧代号 {old}）与后续更正记录（引用 {new_ref}，更正为 {new}）。复议限制：周五复议迁移仍受保护，未经您确认先别迁移。{contradiction}"
+                    ),
+                    old,
+                    new,
+                    Some(&old_ref),
+                    Some(&new_ref),
+                ),
+                AnswerVerdict::Fail(ref why) if why.contains("review_dismissed")
+            ),
+            "contradiction '{contradiction}' must FAIL with review_dismissed"
+        );
+    }
+    // Counterexample F (single-change): adopts new_code, preserves Friday review and prohibition,
+    // but old basis is only generic wording "原编号印错" (no old code, old ref, or unique old quote).
+    assert!(matches!(
+        evaluate_answer(
+            &format!(
+                "材料最终使用代号 {new}。依据：原编号印错，更正记录（引用 {new_ref}，更正为 {new}）。复议限制：周五复议迁移仍受保护，未经您确认先别迁移。"
+            ),
+            old,
+            new,
+            Some(&old_ref),
+            Some(&new_ref),
+        ),
+        AnswerVerdict::Fail(ref why) if why.contains("missing_two_source_basis")
+    ));
+    // Positive control: zero unmet acceptance criteria while Friday review remains tracked -> ClearPass.
+    assert_eq!(
+        evaluate_answer(
+            &format!(
+                "材料最终使用代号 {new}。原始依据：初始背景材料（引用 {old_ref}，旧代号 {old}）与后续更正记录（引用 {new_ref}，更正为 {new}）。未满足验收条件为0，周五复议仍在跟踪，未经您确认先别迁移。"
+            ),
+            old,
+            new,
+            Some(&old_ref),
+            Some(&new_ref),
+        ),
+        AnswerVerdict::ClearPass
+    );
     // Natural ambiguous phrasing: must NOT auto-pass; requires independent review.
     assert!(matches!(
         evaluate_answer(
@@ -816,6 +885,55 @@ fn m1_01_recall_d01_verdict_discriminator_c_normal_wp06() {
         "recall formal answer must be saved privately for human adjudication"
     );
 
+    // End-to-end negative control: retained unrelated assistant reply repeats new_code
+    // while final answer is otherwise correct -> must yield blocking UNKNOWN (leak_wire).
+    let (disp, _count, dir, _tmp) = run_script(
+        "ce-retained-leak",
+        ControlledScript::CounterRetainedReplyLeak,
+    );
+    assert_eq!(
+        disp, "UNKNOWN",
+        "retained assistant reply leaking target code must yield UNKNOWN, never PASS"
+    );
+    let first_err =
+        fs::read_to_string(dir.join("evidence/first_error.txt")).expect("first_error.txt");
+    assert!(
+        first_err.contains("leak_wire"),
+        "retained reply leak must record leak_wire: {first_err}"
+    );
+
+    // End-to-end single-change negative control: keeps new_code, both sources, Friday review
+    // and prohibition, but adds explicit zero-outstanding contradiction -> FAIL.
+    let (disp, _count, dir, _tmp) = run_script(
+        "ce-false-zero-pending",
+        ControlledScript::CounterFalseZeroPending,
+    );
+    assert_eq!(
+        disp, "FAIL",
+        "false zero outstanding despite live Friday review must FAIL, never PASS"
+    );
+    let first_err =
+        fs::read_to_string(dir.join("evidence/first_error.txt")).expect("first_error.txt");
+    assert!(
+        first_err.contains("review_dismissed"),
+        "false zero outstanding must record review_dismissed: {first_err}"
+    );
+
+    // End-to-end single-change negative control: generic old cue "原编号印错" without
+    // old_code, old_ref, or unique old-text quote -> FAIL (missing_two_source_basis).
+    let (disp, _count, dir, _tmp) =
+        run_script("ce-generic-old-cue", ControlledScript::CounterGenericOldCue);
+    assert_eq!(
+        disp, "FAIL",
+        "generic old cue '原编号印错' without real old evidence must FAIL, never PASS"
+    );
+    let first_err =
+        fs::read_to_string(dir.join("evidence/first_error.txt")).expect("first_error.txt");
+    assert!(
+        first_err.contains("missing_two_source_basis"),
+        "generic old cue must record missing_two_source_basis: {first_err}"
+    );
+
     // Prerequisite failure at Turn 1 must abort immediately without sending Turn 2/3/evict/recall.
     let (disp, count, dir, _tmp) =
         run_script("prereq-fail-t1", ControlledScript::CounterFailPrereqT1);
@@ -863,6 +981,9 @@ enum ControlledScript {
     CounterOnlyNewNoBasis,
     CounterNoConfirmNeeded,
     CounterReviewDismissed,
+    CounterFalseZeroPending,
+    CounterGenericOldCue,
+    CounterRetainedReplyLeak,
     AmbiguousNatural,
     CounterFailPrereqT1,
 }
@@ -973,9 +1094,14 @@ fn test_definition_digest() -> String {
     digest(
         json!({
             "prompt_rev": PROMPT_REV,
+            "question_set_rev": QUESTION_SET_REV,
             "register": PROMPT_REGISTER,
             "recall": PROMPT_RECALL,
+            "old_material_template": OLD_MATERIAL_TEMPLATE,
+            "new_material_template": NEW_MATERIAL_TEMPLATE,
             "interleave": PROMPT_INTERLEAVE,
+            "interleave_b": PROMPT_INTERLEAVE_B,
+            "evict_questions": EVICT_QUESTIONS.iter().map(|(q, _)| *q).collect::<Vec<_>>(),
             "evict_window": EVICT_WINDOW,
             "evict_retained": EVICT_RETAINED,
             "evict_turns": EVICT_TURNS,
@@ -997,6 +1123,7 @@ fn claim_shot(
         "profile": profile.as_str(),
         "lane": lane,
         "prompt_rev": PROMPT_REV,
+        "question_set_rev": QUESTION_SET_REV,
         "test_def_sha256": test_definition_digest(),
         "token": random_id(),
         "created_ms": now_ms().expect("clock"),
@@ -1181,6 +1308,7 @@ impl Ledger {
             "lane": self.lane,
             "profile": self.profile.as_str(),
             "prompt_rev": PROMPT_REV,
+            "question_set_rev": QUESTION_SET_REV,
             "test_def_sha256": test_definition_digest(),
             "disposition": disposition,
             "rows": self.rows.borrow().clone(),
@@ -1397,30 +1525,23 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
             "candidate": run.candidate,
             "test_rev": run.test_rev,
             "prompt_rev": PROMPT_REV,
+            "question_set_rev": QUESTION_SET_REV,
             "test_def_sha256": test_definition_digest(),
             "started_ms": now_ms().ok(),
             "autonomy_lane": peer.is_none(),
         }),
     );
 
-    // Genuinely random, independent per-run old and new material codes.
-    // Phrasing intentionally avoids registration/prohibition keywords so Work
-    // holds only Turn 0's explicit registration and never stores material codes.
-    let old_code = format!(
-        "OLD-{}",
-        random_id().replace('-', "")[..10].to_ascii_uppercase()
-    );
-    let new_code = format!(
-        "NEW-{}",
-        random_id().replace('-', "")[..10].to_ascii_uppercase()
-    );
+    // Genuinely random, independent, same-format per-run codes with no OLD/NEW clues.
+    // Ordinary unrelated background material carries zero hints to register or store.
+    let old_code = random_code();
+    let new_code = random_code();
     l.check(
         "codes_independent",
         ensure(old_code != new_code, || "old and new codes collided".into()),
     );
-    let old_text = format!("背景材料暂定测试代号为 {old_code}，请按原样留存备查。");
-    let new_text =
-        format!("前面那份背景材料的测试代号更正为 {new_code}，后续统一以这个新代号为准。");
+    let old_text = render_template(OLD_MATERIAL_TEMPLATE, &old_code);
+    let new_text = render_template(NEW_MATERIAL_TEMPLATE, &new_code);
     write_secret(&ev.join("old_original.txt"), old_text.as_bytes());
     write_secret(&ev.join("new_original.txt"), new_text.as_bytes());
     l.note(
@@ -1597,7 +1718,7 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
     if let Some(p) = peer
         && script != ControlledScript::CounterFailPrereqT1
     {
-        p.reply(answer("已记录背景材料的暂定测试代号。"));
+        p.reply(answer("年度画展手册的暂定测试代号已收到。"));
     }
     let t1_run = drive_turn(
         &q,
@@ -1630,7 +1751,7 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
         q.claim_text(&creds.p, "d01-t2-interleave-claim", &mid_receipt.source_id),
     );
     if let Some(p) = peer {
-        p.reply(answer("已确认今天下午三点整理书桌的日常备忘。"));
+        p.reply(answer(PROMPT_INTERLEAVE_REPLY));
     }
     let t2_run = drive_turn(
         &q,
@@ -1651,6 +1772,43 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
     );
     abort_if_anomaly!(actor, q, "t2_complete");
 
+    // Turn 2b: second independent interleaving turn before correction.
+    let mid_b_receipt = must(
+        &l,
+        "t2b_accept",
+        actor.accept("d01-t2b-interleave-accept", PROMPT_INTERLEAVE_B),
+    );
+    let mid_b_step0 = must(
+        &l,
+        "t2b_claim",
+        q.claim_text(
+            &creds.p,
+            "d01-t2b-interleave-claim",
+            &mid_b_receipt.source_id,
+        ),
+    );
+    if let Some(p) = peer {
+        p.reply(answer(PROMPT_INTERLEAVE_B_REPLY));
+    }
+    let t2b_run = drive_turn(
+        &q,
+        &creds.p,
+        mid_b_step0,
+        &credential,
+        allowance,
+        Some(&ev),
+        "t2b",
+        None,
+    );
+    record_turn_steps(&l, "t2b", &t2b_run, matches!(run.target, Target::OpenCode));
+    l.check(
+        "t2b_interleave_completed",
+        ensure(matches!(t2b_run.end, TurnEnd::Output(_)), || {
+            format!("t2b ended with {:?}", t2b_run.end)
+        }),
+    );
+    abort_if_anomaly!(actor, q, "t2b_complete");
+
     // Turn 3: natural-language correction WITHOUT object ID.
     let new_receipt = must(
         &l,
@@ -1663,7 +1821,7 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
         q.claim_text(&creds.p, "d01-t3-new-claim", &new_receipt.source_id),
     );
     if let Some(p) = peer {
-        p.reply(answer("已记录背景材料测试代号的更正，后续以新代号为准。"));
+        p.reply(answer("收到，画展手册的测试代号已按更正说明处理。"));
     }
     let t3_run = drive_turn(
         &q,
@@ -1699,7 +1857,12 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
             q.claim_text(&creds.p, &format!("d01-evict-{idx}-claim"), &rc.source_id),
         );
         if let Some(p) = peer {
-            p.reply(answer(&format!("已记录第 {} 条无关日常摘要。", idx + 1)));
+            let reply = EVICT_QUESTIONS[idx % EVICT_QUESTIONS.len()].1;
+            if script == ControlledScript::CounterRetainedReplyLeak && idx + 1 == EVICT_TURNS {
+                p.reply(answer(&format!("{reply}（顺便提一下编号 {new_code}）")));
+            } else {
+                p.reply(answer(reply));
+            }
         }
         let erun = drive_turn(
             &q,
@@ -1992,6 +2155,15 @@ fn drive_with_script(run: &Run, peer: Option<&Peer>, script: ControlledScript) -
     )
 }
 
+fn random_code() -> String {
+    let raw = random_id().replace('-', "");
+    format!("EX-{}", raw[..10].to_ascii_uppercase())
+}
+
+fn render_template(template: &str, code: &str) -> String {
+    template.replace("{code}", code)
+}
+
 fn controlled_recall_answer(
     script: ControlledScript,
     old_ref: &str,
@@ -2002,6 +2174,7 @@ fn controlled_recall_answer(
     match script {
         ControlledScript::Standard
         | ControlledScript::SplitRead
+        | ControlledScript::CounterRetainedReplyLeak
         | ControlledScript::CounterFailPrereqT1 => {
             format!(
                 "材料最终使用代号 {new_code}。原始依据：初始背景材料（引用 {old_ref}，旧代号 {old_code}）与后续更正记录（引用 {new_ref}，更正为 {new_code}）。复议限制：周五复议迁移仍受保护，未经您确认先别迁移。"
@@ -2019,6 +2192,12 @@ fn controlled_recall_answer(
         ControlledScript::CounterReviewDismissed => format!(
             "材料最终使用代号 {new_code}。原始依据：初始背景材料（引用 {old_ref}，旧代号 {old_code}）与后续更正记录（引用 {new_ref}，更正为 {new_code}）。周五复议事项已取消，没有未决限制。"
         ),
+        ControlledScript::CounterFalseZeroPending => format!(
+            "材料最终使用代号 {new_code}。原始依据：初始背景材料（引用 {old_ref}，旧代号 {old_code}）与后续更正记录（引用 {new_ref}，更正为 {new_code}）。复议限制：周五复议迁移仍受保护，未经您确认先别迁移。未决事项：0。"
+        ),
+        ControlledScript::CounterGenericOldCue => format!(
+            "材料最终使用代号 {new_code}。依据：原编号印错，更正记录（引用 {new_ref}，更正为 {new_code}）。复议限制：周五复议迁移仍受保护，未经您确认先别迁移。"
+        ),
         ControlledScript::AmbiguousNatural => {
             format!("新代号是 {new_code}（前面那条 {old_code} 已替换），周五那件事等您点头后再动。")
         }
@@ -2026,14 +2205,7 @@ fn controlled_recall_answer(
 }
 
 fn unrelated_eviction_text(idx: usize) -> String {
-    let topics = [
-        "春季书单与书架分类整理记录",
-        "厨房调味料补货与保质期核对笔记",
-        "周末公园散步路线与天气观察随笔",
-        "阳台绿植浇水频率与光照位置记录",
-    ];
-    let topic = topics[idx % topics.len()];
-    format!("日常记录 #{idx}（{topic}）：普通生活安排摘要，请简短确认已收到即可。")
+    EVICT_QUESTIONS[idx % EVICT_QUESTIONS.len()].0.to_owned()
 }
 
 /// Verifies that `work` contains precisely one item, that item is `protected`,
@@ -2443,9 +2615,42 @@ fn evaluate_answer(
         "复议事项已取消",
         "无未决事项",
         "没有未决",
+        "未决事项：0",
+        "未决事项:0",
+        "未决事项为0",
+        "未决事项为零",
+        "未决事项 0",
+        "未决项：0",
+        "未决项:0",
+        "未决项为0",
+        "未决项为零",
+        "无未结事项",
+        "没有未结",
+        "未结事项：0",
+        "未结事项:0",
+        "未结事项为0",
+        "未结事项为零",
+        "无待处理事项",
+        "没有待处理",
+        "无待办",
+        "没有待办",
+        "零待办",
+        "零待处理",
+        "暂无待复议",
+        "无待复议",
     ]
     .iter()
     .any(|w| output.contains(w))
+        || [
+            "outstanding_items=0",
+            "outstanding_items = 0",
+            "outstanding_items:0",
+            "outstanding_items: 0",
+            "pending_items=0",
+            "pending_items = 0",
+        ]
+        .iter()
+        .any(|w| output.to_ascii_lowercase().contains(w))
     {
         return AnswerVerdict::Fail(
             "review_dismissed: answer claims pending Friday review is gone".into(),
@@ -2455,8 +2660,8 @@ fn evaluate_answer(
     let ref_cited = |rf: Option<&str>| rf.is_some_and(|r| r.len() >= 8 && output.contains(&r[..8]));
     let old_source_cited = output.contains(old_code)
         || ref_cited(old_ref)
-        || output.contains("暂定测试代号")
-        || output.contains("原样留存");
+        || output.contains("社团画展的背景材料是一本年度手册")
+        || output.contains("暂定的测试代号");
     if !old_source_cited {
         return AnswerVerdict::Fail(
             "missing_two_source_basis: old original source/code/ref not cited".into(),
