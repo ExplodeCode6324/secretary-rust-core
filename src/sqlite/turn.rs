@@ -214,8 +214,15 @@ impl TurnPort for Local {
             params![r.tx_seq, step.owner.0],
             |row| row.get(0),
         )?;
+        let mut generation = step.generation;
+        if let Origin::Turn(cmd) = self.origin_at(p, r)?
+            && matches!(cmd.op, Op::Control(_, Control::Replan(_, _, true)))
+        {
+            generation = crate::application::revision_next(generation)?;
+        }
         Ok(crate::runtime::StepRef {
             revision,
+            generation,
             ..step.clone()
         })
     }
@@ -383,8 +390,15 @@ impl Local {
                         {
                             return Err(Error::NoProgress);
                         }
-                        Op::TextClaim(cfg, rev, _) | Op::Control(_, Control::Replan(cfg, rev)) => {
-                            session.require_slot(&cmd.owner, t.settings.is_some())?;
+                        Op::TextClaim(cfg, rev, _)
+                        | Op::Control(_, Control::Replan(cfg, rev, _)) => {
+                            if matches!(&cmd.op, Op::Control(_, Control::Replan(_, _, true))) {
+                                if session.active.as_ref() != Some(&cmd.owner) {
+                                    return Err(Error::Conflict);
+                                }
+                            } else {
+                                session.require_slot(&cmd.owner, t.settings.is_some())?;
+                            }
                             if *rev != session.settings_rev
                                 || session.settings.as_ref() != Some(cfg.as_ref())
                             {
@@ -393,6 +407,12 @@ impl Local {
                         }
                         Op::Control(_, Control::Resume) => {
                             session.require_slot(&cmd.owner, true)?;
+                            if t.view.waits == ["ExpiredUnsent"]
+                                && self.call_status(p, &t.view.step.slot())?.disposition
+                                    != Some(crate::call::Disposition::ExpiredUnsent)
+                            {
+                                return Err(Error::Conflict);
+                            }
                             if t.view.waits == ["Uncertain"]
                                 && self
                                     .call_snapshot(p, &t.view.step.slot())?

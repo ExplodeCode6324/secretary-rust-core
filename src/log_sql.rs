@@ -616,11 +616,18 @@ impl LogPort for Local {
             self.dir.read(object)?;
         }
         self.check_spans(p, batch)?;
+        let mut change = self.stage_turn_change(p, batch.origin())?;
         self.command(
             key,
             &batch.intent(),
             || self.lookup(p, key),
-            |tx| self.install_batch(tx, p, key, batch),
+            |tx| {
+                let receipt = self.install_batch(tx, p, key, batch)?;
+                if let Some(staged) = change.as_mut() {
+                    self.install_turn_change(tx, p, staged)?;
+                }
+                Ok(receipt)
+            },
         )
     }
 

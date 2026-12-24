@@ -47,7 +47,8 @@ jobs:
                         tests_wp06::control tests_wp06::versions tests_wp06::storage \
                         tests_wp06::recovery tests_wp06::admission tests_wp06::live tests_wp06::fields \
                         tests_wp06::text_trial tests_wp06::text_admission tests_wp06::text_controls \
-                        tests_wp06::text_bind tests_wp06::text_paging tests_wp06::text_fault; do
+                        tests_wp06::text_bind tests_wp06::text_paging tests_wp06::text_fault \
+                        tests_wp06::text_d02; do
             grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
               echo "No tests registered for $module"
               exit 1
@@ -61,15 +62,19 @@ jobs:
           a51=tests_wp06::live::t02_05_tool_group_order_a51_advance_live_read_none_l_normal_wp06
           a51_rehearsal=tests_wp06::live::t02_05_tool_group_order_a51_advance_rehearsal_read_none_c_normal_wp06
           d01=tests_wp06::text_trial::m1_01_recall_d01_main_accept_correction_cold_restart
+          d02=tests_wp06::text_d02::m1_02_capacity_d02_park_replan
           boundary=tests_static::t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06
           for required in "$boundary" "$rehearsal" "$a51_rehearsal" "$live" "$offline" "$v2" "$a51" \
                           "${d01}_c_normal_wp06" "${d01}_c_fixture_wp06" \
-                          "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06"; do
+                          "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" \
+                          "${d02}_c_normal_wp06" "${d02}_c_fixture_wp06" \
+                          "${d02}_l_normal_wp06" "${d02}_l_fixture_wp06"; do
             grep -Fxq "$required: test" "$RUNNER_TEMP/lib-tests"
           done
           cargo test --locked --lib -- --ignored --list > "$RUNNER_TEMP/lib-ignored"
           printf '%s: test\n' "$live" "$offline" "$v2" "$a51" \
-            "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
+            "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" \
+            "${d02}_l_normal_wp06" "${d02}_l_fixture_wp06" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
           grep ': test$' "$RUNNER_TEMP/lib-ignored" | LC_ALL=C sort > "$RUNNER_TEMP/actual-ignored"
           diff -u "$RUNNER_TEMP/expected-ignored" "$RUNNER_TEMP/actual-ignored"
           for file in tests/*.rs; do

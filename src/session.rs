@@ -53,6 +53,9 @@ pub struct SessionView {
     pub(crate) streak: u64,
     pub(crate) last_resume: bool,
     pub(crate) close_seq: Vec<u64>,
+    // A pure expiry pause and its resume change ownership, never the
+    // payload. Any intervening session event invalidates this exemption.
+    recovery_context: Option<(SourceId, u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,8 +152,8 @@ pub(crate) struct Change {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Control {
     Resume,
-    Replan(Box<Settings>, u64),
-    End,
+    Replan(Box<Settings>, u64, bool),
+    End(String),
     Decide(String, bool),
     Decline(String),
     Grant(u64),
@@ -300,6 +303,18 @@ impl SessionView {
             prior.ready = Some(seq);
         }
         let input = &mut self.inputs[index];
+        let preserve = matches!(op,Op::Park(_,reason) if reason=="ExpiredUnsent")
+            || (matches!(op, Op::Control(_, Control::Resume)) && input.waits == ["ExpiredUnsent"]);
+        self.recovery_context = if preserve {
+            let rev = self
+                .recovery_context
+                .as_ref()
+                .filter(|(id, last, _)| id == owner && *last == self.revision)
+                .map_or(self.revision, |(_, _, rev)| *rev);
+            Some((owner.clone(), seq, rev))
+        } else {
+            None
+        };
         match op {
             Op::TextClaim(..) | Op::Control(_, Control::Resume | Control::Replan(..)) => {
                 let resume = input.claimed;
@@ -357,7 +372,9 @@ impl SessionView {
                 }
             }
             Op::Control(_, Control::Grant(_) | Control::AutoGrant) => input.resolve("Quota", seq),
-            Op::Control(_, Control::End) | Op::Cancel(_) => {
+            Op::Control(_, Control::End(_)) | Op::Cancel(_) => {
+                input.waits.clear();
+                input.question = None;
                 if self.active.as_ref() == Some(owner) {
                     self.active = None
                 }
@@ -758,7 +775,19 @@ impl Queue {
         self.control_text(token, key, step, control)
     }
     pub fn turn_end(&self, token: &str, key: &str, step: &StepRef) -> Result<Receipt> {
-        self.control_text(token, key, step, Control::End)
+        self.turn_end_with_reason(token, key, step, "MasterEnded")
+    }
+    pub fn turn_end_with_reason(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        reason: &str,
+    ) -> Result<Receipt> {
+        if reason.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        self.control_text(token, key, step, Control::End(reason.into()))
     }
     pub fn grant_quota(
         &self,
@@ -813,12 +842,28 @@ impl Queue {
         )
     }
     pub fn turn_resume(&self, token: &str, key: &str, step: &StepRef) -> Result<StepRef> {
-        self.reactivate(token, key, step, false)
+        self.reactivate(token, key, step, false, None)
     }
     pub fn turn_replan(&self, token: &str, key: &str, step: &StepRef) -> Result<StepRef> {
-        self.reactivate(token, key, step, true)
+        self.reactivate(token, key, step, true, None)
     }
-    fn reactivate(&self, token: &str, key: &str, step: &StepRef, replan: bool) -> Result<StepRef> {
+    pub fn turn_replan_at(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        settings_rev: u64,
+    ) -> Result<StepRef> {
+        self.reactivate(token, key, step, true, Some(settings_rev))
+    }
+    fn reactivate(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        replan: bool,
+        expected_rev: Option<u64>,
+    ) -> Result<StepRef> {
         let (cred, id, step) = (token.to_owned(), key.to_owned(), step.clone());
         self.call_job(
             CallJob::Control,
@@ -831,10 +876,13 @@ impl Queue {
                     if let Origin::Turn(cmd) = store.io.origin_at(&host.actor, &receipt)?
                         && let Op::Control(expected, mode) = cmd.op
                         && expected == step
-                        && matches!(
-                            (mode, replan),
-                            (Control::Resume, false) | (Control::Replan(..), true)
-                        )
+                        && match mode {
+                            Control::Resume => !replan,
+                            Control::Replan(_, rev, _) => {
+                                replan && expected_rev.is_none_or(|e| e == rev)
+                            }
+                            _ => false,
+                        }
                     {
                         return store.io.step_at(&host.actor, &receipt, &step);
                     }
@@ -843,9 +891,12 @@ impl Queue {
                 let mut t = store.io.load_turn(&host.actor, &step.owner)?;
                 t.check(&step)?;
                 let view = store.io.session_view(&host.actor)?;
-                view.require_slot(&step.owner, true)?;
-                if view.input(&step.owner)?.parked.is_none() {
-                    return Err(Error::Conflict);
+                let replace = replan && view.active.as_ref() == Some(&step.owner);
+                if !replace {
+                    view.require_slot(&step.owner, true)?;
+                    if view.input(&step.owner)?.parked.is_none() {
+                        return Err(Error::Conflict);
+                    }
                 }
                 let control = if replan {
                     let cfg = view.settings.clone().ok_or(Error::Conflict)?;
@@ -853,46 +904,15 @@ impl Queue {
                         t.settings.as_ref().ok_or(Error::Conflict)?,
                         &cfg,
                     )?;
-                    if store.io.call_snapshot(&host.actor, &step.slot())?.is_some() {
+                    if expected_rev.is_some_and(|r| r != view.settings_rev) {
                         return Err(Error::Conflict);
                     }
-                    Control::Replan(Box::new(cfg), view.settings_rev)
+                    Control::Replan(Box::new(cfg), view.settings_rev, replace)
                 } else {
                     Control::Resume
                 };
                 let op = Op::Control(step.clone(), control);
                 t.apply(&op)?;
-                if replan {
-                    let input = store.io.turn_input(&host.actor, &step.owner)?;
-                    let mut active = view;
-                    active.active = Some(step.owner.clone());
-                    let plan = t.text_plan(input, store.status()?.grant_revision, &active)?;
-                    let (_, bytes) = store.io.read_object(
-                        &host.actor,
-                        &step.owner,
-                        crate::domain::Role::Text,
-                    )?;
-                    let mut history = vec![];
-                    for s in &plan.history {
-                        let (_, raw) = store.io.read_object(
-                            &host.actor,
-                            &s.source,
-                            crate::domain::Role::Text,
-                        )?;
-                        let part = raw.get(s.start..s.end).ok_or(Error::Invalid)?;
-                        history.push(
-                            std::str::from_utf8(part)
-                                .map_err(|_| Error::CorruptObject)?
-                                .to_owned(),
-                        );
-                    }
-                    let resolved = crate::call::Resolved {
-                        plan,
-                        history,
-                        current: String::from_utf8(bytes).map_err(|_| Error::CorruptObject)?,
-                    };
-                    crate::call::provider::encode(&resolved)?;
-                }
                 Self::write_turn(store, &cred, &id, &step.owner, op)?;
                 Ok(t.view.step)
             },
@@ -961,7 +981,11 @@ impl Turn {
             trusted["read_pages"] = json!(pages);
         }
         plan.trusted = trusted.to_string();
-        plan.context_rev = view.revision;
+        plan.context_rev = view
+            .recovery_context
+            .as_ref()
+            .filter(|(id, last, _)| id == &self.view.step.owner && *last == view.revision)
+            .map_or(view.revision, |(_, _, rev)| *rev);
         plan.settings_rev = view.settings_rev;
         let health = crate::context::HealthGate {
             direct_read: if view.restricted {

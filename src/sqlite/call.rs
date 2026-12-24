@@ -694,7 +694,298 @@ pub(crate) fn verify_calls(db: &Connection, id: &Identity) -> Result<()> {
     Ok(())
 }
 
+// A Main command owns the receipt. The optional Call transition is
+// installed in that same SQLite transaction using the ordinary Call guard.
+// No permit or debit is created by a settings switch.
+pub(super) struct Handoff {
+    key: String,
+    old: CallSlot,
+    tail: Option<u64>,
+    plan: Option<RequestPlan>,
+    transition: Option<Transition>,
+}
+
 impl Local {
+    pub(super) fn stage_turn_change(
+        &self,
+        actor: &Principal,
+        origin: Option<&crate::log::Origin>,
+    ) -> Result<Option<Handoff>> {
+        use crate::main::Control;
+        use crate::main_turn::{Op, TurnPort};
+        let Some(crate::log::Origin::Turn(cmd)) = origin else {
+            return Ok(None);
+        };
+        let Op::Control(step, control @ (Control::Replan(..) | Control::End(_))) = &cmd.op else {
+            return Ok(None);
+        };
+        let mut turn = self.load_turn(actor, &cmd.owner)?;
+        turn.check(step)?;
+        let old = step.slot();
+        let prior = self.call_chain(actor, &old)?;
+        let mut staged = Handoff {
+            old: old.clone(),
+            key: step.key("end"),
+            tail: prior.as_ref().map(|c| c.tail),
+            plan: None,
+            transition: None,
+        };
+        let now = now_ms()?;
+        if let Control::End(reason) = control {
+            if let Some(chain) = prior {
+                match chain.snapshot.state {
+                    CallState::Sending | CallState::Uncertain => return Err(Error::Conflict),
+                    CallState::Prepared => {
+                        if chain.snapshot.attempts != 0 || chain.snapshot.debits != 0 {
+                            return Err(Error::Conflict);
+                        }
+                        let review = Review {
+                            id: random_id(),
+                            prior: chain.tail,
+                            binding: digest(&canonical(&(step, reason, chain.tail))?),
+                            decision: Decision::CancelUnsent,
+                        };
+                        staged.transition = Some(Transition {
+                            slot: old,
+                            at_ms: now,
+                            change: Change::Review(Box::new(review)),
+                        });
+                    }
+                    CallState::Saved | CallState::Closed => {}
+                }
+            }
+            return Ok(Some(staged));
+        }
+        let Control::Replan(cfg, _, replace) = control else {
+            return Err(Error::Domain);
+        };
+        if *replace != prior.is_some() {
+            return Err(Error::Conflict);
+        }
+        if let Some(chain) = &prior {
+            if chain.snapshot.state != CallState::Prepared
+                || chain.snapshot.attempts != 0
+                || chain.snapshot.debits != 0
+                || chain.recovery.parked
+                || now >= chain.snapshot.deadline_ms
+            {
+                return Err(Error::Conflict);
+            }
+            for (_, _, pin) in chain.first.pins() {
+                pin.read(self)?;
+            }
+        }
+        crate::settings::validate_replan(turn.settings.as_ref().ok_or(Error::Conflict)?, cfg)?;
+        turn.apply(&cmd.op)?;
+        let mut session = self.session_view(actor)?;
+        let seq = session.input(&cmd.owner)?.seq;
+        if session
+            .inputs
+            .iter()
+            .any(|i| i.seq > seq && !i.reviewed && !i.answered)
+        {
+            return Err(Error::Conflict);
+        }
+        let status = self.status()?;
+        session.apply_turn(
+            &cmd.owner,
+            &cmd.op,
+            &cmd.owner,
+            crate::application::revision_next(status.event_head)?,
+        )?;
+        let (plan, assembly) = turn.text_assembly(
+            self.turn_input(actor, &cmd.owner)?,
+            status.grant_revision,
+            &session,
+        )?;
+        let resolved = self.resolve_originals(actor, plan)?;
+        let frozen = provider::encode(&resolved)?;
+        provider::verify_mapping(&resolved, &frozen)?;
+        for (q, a) in &session.history {
+            if assembly.forced_exits.contains(&q.source) {
+                self.read_object(actor, &q.source, Role::Text)?;
+                self.read_object(actor, &a.source, Role::Text)?;
+            }
+        }
+        if let Some(prior) = prior {
+            let exits = (!assembly.safe_exits.is_empty() || !assembly.forced_exits.is_empty())
+                .then_some(assembly);
+            let first =
+                self.publish_step(&resolved.plan, &frozen, Some(&prior.snapshot), None, exits)?;
+            staged.key = turn.view.step.key("prepare");
+            staged.transition = Some(Transition {
+                slot: turn.view.step.slot(),
+                at_ms: now,
+                change: Change::Prepare(Box::new(first)),
+            });
+        }
+        staged.plan = Some(resolved.plan);
+        Ok(Some(staged))
+    }
+    pub(super) fn install_turn_change(
+        &self,
+        tx: &Transaction<'_>,
+        actor: &Principal,
+        staged: &mut Handoff,
+    ) -> Result<()> {
+        let at = now_ms()?;
+        if let Some(plan) = staged.plan.as_ref()
+            && !provider::fresh_at(&plan.limits, at)
+        {
+            return Err(Error::Unsupported);
+        }
+        if let Some(record) = staged.transition.as_mut() {
+            record.at_ms = at;
+            self.install_checked(
+                tx,
+                actor,
+                CommandId::new(&staged.key)?,
+                record,
+                staged.tail,
+                staged.plan.as_ref(),
+            )?;
+        } else {
+            if latest_slot(tx, &staged.old)? != staged.old
+                || load_chain(tx, &self.identity, &actor.0, &staged.old)?.map(|c| c.tail)
+                    != staged.tail
+            {
+                return Err(Error::Conflict);
+            }
+            if let Some(plan) = &staged.plan {
+                self.call_authorized(actor, plan)?;
+            }
+        }
+        Ok(())
+    }
+    fn install_checked(
+        &self,
+        tx: &Transaction<'_>,
+        actor: &Principal,
+        key: CommandId<'_>,
+        record: &Transition,
+        expected_tail: Option<u64>,
+        plan: Option<&RequestPlan>,
+    ) -> Result<(u64, u64, Chain, Option<Chain>)> {
+        if self.call_replay(actor, key, &record.slot)?.is_some() {
+            return Err(Error::Conflict);
+        }
+        let active = latest_slot(tx, &record.slot)?;
+        let previous = load_chain(tx, &self.identity, &actor.0, &active)?;
+        if previous.as_ref().map(|c| c.tail) != expected_tail {
+            return Err(Error::Conflict);
+        }
+        match &record.change {
+            Change::Prepare(first) if first.predecessor.is_some() => {
+                let prior = previous.as_ref().ok_or(Error::Conflict)?;
+                if !first.replaces(prior, record.at_ms)
+                    || first.renewal.is_none()
+                        && tx
+                            .prepare_cached(
+                                "SELECT 1 FROM call_refs r JOIN call_receipts c USING(tx_seq)
+                         WHERE c.source_id=?1 AND r.role='checkpoint' AND r.digest=?2",
+                            )?
+                            .exists(params![active.owner.0, first.checkpoint.digest])?
+                {
+                    return Err(Error::Conflict);
+                }
+            }
+            _ if active != record.slot => return Err(Error::Conflict),
+            _ => {}
+        }
+        if let Some(plan) = plan {
+            self.call_authorized(actor, plan)?;
+        }
+        let (seq, event) = self.install_transition(tx, actor, key, record)?;
+        let next = load_chain(tx, &self.identity, &actor.0, &record.slot)?.ok_or(Error::Domain)?;
+        Ok((seq, event, next, previous))
+    }
+    fn resolve_originals(&self, actor: &Principal, plan: RequestPlan) -> Result<Resolved> {
+        if plan.settings_rev == 0
+            || plan.context_rev == 0
+            || plan.retry_limit == u32::MAX
+            || [
+                plan.settings_rev,
+                plan.context_rev,
+                plan.credit,
+                plan.backoff_ms,
+                plan.limits.valid_until_ms,
+            ]
+            .into_iter()
+            .any(|n| n > i64::MAX as u64)
+        {
+            return Err(Error::Invalid);
+        }
+        // Revalidate each retained page against the authorized original, just
+        // as for ordinary history. A receipt alone cannot replace the source.
+        if let Some(step) = &plan.step {
+            for result in step.groups.iter().flat_map(|group| &group.results) {
+                if let Some(span) = &result.source {
+                    let (_, bytes) = self.read_object(actor, &span.source, Role::Text)?;
+                    if bytes.get(span.start..span.end) != Some(result.content.as_bytes()) {
+                        return Err(Error::CorruptObject);
+                    }
+                }
+            }
+        }
+        let mut history = Vec::with_capacity(plan.history.len());
+        for span in &plan.history {
+            let (_, bytes) = self.read_object(actor, &span.source, Role::Text)?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| Error::CorruptObject)?;
+            history.push(
+                text.get(span.start..span.end)
+                    .ok_or(Error::Invalid)?
+                    .to_owned(),
+            );
+        }
+        let (_, bytes) = self.read_object(actor, &plan.input.receipt.source_id, Role::Text)?;
+        let current = String::from_utf8(bytes).map_err(|_| Error::CorruptObject)?;
+        Ok(Resolved {
+            plan,
+            history,
+            current,
+        })
+    }
+
+    fn publish_step(
+        &self,
+        plan: &RequestPlan,
+        frozen: &Frozen,
+        predecessor: Option<&Snapshot>,
+        renewal: Option<Renewal>,
+        exits: Option<crate::context::Assembly>,
+    ) -> Result<Preparation> {
+        let first = Preparation {
+            exits,
+            request_id: random_id(),
+            predecessor: predecessor.cloned().map(Box::new),
+            renewal,
+            settings_rev: plan.settings_rev,
+            context_rev: plan.context_rev,
+            backoff_ms: plan.backoff_ms,
+            input: plan.input.clone(),
+            history: plan.history.clone(),
+            step: plan.step.as_ref().map(|s| s.ordinal),
+            pages: plan
+                .step
+                .iter()
+                .flat_map(|s| s.groups.iter())
+                .flat_map(|g| g.results.iter())
+                .filter_map(|r| r.source.clone())
+                .collect(),
+            timeout_ms: plan.timeout_ms,
+            retry_limit: plan.retry_limit,
+            grant_rev: plan.grant_rev,
+            credit: plan.credit,
+            valid_until_ms: plan.limits.valid_until_ms,
+            checkpoint: Pin::publish(self, &canonical(plan)?)?,
+            inspection: Pin::publish(self, &canonical(&frozen.inspection)?)?,
+            tools: Pin::publish(self, &canonical(&plan.tools)?)?,
+            wire: Pin::publish(self, &frozen.wire)?,
+        };
+        first.verify_frozen(self, plan, frozen)?;
+        Ok(first)
+    }
+
     // Read committed preparation facts without reopening any historical
     // permission or touching a provider. No retirement on a failed preflight.
     pub(super) fn context_exits(
@@ -950,38 +1241,7 @@ impl Local {
             self.require(actor, "owner")?;
             self.dir.no_hold()?;
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-            if self.call_replay(actor, key, &record.slot)?.is_some() {
-                return Err(Error::Conflict);
-            }
-            let active = latest_slot(&tx, &record.slot)?;
-            let previous = load_chain(&tx, &self.identity, &actor.0, &active)?;
-            if previous.as_ref().map(|c| c.tail) != expected_tail {
-                return Err(Error::Conflict);
-            }
-            match &record.change {
-                Change::Prepare(first) if first.predecessor.is_some() => {
-                    let prior = previous.as_ref().ok_or(Error::Conflict)?;
-                    if !first.replaces(prior, record.at_ms)
-                        || first.renewal.is_none()
-                            && tx
-                                .prepare_cached(
-                                    "SELECT 1 FROM call_refs r JOIN call_receipts c USING(tx_seq)
-                         WHERE c.source_id=?1 AND r.role='checkpoint' AND r.digest=?2",
-                                )?
-                                .exists(params![active.owner.0, first.checkpoint.digest])?
-                    {
-                        return Err(Error::Conflict);
-                    }
-                }
-                _ if active != record.slot => return Err(Error::Conflict),
-                _ => {}
-            }
-            if let Some(plan) = plan {
-                self.call_authorized(actor, plan)?;
-            }
-            let (seq, event) = self.install_transition(&tx, actor, key, &record)?;
-            let next =
-                load_chain(&tx, &self.identity, &actor.0, &record.slot)?.ok_or(Error::Domain)?;
+            let (seq,event,next,previous)=self.install_checked(&tx,actor,key,&record,expected_tail,plan)?;
             if recovery {
                 // An interrupted local housekeeping commit can be replayed
                 // solely from the immutable slot. No client owns its key.
@@ -1226,51 +1486,9 @@ impl CallPort for Local {
 
     fn resolve_call(&self, actor: &Principal, plan: RequestPlan) -> Result<Resolved> {
         self.call_authorized(actor, &plan)?;
-        if plan.settings_rev == 0
-            || plan.context_rev == 0
-            || plan.retry_limit == u32::MAX
-            || [
-                plan.settings_rev,
-                plan.context_rev,
-                plan.credit,
-                plan.backoff_ms,
-                plan.limits.valid_until_ms,
-            ]
-            .into_iter()
-            .any(|n| n > i64::MAX as u64)
-        {
-            return Err(Error::Invalid);
-        }
-        // Revalidate each retained page against the authorized original, just
-        // as for ordinary history. A receipt alone cannot replace the source.
-        if let Some(step) = &plan.step {
-            for result in step.groups.iter().flat_map(|group| &group.results) {
-                if let Some(span) = &result.source {
-                    let (_, bytes) = self.read_object(actor, &span.source, Role::Text)?;
-                    if bytes.get(span.start..span.end) != Some(result.content.as_bytes()) {
-                        return Err(Error::CorruptObject);
-                    }
-                }
-            }
-        }
-        let mut history = Vec::with_capacity(plan.history.len());
-        for span in &plan.history {
-            let (_, bytes) = self.read_object(actor, &span.source, Role::Text)?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| Error::CorruptObject)?;
-            history.push(
-                text.get(span.start..span.end)
-                    .ok_or(Error::Invalid)?
-                    .to_owned(),
-            );
-        }
-        let (_, bytes) = self.read_object(actor, &plan.input.receipt.source_id, Role::Text)?;
-        let current = String::from_utf8(bytes).map_err(|_| Error::CorruptObject)?;
-        self.call_authorized(actor, &plan)?;
-        Ok(Resolved {
-            plan,
-            history,
-            current,
-        })
+        let resolved = self.resolve_originals(actor, plan)?;
+        self.call_authorized(actor, &resolved.plan)?;
+        Ok(resolved)
     }
 
     fn prepare_call_tx(
@@ -1401,35 +1619,7 @@ impl CallPort for Local {
         } else {
             None
         };
-        let first = Preparation {
-            exits,
-            request_id: random_id(),
-            predecessor: predecessor.cloned().map(Box::new),
-            renewal,
-            settings_rev: plan.settings_rev,
-            context_rev: plan.context_rev,
-            backoff_ms: plan.backoff_ms,
-            input: plan.input.clone(),
-            history: plan.history.clone(),
-            step: plan.step.as_ref().map(|s| s.ordinal),
-            pages: plan
-                .step
-                .iter()
-                .flat_map(|s| s.groups.iter())
-                .flat_map(|g| g.results.iter())
-                .filter_map(|r| r.source.clone())
-                .collect(),
-            timeout_ms: plan.timeout_ms,
-            retry_limit: plan.retry_limit,
-            grant_rev: plan.grant_rev,
-            credit: plan.credit,
-            valid_until_ms: plan.limits.valid_until_ms,
-            checkpoint: Pin::publish(self, &canonical(plan)?)?,
-            inspection: Pin::publish(self, &canonical(&frozen.inspection)?)?,
-            tools: Pin::publish(self, &canonical(&plan.tools)?)?,
-            wire: Pin::publish(self, &frozen.wire)?,
-        };
-        first.verify_frozen(self, plan, frozen)?;
+        let first = self.publish_step(plan, frozen, predecessor, renewal, exits)?;
         if self.resolve_call(actor, plan.clone())? != *resolved {
             return Err(Error::Conflict);
         }

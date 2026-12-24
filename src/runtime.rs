@@ -133,6 +133,8 @@ pub struct ReadEvidence {
 /// An authorized projection, never the source of a write decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnView {
+    pub settings_rev: u64,
+    pub end_reason: Option<String>,
     pub step: StepRef,
     pub candidate: String,
     pub pending: Option<String>,

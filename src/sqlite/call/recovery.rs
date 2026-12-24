@@ -45,6 +45,7 @@ pub(super) enum Decision {
     Park(bool),
     Timeout,
     Abandon(String),
+    CancelUnsent,
     Meter(Reading),
     Probe {
         attempt: String,
@@ -203,6 +204,14 @@ impl Chain {
         }
         let s = &self.snapshot;
         match review.decision {
+            Decision::CancelUnsent
+                if s.state == CallState::Prepared
+                    && s.attempts == 0
+                    && s.debits == 0
+                    && self.recovery.attempts.is_empty() =>
+            {
+                self.close(Disposition::Abandoned);
+            }
             Decision::Expire if at_ms >= s.deadline_ms && s.state == CallState::Prepared => {
                 let disposition =
                     if s.attempts == 0 && s.debits == 0 && self.recovery.attempts.is_empty() {

@@ -1019,6 +1019,8 @@ impl<'a> Fixture<'a> {
     pub fn observe_turn(&self, token: &str, owner: &SourceId) -> Result<TurnView> {
         let output_before = self.verify_observer(token)?;
         let mut view = self.queue.turn(self.owner_token, owner)?;
+        // This free-text Master control is never a captured model output.
+        view.end_reason = None;
         let output_after = self.verify_observer(token)?;
         if !(output_before && output_after) {
             redact_turn_for_observe_only(&mut view);

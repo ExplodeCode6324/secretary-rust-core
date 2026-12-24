@@ -71,7 +71,7 @@ impl Op {
                     Control::Wait(_) => "turn.wait",
                     Control::Resume => "turn.resume",
                     Control::Replan(..) => "turn.replan",
-                    Control::End => "turn.end",
+                    Control::End(_) => "turn.end",
                     Control::Grant(_) => "turn.grant",
                     Control::AutoGrant => "turn.auto_grant",
                     Control::Decide(..) => "approval.decide",
@@ -151,6 +151,8 @@ impl Turn {
             guidance_pending: false,
             batch_start: 0,
             view: TurnView {
+                settings_rev: 0,
+                end_reason: None,
                 step: StepRef {
                     owner,
                     role: "Main".into(),
@@ -309,6 +311,7 @@ impl Turn {
                 if let Op::TextClaim(_, revision, deadline) = op {
                     self.view.quota_expires_at = *deadline;
                     self.settings_rev = *revision;
+                    self.view.settings_rev = *revision;
                 }
                 if self.settings.is_some() {
                     return Err(Error::Conflict);
@@ -809,6 +812,9 @@ impl Queue {
         )
     }
     pub fn cancel_turn(&self, token: &str, key: &str, step: &StepRef) -> Result<Receipt> {
+        if self.inspect_turn(token, &step.owner, |turn, _| Ok(turn.text))? {
+            return self.turn_end_with_reason(token, key, step, "MasterCancelled");
+        }
         self.change_turn(token, key, &step.owner, Op::Cancel(step.clone()))
     }
 
@@ -1328,7 +1334,9 @@ impl Turn {
             Control::Resume => {
                 // The serialized writer checks the session's prior slot,
                 // including displacement caused by withdrawn visibility.
-                if self.view.waits == ["Uncertain"] {
+                // Expiry remains Closed in Call. Resume can only restore the
+                // slot to its owner. Only call.renew can issue a new binding.
+                if self.view.waits == ["Uncertain"] || self.view.waits == ["ExpiredUnsent"] {
                     self.view.waits.clear();
                 }
                 if !self.view.waits.is_empty() {
@@ -1337,11 +1345,13 @@ impl Turn {
                 self.view.parked = None;
                 "Resumed"
             }
-            Control::Replan(cfg, rev) => {
-                if parked != Some("Capacity")
-                    || self.view.waits != ["Capacity"]
-                    || *rev <= self.settings_rev
-                {
+            Control::Replan(cfg, rev, replace) => {
+                let eligible = if *replace {
+                    parked.is_none() && self.view.waits.is_empty()
+                } else {
+                    parked == Some("Capacity") && self.view.waits == ["Capacity"]
+                };
+                if !eligible || *rev <= self.settings_rev {
                     return Err(Error::Conflict);
                 }
                 let mut fresh = cfg.as_ref().clone();
@@ -1352,16 +1362,27 @@ impl Turn {
                 fresh.auto_renew = self.settings()?.auto_renew.clone();
                 self.settings = Some(fresh);
                 self.settings_rev = *rev;
+                self.view.settings_rev = *rev;
+                if *replace {
+                    self.view.step.generation =
+                        crate::application::revision_next(self.view.step.generation)?;
+                }
                 self.view.waits.clear();
                 self.view.parked = None;
                 "Replanned"
             }
-            Control::End => {
+            Control::End(reason) => {
+                if reason.trim().is_empty() {
+                    return Err(Error::Invalid);
+                }
+                self.view.end_reason = Some(reason.clone());
+                self.view.waits.clear();
+                self.view.pending = None;
                 self.view.parked = Some("Cancelled".into());
                 "Ended"
             }
         };
-        if !self.view.waits.is_empty() && !matches!(control, Control::End) {
+        if !self.view.waits.is_empty() && !matches!(control, Control::End(_)) {
             self.view.parked = self.view.waits.first().cloned();
         }
         self.view.controls.push(phase.into());

@@ -2,12 +2,12 @@
 
 [English](record.en.md) · [#16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16) · [方案](plan.zh-CN.md) · [测试预期](cases.zh-CN.md) · [复核流程](../../../workflows/review.md)
 
-**2026-12-24 · Master 已批准按 `b9b061b` 实施及开展计划内 OpenCode `deepseek-v4.1-flash` 实试。** 本地 agy 的 `PASS_PENDING_CI` 仅覆盖方案与测试规格。a51 在 `d61d638` 首演通过。S2 正在做受控验证。尚无产品候选复核、PR 或远端 CI 结论。
+**2026-12-24 · Master 已批准按 `b9b061b` 实施及开展计划内 OpenCode `deepseek-v4.1-flash` 实试。** 本地 agy 的 `PASS_PENDING_CI` 仅覆盖方案与测试规格。a51 在 `d61d638` 首演通过。S2 两种配置在 `2721765` 实试通过。S3 集成中。尚无产品候选复核、PR 或远端 CI 结论。
 
 ## 送审与核对
 
 - `ExplodeCode6324/secretary-rust-core`，`codex/issue16-wp06-runtime` → `main@b4ec206f29b5773365b5688a9eb8340e932fa40e`。调度只分派与验收，Codex 子代理拟定功能方案，Claude Code 2.1.336 独立编写和修订用例。每轮另开只读 Claude Code 参考会话，向本地 agy 1.6.3 披露测试作者身份。agy 先独立封存初判，再按同一提交核实参考意见。原始报告私存。
-- 对照 #16 正文、[字段决定](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7979434532)与[首消费要求](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7989594603)，核查 [WP06 清单](../../architecture/acceptance/decisions/WP06.zh-CN.md)、WP04/05 接续、调用、存储与备份源码以及 CI 分组。首交 a51 的单工具受控回放及自主实试，随后依次交 d01、d02、d03。16 个实试模板中仅 a51 已完成首演。
+- 对照 #16 正文、[字段决定](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7979434532)与[首消费要求](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16#issuecomment-7989594603)，核查 [WP06 清单](../../architecture/acceptance/decisions/WP06.zh-CN.md)、WP04/05 接续、调用、存储与备份源码以及 CI 分组。首交 a51 的单工具受控回放及自主实试，随后依次交 d01、d02、d03。16 个实试模板中 a51 及 d01 两种配置已通过阶段实试。
 - `git diff --numstat cb6b88d b4ec206` 核实首轮参考第 7 条的勘误。WP06 总表双语各增删 3 行，A–D、fields 与配套 CSV 未变。[字段合同](../../architecture/contracts/fields-store.zh-CN.md#host-field-assignment)双语各新增 12 行，第二版已纳入。双语用例各 28 个标题、77 个表格编号，顺序一致。链接、锚点和 `git diff --check` 通过。
 
 ## 两轮结论
@@ -71,7 +71,7 @@ Codex 子代理分别接入 Runtime、调用适配与集成。[S1 测试](../../
 
 - [M](../../../src/session.rs) 通过原单写者、Log 与调用回执受理、认领和重拟。保留单工具角色。[S](../../../src/context.rs) 在正式准备时保存退出范围，最终按实际编码量守卫。[R](../../../src/action.rs) 按现权及当轮引用绑定 `log_list`、`log_read`、`conscious_query`、`conscious_update`、`master_notify`。
 - [W](../../../src/work.rs) 处理保护登记和承诺。整件裁定依赖明确的 Master 输入，首承诺需精确原文或 strict 具体批准。尚无通用自由文本语义分项验收。[N](../../../src/notification.rs) 区分本地发布、各客户端呈现和已读。[O](../../../src/observation.rs) 分开投题、观察与输出权。初次集成见模块未齐及模块名错误，接线后库构建和 `cargo clippy --offline --locked --lib -- -D warnings` 通过。
-- 受控首错包含空 Work 视图、Queue 工作线程实际读计数和失权投影。私证 `bind-first.log`、`ap1.log`、`fault1.log`、`bcp3.log`。早期 `trial2.log` 的 d01 与准入组通过 11 项，2 个实试入口忽略。该开发快照早于后续接线变更。须在同一冻结版核对 c01/07/11/17/24、H1–6、ST1–5、d04 和两种配置回环。d01 两种真实试用均为 `NOT_TESTED`。
+- 受控首错包含空 Work 视图、Queue 工作线程实际读计数和失权投影。私证 `bind-first.log`、`ap1.log`、`fault1.log`、`bcp3.log`。早期 `trial2.log` 的 d01 与准入组通过 11 项，2 个实试入口忽略。该开发快照早于后续接线变更。其后在同一冻结版核对 c01/07/11/17/24、H1–6、ST1–5、d04 和两种配置回环。该早期快照的 d01 真实试用为 `NOT_TESTED`。
 - **d01 远端历史。** [DeepSeek 多轮协议](https://api-docs.deepseek.com/guides/multi_round_chat/)要求 Chat Completions 调用方提供历史。[OpenCode 路由](https://opencode.ai/docs/console/harnesses)会为非原生协议做转换，也识别会话头。每次核生产目录为原生 Chat Completions，[传输](../../../src/call/transport.rs)每许可新建客户端、无 Cookie 或会话头，[实发体检查](../../../tests/unit/wp06/text_fixture.rs)排除远端会话、续接及保存字段。此依据只覆盖当前协议和请求。历史来源不明或任一处泄题时不判通过。另核正式答复引用、采纳、禁令与未决事项，保留首次机器判定。
 
 ### S2 集成前核查
@@ -79,3 +79,23 @@ Codex 子代理分别接入 Runtime、调用适配与集成。[S1 测试](../../
 - 独立开发副本 `mirror01` 将 M 等六包的早期实现与首演测试合并，按[测试指南](../../../tests/README.md)四组顺序运行。库内各组通过 36、1,708、157、6 项，另 4 项手动忽略、1 项失败。第二组因失败中止后补跑集成目标 8/8，文档测试 0 项。唯一失败 `tests_static::t01_04_tx_cut_d04_build_ports_none_c_normal_wp04` 在非 UTF-8 边界切片，见 `step-5.log` 和 `static-failure.log`。Gemini App 修订扫描器并加入多字节正反例，静态组复验 8/8。最终候选需另跑全套。
 - d01 独立回环 `warm` 通过 2/2，normal 和 fixture 的证据分别有 28 和 32 个检查通过，各 15 项备注，均为受控路径。H6 旧引用失权时的投影和 c24 竞争轮拒绝首次承诺后的回执断言，分别留有 `bs7.log` 和 `pp10.log`，后续定向复验见 `pp8.log`、`pp12.log`。`roster01` 四组 36、1,784、157、6 共 1,983 项，保留首演全部登记。[CI](../../../.github/workflows/rust.yml)核对第二组新增的 71 项和全库 6 个手动入口。
 - d04 复权后直接认领新请求首遇 `Busy`（`pp11.log`）。按[失权处置](../../architecture/acceptance/decisions/WP06-C.zh-CN.md)和[公平顺序](../../architecture/system/dependencies.zh-CN.md)，复权后先核旧轮 `AccessInterrupted` 已就绪、未自动激活、无输出。显式 `turn_end` 后核 `Cancelled`、零新增调用和无输出，再以新请求恢复。保留公平限制、原键与原登记。单例复验 `pp13.log` 通过 1/1。
+
+### d01 · 首错与复测
+
+按[单项命令](../../../tests/README.md)逐次选取 [d01](../../../tests/unit/wp06/text_trial.rs) 的 normal、fixture。每次重新核 OpenCode 目录、1214 身份及无状态请求，使用新域和独立许可。两版均只核协议及实际载荷。服务内部留存、独立网关接收次数和结算为 `UNKNOWN`。
+
+| 提交与提示 | normal | fixture |
+|---|---|---|
+| `ebb14d8e56e28ae45fae1c7889c404bbec06d0a3` · `wp06-d01-m1-01-v3` | **FAIL**。T1 把背景错写成两次进展。T3 两次引用旧依据，先遇 `PendingReview` 再按 `NoProgress` 让槽，未进入追问。11 个 Saved，输入 19,734，输出 1,269。 | **UNKNOWN**。两组原文已退出，但无关回答复述新代号，追问首个请求已泄题。最终回答还混淆零项验收条件与未结事项。20 个 Saved，输入 37,939，输出 2,351。 |
+| `27217654e0088248dc597c3f700e5317e4f2afec` · `wp06-d01-m1-01-v4` | **PASS**。15 个 Saved，输入 30,216，输出 1,305，51,345 ms。 | **PASS**。15 个 Saved，输入 29,715，输出 1,406，59,528 ms。投题者与观察者独立，缩写引用逐一对应原件。 |
+
+- **修订。** [Work](../../../src/work.rs) 跨来源进展须核原文所指的唯一事项、当时修订与变更内容。依据不明则要求澄清。保留同参无进展守卫。Gemini App 原测试作者补授权正反例和泄题判别，将无关材料、两个间隔问题及其后两次驱逐问答分开，采用同形随机值，不提示读页，不删除保护项。
+- **离线。** 两版按 `cargo test --locked --offline --lib -- tests_wp06::text_ tests_static::` 分别通过 77、80 项，各忽略 2 个手动入口。受影响 S1 各过 26 项、忽略 1 项。初版私证 `ebb14d8-01` 956/956。新版 12 组回环中 3 个正例通过，7 个错误与 2 个不可判反例均被辨出。`2721765-01` 1,224/1,224。
+- **新域实试。** `wp06-d01-qset-v4` 定义摘要前缀 `9123f7ea807a`。两次冷开均保留一份保护登记和禁令，旧值、新值原文均退出。追问前两份请求均无代号。模型先列举，再自主读回 92、71 字节的两页，下一实发体逐字带入且配对正确。另核正式答复均引用两份原文、采用更正、保留未经确认不得迁移及周五复议未结。原件与语义核验和机器判定一致。
+- **私证。** 首轮共 61,293 token，复测共 62,642 token。全部本地尝试已保存，无重投。首轮和复测的 `SHA256SUMS` 前缀依次为 `c742c067fbc9`（284/284）、`a9c27a892130`（292/292）。保留首轮审计脚本将脱敏摘要误当原文的首错，改核授权映射后只确认材料完整性。
+
+## S3 · 超窗让槽与同轮重拟
+
+从 `2721765` 集成 [Main](../../../src/session.rs) 与 [Call](../../../src/sqlite/call.rs) 的同笔交接。显式 `turn_replan_at` 绑定生效修订。提交时复验原槽、来源、额度和设置。没有旧槽时推进轮次修订；失效但未过期、尚未发送的 Prepared 换代时保留原截止与余额。明确结束须有原因，未明尝试阻断结束。恢复过期未发的调度权后仍须显式续办。
+
+Claude Code 额度耗尽期间，Gemini App 独立编写 [d02 与 d05](../../../tests/unit/wp06/text_d02.rs)。隔离副本 `d02-07.log` 记录 12 项通过、2 项手动忽略，覆盖仍超窗、撤权、设置竞争、换代、显式结束、重拟提交前及提交后回执前 SIGKILL 后原键复核。保留首次编译错误、回执作用域和线程时钟修订。集成提交须按[入口](../../../tests/README.md)重新核验。此处尚无 d02 实发结论。

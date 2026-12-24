@@ -45,3 +45,6 @@ mod text_admission;
 
 #[path = "wp06/text_paging.rs"]
 mod text_paging;
+
+#[path = "wp06/text_d02.rs"]
+mod text_d02;
