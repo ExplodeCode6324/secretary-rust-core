@@ -408,6 +408,7 @@ fn resolved(fx: &Fx, limits: ModelLimits) -> Resolved {
             timeout_ms: 120_000,
             retry_limit: 0,
             backoff_ms: 10,
+            step: None,
         },
         history: vec![HQ.into(), HA.into()],
         current: CUR.into(),

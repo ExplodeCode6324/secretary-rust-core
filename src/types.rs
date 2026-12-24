@@ -26,7 +26,7 @@ pub enum Error {
     Invalid,
     #[error("invalid byte offset")]
     Range,
-    #[error("first character needs {0} bytes")]
+    #[error("insufficient capacity, required {0}")]
     Capacity(usize),
     #[error("object missing")]
     MissingObject,
@@ -174,13 +174,25 @@ pub(crate) struct Identity {
     pub takeover_id: String,
 }
 
+// Absent means no direct result. An explicit null is a malformed locator.
+fn receipt_result<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<SourceId>, D::Error> {
+    SourceId::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
     /// Complete ordered subjects, including the primary source_id first.
     pub subjects: Vec<SourceId>,
-    /// This store only accepts synchronous commands.
-    pub followups: [SourceId; 0],
+    pub followups: Vec<SourceId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "receipt_result"
+    )]
+    pub result: Option<SourceId>,
     pub outcome: ReceiptOutcome,
     pub command_id: String,
     pub intent_digest: String,

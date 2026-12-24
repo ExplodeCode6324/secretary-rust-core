@@ -17,21 +17,21 @@ use std::time::{Duration, SystemTime};
 
 const DECODER: &[u8] = b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length,
     r.format,r.version,NULL AS generation,NULL AS upstream,NULL AS ordinal,
-    NULL AS rev,NULL AS first_byte,NULL AS end_byte
+    NULL AS rev,NULL AS first_byte,NULL AS end_byte,NULL AS step_ordinal
 FROM events e JOIN object_refs r USING(source_id) WHERE e.kind!='Call'
 UNION ALL SELECT c.event_seq,c.tx_seq,'Call',c.source_id,r.role,r.digest,r.length,
-    r.format,r.version,c.generation,NULL,NULL,NULL,NULL,NULL
+    r.format,r.version,c.generation,NULL,NULL,NULL,NULL,NULL,c.ordinal
 FROM call_receipts c JOIN call_refs r USING(tx_seq)
 UNION ALL SELECT c.event_seq,c.tx_seq,'CallSource',c.source_id,r.role,r.digest,r.length,
-    r.format,r.version,c.generation,s.upstream,s.ordinal,s.rev,s.first_byte,s.end_byte
+    r.format,r.version,c.generation,s.upstream,s.ordinal,s.rev,s.first_byte,s.end_byte,c.ordinal
 FROM call_receipts c JOIN call_sources s USING(tx_seq)
 JOIN object_refs r ON r.source_id=s.upstream AND r.role='text'
 UNION ALL SELECT e.event_seq,e.tx_seq,'Dependency',e.source_id,r.role,r.digest,r.length,
-    r.format,r.version,NULL,s.upstream,s.ordinal,s.rev,s.first_byte,s.end_byte
+    r.format,r.version,NULL,s.upstream,s.ordinal,s.rev,s.first_byte,s.end_byte,NULL
 FROM events e JOIN source_dependencies s USING(source_id)
 JOIN object_refs r ON r.source_id=s.upstream AND r.role='text' WHERE e.kind='Append'
 ORDER BY 1,3,5,12;";
-const FORMAT: &[u8] = b"WP05 v2. Private snapshot. Open core.sqlite3 read-only. decoder.sql lists historical references. Follow CallSource and Dependency upstreams for the transitive source graph. Spans are half-open byte ranges. Each objects/<sha256> is one immutable whole object, possibly shared. No activation, clock or network authority. Only live grants authorize content. Call pins, including restricted protocol frames, cannot be read as log attachments or exported. Continuation signing keys are rotated in this copy.";
+const FORMAT: &[u8] = b"WP06 v3. Private snapshot. Open core.sqlite3 read-only. decoder.sql lists historical references. Follow CallSource and Dependency upstreams for the transitive source graph. Spans are half-open byte ranges. Each objects/<sha256> is one immutable whole object, possibly shared. No activation, clock or network authority. Only live grants authorize content. Call pins, including restricted protocol frames, cannot be read as log attachments or exported. Continuation signing keys are rotated in this copy.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -263,12 +263,12 @@ fn verify_metadata(db: &Connection, tx: u64, actor: &str, raw: &[u8]) -> Result<
         use crate::log::Origin;
         let origin = Origin::parse(&intent)?;
         match &origin {
-            None => {
+            None | Some(Origin::Turn(_) | Origin::Session(_) | Origin::Text(..)) => {
                 if metadata.is_empty() || metadata.len() != objects.len() {
                     return Err(Error::Domain);
                 }
             }
-            Some(Origin::Input) => {
+            Some(Origin::Input | Origin::Accept(_)) => {
                 if objects.len() != 1
                     || !matches!(&metadata[..], [(crate::log::Stream::Main, author, spans, causes, None, None)]
                     if author == "Master" && spans.is_empty() && causes.is_empty())
@@ -311,7 +311,7 @@ fn verify_metadata(db: &Connection, tx: u64, actor: &str, raw: &[u8]) -> Result<
 pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let integrity: String = db.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
-    if version != 2
+    if version != 3
         || integrity != "ok"
         || db.prepare("PRAGMA foreign_key_check")?.exists([])?
         || identity(db)? != *expected
@@ -327,13 +327,13 @@ pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
         "SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type='table' AND strict
          AND name IN ('domain','principals','events','sources','object_refs','read_grants','receipts',
            'event_causes','source_dependencies','stream_grants','withdraw_grants','withdraw_receipts',
-           'call_receipts','call_refs','call_sources')",
+           'call_receipts','call_refs','call_sources','turn_events')",
         [], |r| r.get(0))?;
     #[cfg(test)]
-    if required != 15 {
+    if required != 16 {
         crate::probe::emit("missing_required_table");
     }
-    if required != 15
+    if required != 16
         || db
             .prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')")?
             .exists([])?
@@ -345,6 +345,7 @@ pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
         return Err(Error::Domain);
     }
     crate::sqlite::verify_calls(db, expected)?;
+    crate::sqlite::verify_turns(db)?;
     crate::sqlite::verify_withdrawals(db)?;
     let session: String = db.query_row("SELECT main_session FROM domain", [], |r| r.get(0))?;
     if !issued_id(&expected.domain_id) || !issued_id(&expected.takeover_id) || !issued_id(&session)
@@ -505,9 +506,9 @@ impl Backup {
         let m: Manifest = serde_json::from_slice(&content(&snapshot.join("manifest.json"))?)
             .map_err(|_| Error::Domain)?;
         if snapshot.file_name() != Some(m.snapshot_id.as_ref())
-            || m.schema_version != 2
-            || m.decoder_version != 2
-            || m.format != "whole-v2"
+            || m.schema_version != 3
+            || m.decoder_version != 3
+            || m.format != "whole-v3"
             || m.settings != "normal/WAL/FULL/FK"
             || !valid_digest(&m.database_digest)
             || m.complete != m.missing.is_empty()
@@ -731,7 +732,7 @@ fn call_originals(
 ) -> Result<Vec<(BackupObject, String)>> {
     let mut stmt = db.prepare(
         "WITH RECURSIVE generation AS (
-             SELECT tx_seq,source_id,proof FROM call_receipts WHERE source_id=?1 AND generation=?2
+             SELECT tx_seq,source_id,proof FROM call_receipts WHERE source_id=?1 AND generation=?2 AND ordinal=?3
          ), chain(id) AS (
              SELECT upstream FROM generation JOIN call_sources USING(tx_seq)
              UNION SELECT d.upstream FROM source_dependencies d JOIN chain ON d.source_id=chain.id
@@ -744,9 +745,10 @@ fn call_originals(
          JOIN receipts a ON e.tx_seq=a.tx_seq ORDER BY 7,1,2",
     )?;
     Ok(stmt
-        .query_map(rusqlite::params![slot.owner.0, slot.generation], |r| {
-            Ok((pin(r)?, r.get(7)?))
-        })?
+        .query_map(
+            rusqlite::params![slot.owner.0, slot.generation, slot.ordinal],
+            |r| Ok((pin(r)?, r.get(7)?)),
+        )?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -881,13 +883,13 @@ pub(crate) fn capture(dir: &Directory, repository: &Path) -> Result<Backup> {
         domain_id: id.domain_id,
         restore_epoch: id.restore_epoch,
         takeover_id: id.takeover_id,
-        schema_version: 2,
+        schema_version: 3,
         tx_head,
         event_head,
         database_digest: hash(&path)?,
         objects: refs,
-        format: "whole-v2".into(),
-        decoder_version: 2,
+        format: "whole-v3".into(),
+        decoder_version: 3,
         settings: "normal/WAL/FULL/FK".into(),
         missing: vec![],
         complete: true,

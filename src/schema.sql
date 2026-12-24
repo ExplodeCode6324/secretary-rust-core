@@ -1,6 +1,6 @@
 -- The file contains exactly one normal domain. The active marker must match
 -- its identity at open; no file or request may supply a replacement identity.
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 CREATE TABLE domain (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     domain_id TEXT NOT NULL UNIQUE,
@@ -133,6 +133,19 @@ CREATE TABLE withdraw_receipts (
     FOREIGN KEY(event_seq,tx_seq,source_id) REFERENCES events(event_seq,tx_seq,source_id)
 ) STRICT;
 
+-- Each mutation is one canonical command, event and log receipt. Turns are
+-- rebuilt from the ordered commands. A candidate is scoped to this turn.
+CREATE TABLE turn_events (
+    tx_seq INTEGER PRIMARY KEY REFERENCES receipts(tx_seq) DEFERRABLE INITIALLY DEFERRED,
+    owner TEXT NOT NULL REFERENCES sources(source_id),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    candidate TEXT UNIQUE,
+    registration BLOB CHECK(registration IS NULL OR revision=1),
+    proof TEXT NOT NULL CHECK(length(proof)=64),
+    CHECK ((revision=1)=(candidate IS NOT NULL)),
+    UNIQUE(owner,revision)
+) STRICT;
+
 -- Immutable call transitions. Each transition is the command receipt for one
 -- transaction and points at its event and original input. No restart can
 -- create a send capability from these rows.
@@ -140,6 +153,7 @@ CREATE TABLE call_receipts (
     tx_seq INTEGER PRIMARY KEY CHECK (tx_seq>0),
     event_seq INTEGER NOT NULL UNIQUE,
     source_id TEXT NOT NULL REFERENCES sources(source_id),
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0),
     generation INTEGER NOT NULL CHECK(generation>=0),
     principal TEXT NOT NULL REFERENCES principals(principal),
     command_id TEXT NOT NULL CHECK(length(command_id)>0),
@@ -151,10 +165,10 @@ CREATE TABLE call_receipts (
     UNIQUE(action, subject),
     FOREIGN KEY(event_seq,tx_seq,source_id) REFERENCES events(event_seq,tx_seq,source_id)
 ) STRICT;
--- The current Main entry point owns ordinal zero for each input. Validate the
+-- WP05 inputs own ordinal zero. Turn-backed calls share an input. Validate the
 -- full, typed slot including role and ordinal against the receipt as well.
-CREATE UNIQUE INDEX call_prepared ON call_receipts(source_id,generation) WHERE action='prepare';
-CREATE INDEX call_history ON call_receipts(source_id,generation,tx_seq);
+CREATE UNIQUE INDEX call_prepared ON call_receipts(source_id,ordinal,generation) WHERE action='prepare';
+CREATE INDEX call_history ON call_receipts(source_id,ordinal,generation,tx_seq);
 
 -- Distinct from object_refs: a log attachment, preview or ordinary backup read
 -- must never confer read access to a protocol frame or a request checkpoint.

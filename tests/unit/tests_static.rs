@@ -12,11 +12,19 @@
 //!   ureq 3.6.x and one rustls 0.23.x, confines the TLS stack and its crypto providers
 //!   to the ureq → rustls edges, and carries no other HTTP/TLS stack, native or
 //!   platform trust store, or high-level model SDK;
-//! - SQL only in the storage adapters plus `src/sqlite/call.rs`, which must reuse the
-//!   store's connection rather than open its own;
+//! - SQL only in the storage adapters plus `src/sqlite/call.rs` and (WP06)
+//!   `src/sqlite/turn.rs`, which must reuse the store's connection rather than open
+//!   their own;
 //! - the Call core (`src/call.rs`, `call/{host,provider,transport}.rs`) stays free of
 //!   SQL; `SendPermit`, `Dispatch` and `Transmission` cannot be cloned or serialized,
 //!   `transport`/`host` stay private and the only production endpoint is `OpenCode`.
+//!
+//! WP06 (#16) adds one entry, the L6 Runtime boundary
+//! (`t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06`):
+//! Runtime imports no Main policy, scheduler, storage or higher semantic module,
+//! reaches the Queue only through Call ledger methods, holds no durable state of
+//! its own, `Role` is implemented only by registered owners, and Turn/Call rows
+//! are written only by their single storage adapter.
 //!
 //! Every scanner is a pure function over `(path, text)` pairs and is first run against
 //! a legal sample and single-factor negative controls before the real tree.
@@ -64,6 +72,9 @@ fn strip_comments_and_strings(src: &str) -> String {
                 } else {
                     i += 1;
                 }
+            }
+            if depth > 0 {
+                i = len;
             }
             out.push(' ');
             continue;
@@ -129,8 +140,9 @@ fn strip_comments_and_strings(src: &str) -> String {
             out.push_str("\"\"");
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -374,7 +386,8 @@ fn find_struct_constructors(code: &str, struct_name: &str) -> Vec<String> {
                 }
             }
         }
-        i += 1;
+        let ch = rest.chars().next().unwrap();
+        i += ch.len_utf8();
     }
     out
 }
@@ -388,9 +401,7 @@ fn find_public_reexports(
 ) -> Vec<String> {
     let mut hits = Vec::new();
     let bytes = code.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i < len {
+    for (i, _) in code.char_indices() {
         let rest = &code[i..];
         let boundary = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
         if boundary && rest.starts_with("pub") {
@@ -423,7 +434,6 @@ fn find_public_reexports(
                 }
             }
         }
-        i += 1;
     }
     hits
 }
@@ -441,7 +451,7 @@ fn contains_ident(text: &str, ident: &str) -> bool {
         if left_ok && right_ok {
             return true;
         }
-        start = abs + 1;
+        start = abs + text[abs..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -452,21 +462,29 @@ fn contains_ident(text: &str, ident: &str) -> bool {
 
 /// The single production module allowed to introduce network HTTP/TLS.
 const TRANSPORT_FILE: &str = "src/call/transport.rs";
-/// The single additional storage adapter allowed to issue SQL (1A, may not exist yet).
+/// WP05 Call ledger storage adapter. It issues SQL only on the store's writer.
 const CALL_SQL_FILE: &str = "src/sqlite/call.rs";
-/// Storage adapters allowed to touch rusqlite.
-const SQL_ADAPTERS: [&str; 4] = [
+/// WP06 Turn index storage adapter (`turn_events`). Same writer-only rule.
+const TURN_SQL_FILE: &str = "src/sqlite/turn.rs";
+/// Sub-adapters of the SQLite store that may issue SQL but must reuse the
+/// store's single writer connection and never open their own.
+const WRITER_REUSE_ADAPTERS: [&str; 2] = [CALL_SQL_FILE, TURN_SQL_FILE];
+/// Storage adapters allowed to touch rusqlite. Exact paths: siblings and
+/// nested modules are not exempt.
+const SQL_ADAPTERS: [&str; 5] = [
     "src/sqlite.rs",
     "src/log_sql.rs",
     "src/backup.rs",
     CALL_SQL_FILE,
+    TURN_SQL_FILE,
 ];
 /// Call core files that must reach storage only through `CallPort`.
-const CALL_CORE_FILES: [&str; 7] = [
+const CALL_CORE_FILES: [&str; 8] = [
     "src/call.rs",
     "src/call/host.rs",
     "src/call/provider.rs",
     "src/call/provider/json.rs",
+    "src/call/provider/step.rs",
     "src/call/provider/tools.rs",
     "src/call/recovery.rs",
     TRANSPORT_FILE,
@@ -538,7 +556,8 @@ fn network_violations(files: &[(String, String)]) -> Vec<String> {
 }
 
 /// Returns `path: hits` for every SQL access outside the storage adapters, and for
-/// `src/sqlite/call.rs` opening its own connection instead of the store's writer.
+/// a writer-reuse adapter (`sqlite/call.rs`, `sqlite/turn.rs`) opening its own
+/// connection instead of the store's writer.
 fn sql_violations(files: &[(String, String)]) -> Vec<String> {
     const FORBIDDEN: &[&str] = &[
         "rusqlite",
@@ -550,7 +569,7 @@ fn sql_violations(files: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (rel, text) in files {
         let code = strip_comments_and_strings(text);
-        if rel == CALL_SQL_FILE {
+        if WRITER_REUSE_ADAPTERS.contains(&rel.as_str()) {
             let hits = find_forbidden(&code, OWN_CONNECTION);
             if !hits.is_empty() {
                 out.push(format!("{rel}: own connection {hits:?}"));
@@ -1024,7 +1043,7 @@ fn audit_call_boundary(call_raw: &str, files: &[(String, String)]) -> Result<(),
     check_private_struct_fields(
         &code,
         "pub struct Transmission",
-        &["slot", "attempt_id", "raw", "outcome", "facts"],
+        &["slot", "attempt_id", "raw", "outcome", "facts", "timing"],
     )
     .map_err(|e| format!("Transmission: {e}"))?;
     for (header, banned) in [
@@ -1121,6 +1140,45 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         .is_empty(),
         "{V}: scanner must distinguish pub(crate) use from public pub use"
     );
+    // 3b) UTF-8 multibyte controls (Chinese char literals & emoji): catch forbidden
+    //     public re-exports without panicking, and ignore comments/strings.
+    let utf8_leak = strip_comments_and_strings(
+        r#"const CN: char = '中'; const EMOJI: char = '🙂';
+// 中文注释 🙂
+const S: &str = "中文字符串 🙂";
+pub use crate::domain::ChangeSet;
+pub mod sqlite;
+"#,
+    );
+    let utf8_hits = find_public_reexports(&utf8_leak, &["ChangeSet"], &["sqlite"]);
+    assert_eq!(
+        utf8_hits.len(),
+        2,
+        "{V}: scanner must catch pub use/pub mod after Chinese char and emoji literals: {utf8_hits:?}"
+    );
+    let utf8_safe = strip_comments_and_strings(
+        r##"const CN: char = '？'; const EMOJI: char = '🙂';
+// 中文注释 🙂 pub use crate::domain::ChangeSet;
+/* 块注释 中文 🙂 pub mod sqlite; */
+const S: &str = "中文字符串 🙂 pub use crate::domain::ChangeSet;";
+const R: &str = r#"原始字符串 中文 🙂 pub mod sqlite;"#;
+pub(crate) use crate::domain::ChangeSet;
+"##,
+    );
+    assert!(
+        find_public_reexports(&utf8_safe, &["ChangeSet"], &["sqlite"]).is_empty(),
+        "{V}: scanner must not false-positive on comments/strings or panic on multibyte chars"
+    );
+    assert_eq!(
+        find_struct_constructors(
+            &strip_comments_and_strings(
+                "const C: char = '中'; const E: char = '🙂'; pub(crate) fn forge() -> ChangeSet { ChangeSet { text } }"
+            ),
+            "ChangeSet",
+        ),
+        vec!["forge"],
+        "{V}: find_struct_constructors must handle multibyte Chinese char and emoji literals"
+    );
     // 4) Tolerate rustfmt multiline signature wraps while rejecting wrong ID types/lifetimes.
     assert!(
         has_normalized_sig(
@@ -1177,6 +1235,20 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         .is_err(),
         "{V}: scanner must reject pub(crate) field on CorrelationId"
     );
+    assert!(
+        has_normalized_sig(
+            "pub(crate) trait UnitOfWork:\n    crate::log::LogPort + crate::call::CallPort + crate::main_turn::TurnPort\n{",
+            "pub(crate) trait UnitOfWork: crate::log::LogPort + crate::call::CallPort + crate::main_turn::TurnPort",
+        ),
+        "{V}: UnitOfWork bound check must tolerate rustfmt multiline wrap"
+    );
+    assert!(
+        !has_normalized_sig(
+            "pub(crate) trait UnitOfWork:\n    crate::log::LogPort + crate::call::CallPort\n{",
+            "pub(crate) trait UnitOfWork: crate::log::LogPort + crate::call::CallPort + crate::main_turn::TurnPort",
+        ),
+        "{V}: UnitOfWork bound check must reject missing TurnPort supertrait"
+    );
 
     // 1. Composition root in src/lib.rs wires sqlite into Store; no production file
     //    publicly exposes ChangeSet, UnitOfWork, sqlite, domain, files, Local, or rusqlite.
@@ -1194,6 +1266,7 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         "Local",
         "rusqlite",
         "CallPort",
+        "TurnPort",
         "transport",
         "host",
     ];
@@ -1206,6 +1279,7 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         "backup",
         "transport",
         "host",
+        "main_turn",
     ];
     for (rel, text) in prod_rs_files() {
         let code = strip_comments_and_strings(&text);
@@ -1252,14 +1326,17 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         "{V}: ChangeSet must only be constructed by domain::decide(), found {ctors:?}"
     );
 
-    // 3. Application layer defines inward port UnitOfWork: LogPort and routes every
-    //    ChangeSet installation through UnitOfWork::commit(&ChangeSet).
+    // 3. Application layer defines inward port UnitOfWork: LogPort + CallPort + TurnPort
+    //    and routes every ChangeSet installation through UnitOfWork::commit(&ChangeSet).
     let app = strip_comments_and_strings(&read_src("src/application.rs"));
     assert!(
-        app.contains("pub(crate) trait UnitOfWork: crate::log::LogPort"),
-        "{V}: application must define inward port UnitOfWork extending LogPort"
+        has_normalized_sig(
+            &app,
+            "pub(crate) trait UnitOfWork: crate::log::LogPort + crate::call::CallPort + crate::main_turn::TurnPort"
+        ),
+        "{V}: application must define inward port UnitOfWork extending LogPort + CallPort + TurnPort"
     );
-    let uow = extract_braced_block(&app, "pub(crate) trait UnitOfWork: crate::log::LogPort")
+    let uow = extract_braced_block(&app, "pub(crate) trait UnitOfWork:")
         .unwrap_or_else(|| panic!("{V}: missing trait UnitOfWork block"));
     assert!(
         has_normalized_sig(
@@ -1354,6 +1431,24 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         );
     }
 
+    let main_turn_code = strip_comments_and_strings(&read_src(MAIN_TURN_FILE));
+    let turn_port = extract_braced_block(&main_turn_code, "pub(crate) trait TurnPort")
+        .unwrap_or_else(|| panic!("{V}: missing trait TurnPort block in {MAIN_TURN_FILE}"));
+    for sig in [
+        "fn load_turn(&self, p: &Principal, owner: &SourceId) -> Result<Turn>;",
+        "fn turn_input(&self, p: &Principal, owner: &SourceId) -> Result<InputRef>;",
+    ] {
+        assert!(
+            has_normalized_sig(turn_port, sig),
+            "{V}: TurnPort missing expected signature: {sig}"
+        );
+    }
+    let turn_sql = strip_comments_and_strings(&read_src(TURN_SQL_FILE));
+    assert!(
+        has_normalized_sig(&turn_sql, "impl TurnPort for Local"),
+        "{V}: {TURN_SQL_FILE} must implement TurnPort for Local"
+    );
+
     let log_sql = strip_comments_and_strings(&read_src("src/log_sql.rs"));
     let (cmd_s, _cmd_e, cmd_body) = extract_fn_span(&log_sql, "fn command(")
         .unwrap_or_else(|| panic!("{V}: missing fn command in src/log_sql.rs"));
@@ -1442,6 +1537,8 @@ pub struct Transmission {
     raw: Vec<u8>,
     outcome: Outcome,
     facts: Option<TransferFacts>,
+    #[cfg(test)]
+    timing: TransferTiming,
 }
 
 pub(crate) struct Dispatch {
@@ -1505,6 +1602,13 @@ pub(crate) struct Dispatch {
             LEGAL_CALL_SAMPLE.replace(
                 "    facts: Option<TransferFacts>,",
                 "    pub facts: Option<TransferFacts>,",
+            ),
+        ),
+        (
+            "pub_timing",
+            LEGAL_CALL_SAMPLE.replace(
+                "    timing: TransferTiming,",
+                "    pub timing: TransferTiming,",
             ),
         ),
         (
@@ -1630,6 +1734,8 @@ fn t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04() {
         "src/log/paging.rs",
         "src/log/sync.rs",
         "src/log/wal.rs",
+        RUNTIME_FILE,
+        MAIN_TURN_FILE,
     ] {
         check_sql_clean(rel);
     }
@@ -2061,6 +2167,9 @@ fn strip_comments_preserve_strings(src: &str) -> String {
                     i += 1;
                 }
             }
+            if depth > 0 {
+                i = len;
+            }
             out.push(' ');
             continue;
         }
@@ -2486,9 +2595,10 @@ fn audit_backup_sql_boundary(raw: &str) -> Result<(), String> {
 #[test]
 fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
     const V: &str = "t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04";
-    // 1. Only the storage adapters (sqlite.rs, log_sql.rs, backup.rs and, from WP05,
-    //    sqlite/call.rs) may touch rusqlite; sqlite/call.rs must reuse the store's
-    //    single writer connection instead of opening its own.
+    // 1. Only the storage adapters (sqlite.rs, log_sql.rs, backup.rs, from WP05
+    //    sqlite/call.rs and from WP06 sqlite/turn.rs) may touch rusqlite; the two
+    //    sub-adapters must reuse the store's single writer connection instead of
+    //    opening their own.
     let forbidden = [
         "rusqlite",
         "Connection::open",
@@ -2509,7 +2619,12 @@ fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
                 CALL_SQL_FILE,
                 "use rusqlite::{Transaction, TransactionBehavior}; let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;"
             ),
+            (
+                TURN_SQL_FILE,
+                "use rusqlite::{Connection, Transaction, params}; fn f(db: &Connection, tx: &Transaction<'_>) { db.prepare_cached(\"SELECT 1\"); tx.execute(\"INSERT INTO turn_events VALUES(1)\", params![]); }"
+            ),
             ("src/call/host.rs", "// rusqlite is reached only through CallPort"),
+            ("src/runtime.rs", "// rusqlite is reached only through the role port"),
         ]))
         .is_empty(),
         "{V}: positive control: storage adapters may use rusqlite on the store connection"
@@ -2550,6 +2665,38 @@ fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
             CALL_SQL_FILE,
             "let db = rusqlite::Connection::open_with_flags(p, f)?;",
         ),
+        // WP06: the Turn adapter has the same writer-only rule, and the new
+        // Runtime, Main owner and step-provider paths stay SQL-free.
+        (
+            "turn_sql_own_connection",
+            TURN_SQL_FILE,
+            "let db = rusqlite::Connection::open(p)?;",
+        ),
+        (
+            "turn_sql_own_flags_connection",
+            TURN_SQL_FILE,
+            "let db = Connection::open_with_flags(p, f)?;",
+        ),
+        (
+            "turn_nested_not_exempt",
+            "src/sqlite/turn/extra.rs",
+            "use rusqlite::Connection;",
+        ),
+        (
+            "runtime_rusqlite",
+            "src/runtime.rs",
+            "use rusqlite::Connection;",
+        ),
+        (
+            "main_owner_rusqlite",
+            "src/main_turn.rs",
+            "use rusqlite::params;",
+        ),
+        (
+            "step_provider_pragma",
+            "src/call/provider/step.rs",
+            "db.pragma_update(None, \"x\", 1)?;",
+        ),
     ];
     for (case, rel, text) in sql_negatives {
         assert!(
@@ -2558,15 +2705,13 @@ fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
         );
     }
     let files = prod_rs_files();
+    // Every allowlisted adapter, sqlite/call.rs (landed in WP05) and sqlite/turn.rs
+    // included, must exist so the allowlist never names a dead path.
     for adapter in SQL_ADAPTERS {
-        // 1A's sqlite/call.rs is optional until it lands; the WP04 adapters must exist
-        // so the allowlist never names a dead path.
-        if adapter != CALL_SQL_FILE {
-            assert!(
-                files.iter().any(|(rel, _)| rel == adapter),
-                "{V}: allowlisted storage adapter {adapter} missing from scan"
-            );
-        }
+        assert!(
+            files.iter().any(|(rel, _)| rel == adapter),
+            "{V}: allowlisted storage adapter {adapter} missing from scan"
+        );
     }
     for required in CALL_CORE_FILES {
         assert!(
@@ -2574,12 +2719,16 @@ fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
             "{V}: SQL scanner must enumerate {required}"
         );
     }
-    assert!(
-        files
-            .iter()
-            .any(|(rel, _)| rel == "src/sqlite/call/recovery.rs"),
-        "{V}: SQL scanner must enumerate src/sqlite/call/recovery.rs"
-    );
+    for required in [
+        "src/sqlite/call/recovery.rs",
+        "src/runtime.rs",
+        "src/main_turn.rs",
+    ] {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: SQL scanner must enumerate {required}"
+        );
+    }
     let violations = sql_violations(&files);
     assert!(
         violations.is_empty(),
@@ -2757,4 +2906,555 @@ fn t01_04_tx_cut_d04_build_infrastructure_policy_none_c_normal_wp04() {
     assert_scanner_catches("use crate::sqlite;", &infra, V);
     check_file_clean("src/domain.rs", &infra, V);
     check_file_clean("src/application.rs", &infra, V);
+}
+
+// ---------------------------------------------------------------------------
+// WP06 L6 Runtime boundary registry and pure static scanners.
+// ---------------------------------------------------------------------------
+
+const RUNTIME_FILE: &str = "src/runtime.rs";
+const MAIN_TURN_FILE: &str = "src/main_turn.rs";
+/// Only top-level crate items/modules Runtime may reference.
+const RUNTIME_ALLOWED_CRATE_ROOTS: &[&str] =
+    &["call", "log", "queue", "types", "Error", "SourceId"];
+/// Only Call-ledger Queue methods Runtime may invoke.
+const RUNTIME_ALLOWED_QUEUE_METHODS: &[&str] = &[
+    "call_snapshot",
+    "prepare_step",
+    "begin_step",
+    "finish_call",
+    "saved_output",
+];
+/// Registered `(file, type)` owners allowed to implement `runtime::Role`.
+const REGISTERED_ROLE_OWNERS: &[(&str, &str)] = &[(MAIN_TURN_FILE, "MainRole")];
+/// Single-writer ownership for WP05/WP06 Turn and Call tables.
+const TABLE_WRITERS: &[(&str, &str)] = &[
+    ("turn_events", TURN_SQL_FILE),
+    ("call_receipts", CALL_SQL_FILE),
+    ("call_refs", CALL_SQL_FILE),
+    ("call_sources", CALL_SQL_FILE),
+];
+
+/// Collects every top-level `crate::<ident>` (and `crate::{a, b}`) segment in `code`.
+fn runtime_crate_roots(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = code[i..].find("crate::") {
+        let abs = i + pos;
+        i = abs + "crate::".len();
+        let left_ok =
+            abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        if !left_ok {
+            continue;
+        }
+        let rest = code[i..].trim_start();
+        if let Some(after_brace) = rest.strip_prefix('{') {
+            if let Some(close) = after_brace.find('}') {
+                for item in after_brace[..close].split(',') {
+                    let seg: String = item
+                        .trim()
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !seg.is_empty() {
+                        out.push(seg);
+                    }
+                }
+            }
+        } else {
+            let seg: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !seg.is_empty() {
+                out.push(seg);
+            }
+        }
+    }
+    out
+}
+
+/// Collects method names invoked on `queue`, any local alias initialized from
+/// `.queue()`, or chained directly after `.queue().`.
+fn find_queue_method_calls(code: &str) -> Vec<String> {
+    let mut receivers = vec!["queue".to_owned()];
+    for stmt in code.split(';') {
+        let norm = normalize_sig(stmt);
+        if let Some((lhs, rhs)) = norm.split_once('=')
+            && rhs.contains(".queue()")
+            && let Some(pos) = lhs.rfind("let ")
+        {
+            let after_let = lhs[pos + 4..].trim_start();
+            let after_mut = after_let.strip_prefix("mut ").unwrap_or(after_let);
+            let ident: String = after_mut
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !ident.is_empty() && !receivers.contains(&ident) {
+                receivers.push(ident);
+            }
+        }
+    }
+    let mut methods = Vec::new();
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = code[i..].find(".queue()") {
+        let abs = i + pos + ".queue()".len();
+        i = abs;
+        let rest = code[abs..].trim_start();
+        if let Some(after_dot) = rest.strip_prefix('.') {
+            let after_dot = after_dot.trim_start();
+            let name: String = after_dot
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let tail = after_dot[name.len()..].trim_start();
+            if !name.is_empty() && (tail.starts_with('(') || tail.starts_with("::<")) {
+                methods.push(name);
+            }
+        }
+    }
+    for recv in &receivers {
+        let mut j = 0;
+        while let Some(pos) = code[j..].find(recv.as_str()) {
+            let abs = j + pos;
+            let end = abs + recv.len();
+            j = end;
+            let left_ok = abs == 0
+                || !(bytes[abs - 1].is_ascii_alphanumeric()
+                    || bytes[abs - 1] == b'_'
+                    || bytes[abs - 1] == b'.');
+            let right_ok =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if !left_ok || !right_ok {
+                continue;
+            }
+            let rest = code[end..].trim_start();
+            if let Some(after_dot) = rest.strip_prefix('.') {
+                let after_dot = after_dot.trim_start();
+                let name: String = after_dot
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                let tail = after_dot[name.len()..].trim_start();
+                if !name.is_empty() && (tail.starts_with('(') || tail.starts_with("::<")) {
+                    methods.push(name);
+                }
+            }
+        }
+    }
+    methods
+}
+
+/// Finds all `(rel_path, target_type)` pairs implementing trait `Role` across `files`.
+fn role_trait_impls(files: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (rel, text) in files {
+        let code = strip_comments_and_strings(text);
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while let Some(pos) = code[i..].find("impl") {
+            let abs = i + pos;
+            i = abs + 4;
+            let left_ok =
+                abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+            let right_ok = code[abs + 4..].starts_with(|c: char| c.is_whitespace() || c == '<');
+            if !left_ok || !right_ok {
+                continue;
+            }
+            let Some(open) = code[abs..].find(['{', ';']) else {
+                continue;
+            };
+            let header = normalize_sig(&code[abs..abs + open]);
+            let Some((lhs, rhs)) = header.rsplit_once(" for ") else {
+                continue;
+            };
+            let trait_tok = lhs.split_whitespace().last().unwrap_or("");
+            let trait_path = trait_tok.split('<').next().unwrap_or("");
+            let trait_name = trait_path.rsplit("::").next().unwrap_or(trait_path);
+            if trait_name == "Role" {
+                let target = rhs.split(['<', ' ']).next().unwrap_or("");
+                let target = target.rsplit("::").next().unwrap_or(target);
+                out.push((rel.clone(), target.to_owned()));
+            }
+        }
+    }
+    out
+}
+
+fn sql_mutates_table(upper_norm: &str, table_upper: &str) -> bool {
+    let has_target = |prefix: &str| {
+        let mut start = 0;
+        while let Some(pos) = upper_norm[start..].find(prefix) {
+            let after = &upper_norm[start + pos + prefix.len()..];
+            if matches!(after.chars().next(), None | Some(' ' | '(' | ';')) {
+                return true;
+            }
+            start += pos + 1;
+        }
+        false
+    };
+    if has_target(&format!("INTO {table_upper}"))
+        && (upper_norm.contains("INSERT ") || upper_norm.contains("REPLACE "))
+    {
+        return true;
+    }
+    if has_target(&format!("UPDATE {table_upper}"))
+        || has_target(&format!("DELETE FROM {table_upper}"))
+    {
+        return true;
+    }
+    if upper_norm.contains("UPDATE OR ") {
+        for policy in ["ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK"] {
+            if has_target(&format!("UPDATE OR {policy} {table_upper}")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Audits single-writer ownership of `turn_events` and `call_{receipts,refs,sources}`.
+/// Read-only `SELECT` queries across adapters are permitted; mutating SQL outside
+/// the owning adapter is rejected.
+fn table_write_violations(files: &[(String, String)]) -> Result<(), String> {
+    let mut seen_owner_writes = vec![false; TABLE_WRITERS.len()];
+    let mut violations = Vec::new();
+    for (rel, text) in files {
+        let preserved = strip_comments_preserve_strings(text);
+        for lit in extract_string_literals(&preserved) {
+            let upper_norm = lit
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_uppercase();
+            for (idx, (table, owner)) in TABLE_WRITERS.iter().enumerate() {
+                if sql_mutates_table(&upper_norm, &table.to_uppercase()) {
+                    if rel == owner {
+                        seen_owner_writes[idx] = true;
+                    } else {
+                        violations.push(format!("{rel} mutates {table} (owner: {owner})"));
+                    }
+                }
+            }
+        }
+    }
+    if !violations.is_empty() {
+        return Err(format!("single-writer table violations: {violations:?}"));
+    }
+    for (idx, (table, owner)) in TABLE_WRITERS.iter().enumerate() {
+        if !seen_owner_writes[idx] {
+            return Err(format!(
+                "expected owning adapter {owner} to contain mutating SQL for {table}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Audits the WP06 L6 Runtime boundary over `(runtime_raw, all_files)`.
+fn audit_runtime_boundary(runtime_raw: &str, files: &[(String, String)]) -> Result<(), String> {
+    const RUNTIME_FORBIDDEN: &[&str] = &[
+        // Main policy / Turn owner
+        "main_turn",
+        "MainRole",
+        "TurnPort",
+        "main_accept",
+        "main_claim",
+        "guide_turn",
+        "cancel_turn",
+        "renew_turn",
+        "turn_events",
+        // Scheduler / higher semantic modules
+        "scheduler",
+        "planner",
+        "conscious",
+        "notification",
+        "approval",
+        "super::",
+        // Direct storage / filesystem / Queue construction
+        "rusqlite",
+        "UnitOfWork",
+        "CallPort",
+        "LogPort",
+        "std::fs",
+        "OpenOptions",
+        "File::",
+        "Queue::",
+    ];
+    const RUNTIME_FORBIDDEN_IDENTS: &[&str] = &["Store", "Handle", "Op"];
+
+    let code = strip_comments_and_strings(runtime_raw);
+    // 1. No forbidden Main, scheduler, higher semantic, or storage imports/tokens.
+    for root in runtime_crate_roots(&code) {
+        if !RUNTIME_ALLOWED_CRATE_ROOTS.contains(&root.as_str()) {
+            return Err(format!(
+                "{RUNTIME_FILE} references unauthorized crate::{root}"
+            ));
+        }
+    }
+    let mut hits = find_forbidden(&code, RUNTIME_FORBIDDEN);
+    hits.extend(find_forbidden_idents(&code, RUNTIME_FORBIDDEN_IDENTS));
+    if !hits.is_empty() {
+        return Err(format!("{RUNTIME_FILE} forbidden tokens: {hits:?}"));
+    }
+
+    // 2. Runtime reaches Queue only through Call-ledger methods.
+    let q_calls = find_queue_method_calls(&code);
+    if q_calls.is_empty() {
+        return Err(format!("{RUNTIME_FILE} made no recognized Queue calls"));
+    }
+    let bad_q: Vec<&String> = q_calls
+        .iter()
+        .filter(|m| !RUNTIME_ALLOWED_QUEUE_METHODS.contains(&m.as_str()))
+        .collect();
+    if !bad_q.is_empty() {
+        return Err(format!(
+            "{RUNTIME_FILE} calls non-Call-ledger Queue methods: {bad_q:?}"
+        ));
+    }
+
+    // 3. Runtime holds no durable state of its own; Role stays crate-private.
+    let rt_body = extract_braced_block(&code, "pub struct Runtime<'a>")
+        .ok_or_else(|| format!("missing pub struct Runtime<'a> in {RUNTIME_FILE}"))?;
+    let rt_fields: Vec<String> = rt_body
+        .split(',')
+        .map(normalize_sig)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if rt_fields != ["pub(crate) role: Box<dyn Role + 'a>"] {
+        return Err(format!(
+            "Runtime must hold only `pub(crate) role: Box<dyn Role + 'a>`, found {rt_fields:?}"
+        ));
+    }
+    if !has_normalized_sig(&code, "pub(crate) trait Role")
+        || has_normalized_sig(&code, "pub trait Role")
+    {
+        return Err(format!("{RUNTIME_FILE} must keep `pub(crate) trait Role`"));
+    }
+
+    // 4. `Role` is implemented only by registered owners.
+    let impls = role_trait_impls(files);
+    for (rel, ty) in &impls {
+        if !REGISTERED_ROLE_OWNERS
+            .iter()
+            .any(|(f, t)| rel == f && ty == t)
+        {
+            return Err(format!(
+                "unregistered Role impl `{ty}` in {rel}; registered: {REGISTERED_ROLE_OWNERS:?}"
+            ));
+        }
+    }
+    for (owner_file, owner_ty) in REGISTERED_ROLE_OWNERS {
+        if !impls.iter().any(|(f, t)| f == owner_file && t == owner_ty) {
+            return Err(format!(
+                "missing registered Role impl `{owner_ty}` in {owner_file}"
+            ));
+        }
+    }
+
+    // 5. Turn and Call rows are written only by their single storage adapter.
+    table_write_violations(files)?;
+    Ok(())
+}
+
+#[test]
+fn t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06() {
+    const V: &str = "t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06";
+
+    // Positive control: legal Runtime + registered MainRole + single-writer adapters
+    // (including cross-adapter SELECT reads, which are permitted).
+    const LEGAL_RUNTIME: &str = r#"
+use crate::call::{Budget, CallSlot, RequestPlan};
+use crate::log::Span;
+use crate::queue::Queue;
+use crate::types::{Result, digest};
+use crate::{Error, SourceId};
+
+pub(crate) trait Role {
+    fn queue(&self) -> &Queue;
+    fn token(&self) -> &str;
+}
+
+pub struct Runtime<'a> {
+    pub(crate) role: Box<dyn Role + 'a>,
+}
+
+impl Runtime<'_> {
+    fn run(&self, token: &str, plan: RequestPlan, slot: &CallSlot) -> Result<()> {
+        let queue = self.role.queue();
+        let _ = queue.call_snapshot(token, slot)?;
+        let _ = queue.prepare_step(token, "p", plan.clone());
+        let _ = queue.begin_step(token, "b", plan, "c")?;
+        let _ = queue.finish_call(token, "f", todo!())?;
+        let _ = self.role.queue().saved_output(self.role.token(), slot)?;
+        Ok(())
+    }
+}
+"#;
+    const LEGAL_MAIN_TURN: &str =
+        "impl Role for MainRole<'_> { fn queue(&self) -> &Queue { self.queue } }";
+    const LEGAL_TURN_SQL: &str = r#"
+fn f(tx: &Transaction<'_>) {
+    tx.execute("INSERT INTO turn_events(tx_seq,owner) VALUES(?1,?2)", []);
+    let _ = "SELECT 1 FROM call_receipts WHERE source_id=?1";
+}
+"#;
+    const LEGAL_CALL_SQL: &str = r#"
+fn f(tx: &Transaction<'_>) {
+    let _ = "SELECT 1 FROM turn_events WHERE owner=?1";
+    tx.execute("INSERT INTO call_receipts(tx_seq) VALUES(?1)", []);
+    tx.execute("INSERT INTO call_refs(tx_seq) VALUES(?1)", []);
+    tx.execute("INSERT INTO call_sources(tx_seq) VALUES(?1)", []);
+}
+"#;
+    let audit = |rt: &str, extra: &[(&str, &str)]| {
+        let mut files = vec![
+            (RUNTIME_FILE.to_owned(), rt.to_owned()),
+            (MAIN_TURN_FILE.to_owned(), LEGAL_MAIN_TURN.to_owned()),
+            (TURN_SQL_FILE.to_owned(), LEGAL_TURN_SQL.to_owned()),
+            (CALL_SQL_FILE.to_owned(), LEGAL_CALL_SQL.to_owned()),
+        ];
+        for (rel, text) in extra {
+            if let Some(slot) = files.iter_mut().find(|(r, _)| r == rel) {
+                slot.1 = (*text).to_owned();
+            } else {
+                files.push(((*rel).to_owned(), (*text).to_owned()));
+            }
+        }
+        audit_runtime_boundary(rt, &files)
+    };
+    audit(LEGAL_RUNTIME, &[])
+        .unwrap_or_else(|e| panic!("{V}: positive Runtime boundary control must pass: {e}"));
+
+    // Single-factor negative controls inside src/runtime.rs.
+    let runtime_negatives = [
+        (
+            "imports_main_turn",
+            format!("use crate::main_turn::Turn;\n{LEGAL_RUNTIME}"),
+        ),
+        (
+            "imports_scheduler",
+            format!("use crate::scheduler::Plan;\n{LEGAL_RUNTIME}"),
+        ),
+        (
+            "imports_semantic_module",
+            format!("use crate::memory::Recall;\n{LEGAL_RUNTIME}"),
+        ),
+        (
+            "imports_sqlite",
+            format!("use crate::sqlite::Local;\n{LEGAL_RUNTIME}"),
+        ),
+        (
+            "uses_super_bypass",
+            format!("use super::main_turn;\n{LEGAL_RUNTIME}"),
+        ),
+        (
+            "uses_std_fs",
+            LEGAL_RUNTIME.replace("Ok(())", "let _ = std::fs::read(\"x\"); Ok(())"),
+        ),
+        (
+            "calls_queue_main_accept",
+            LEGAL_RUNTIME.replace(
+                "let _ = queue.call_snapshot(token, slot)?;",
+                "let _ = queue.main_accept(token, \"k\", \"t\")?;",
+            ),
+        ),
+        (
+            "calls_queue_via_alias",
+            LEGAL_RUNTIME.replace(
+                "let queue = self.role.queue();",
+                "let queue = self.role.queue();\n        let q = self.role.queue();\n        let _ = q.submit(token);",
+            ),
+        ),
+        (
+            "calls_chained_queue_submit",
+            LEGAL_RUNTIME.replace(
+                "saved_output(self.role.token(), slot)",
+                "submit(self.role.token())",
+            ),
+        ),
+        (
+            "opens_queue_directly",
+            LEGAL_RUNTIME.replace("Ok(())", "let _ = Queue::open(todo!(), todo!()); Ok(())"),
+        ),
+        (
+            "adds_durable_state_field",
+            LEGAL_RUNTIME.replace(
+                "pub(crate) role: Box<dyn Role + 'a>,",
+                "pub(crate) role: Box<dyn Role + 'a>,\n    history: Vec<String>,",
+            ),
+        ),
+        (
+            "pub_trait_role",
+            LEGAL_RUNTIME.replace("pub(crate) trait Role", "pub trait Role"),
+        ),
+        (
+            "mentions_store_handle",
+            LEGAL_RUNTIME.replace("Ok(())", "let _s: Option<&Store> = None; Ok(())"),
+        ),
+    ];
+    for (case, sample) in &runtime_negatives {
+        assert_ne!(
+            sample.as_str(),
+            LEGAL_RUNTIME,
+            "{V}: negative {case} must mutate LEGAL_RUNTIME"
+        );
+        assert!(
+            audit(sample.as_str(), &[]).is_err(),
+            "{V}: Runtime boundary negative control {case} must be rejected"
+        );
+    }
+
+    // Single-factor cross-file negative controls: Role ownership and single-writer tables.
+    let cross_file_negatives = [
+        (
+            "unregistered_role_impl_other_file",
+            "src/queue.rs",
+            "impl crate::runtime::Role for RogueRole { fn queue(&self) -> &Queue { todo!() } }",
+        ),
+        (
+            "unregistered_role_impl_in_main_turn",
+            MAIN_TURN_FILE,
+            "impl Role for MainRole<'_> {} impl Role for ShadowRole {}",
+        ),
+        (
+            "call_adapter_writes_turn_events",
+            CALL_SQL_FILE,
+            "fn f(tx: &Transaction<'_>) { tx.execute(\"INSERT INTO turn_events(tx_seq) VALUES(1)\", []); tx.execute(\"INSERT INTO call_receipts(tx_seq) VALUES(1)\", []); tx.execute(\"INSERT INTO call_refs(tx_seq) VALUES(1)\", []); tx.execute(\"INSERT INTO call_sources(tx_seq) VALUES(1)\", []); }",
+        ),
+        (
+            "turn_adapter_writes_call_receipts",
+            TURN_SQL_FILE,
+            "fn f(tx: &Transaction<'_>) { tx.execute(\"INSERT INTO turn_events(tx_seq) VALUES(1)\", []); tx.execute(\"UPDATE call_receipts SET action='x'\", []); }",
+        ),
+        (
+            "sqlite_writes_call_refs",
+            "src/sqlite.rs",
+            "fn f(tx: &Transaction<'_>) { tx.execute(\"DELETE FROM call_refs WHERE tx_seq=1\", []); }",
+        ),
+        (
+            "backup_writes_call_sources",
+            "src/backup.rs",
+            "fn f(tx: &Transaction<'_>) { tx.execute(\"REPLACE INTO call_sources(tx_seq) VALUES(1)\", []); }",
+        ),
+    ];
+    for (case, rel, text) in cross_file_negatives {
+        assert!(
+            audit(LEGAL_RUNTIME, &[(rel, text)]).is_err(),
+            "{V}: Runtime boundary negative control {case} must be rejected"
+        );
+    }
+
+    // Audit the real production source tree.
+    let files = prod_rs_files();
+    for required in [RUNTIME_FILE, MAIN_TURN_FILE, TURN_SQL_FILE, CALL_SQL_FILE] {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: scanner must enumerate {required}"
+        );
+    }
+    audit_runtime_boundary(&read_src(RUNTIME_FILE), &files)
+        .unwrap_or_else(|e| panic!("{V}: real crate violated WP06 L6 Runtime boundary: {e}"));
 }

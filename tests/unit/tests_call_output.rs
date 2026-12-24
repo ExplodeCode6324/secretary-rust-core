@@ -402,6 +402,7 @@ fn create_fx(port: u16) -> Fx {
         timeout_ms: 10_000,
         retry_limit: 1,
         backoff_ms: 10,
+        step: None,
     };
     drop(store);
     Fx {
@@ -577,6 +578,7 @@ fn create_fx_transitive(port: u16) -> (Fx, SourceId) {
         timeout_ms: 10_000,
         retry_limit: 1,
         backoff_ms: 10,
+        step: None,
     };
     drop(store);
     (

@@ -1,6 +1,8 @@
 //! SQLite installation and reads. Single-threaded by construction: a host
 //! owns one connection and there is no SQL or CAS capability on a handle.
 mod call;
+mod turn;
+pub(crate) use turn::verify_turns;
 #[path = "log_sql.rs"]
 mod log_sql;
 use crate::application::{Store, UnitOfWork};
@@ -396,7 +398,8 @@ impl Local {
         crate::stage!("after_receipt_write");
         Ok(Receipt {
             subjects: vec![source.clone()],
-            followups: [],
+            followups: vec![],
+            result: None,
             outcome: ReceiptOutcome::Committed,
             command_id: key.as_str().to_owned(),
             principal: actor.0.clone(),
@@ -595,7 +598,8 @@ impl UnitOfWork for Local {
             |r| {
                 let receipt = Receipt {
                     subjects: Vec::new(),
-                    followups: [],
+                    followups: vec![],
+                    result: None,
                     outcome: ReceiptOutcome::Committed,
                     command_id: key.as_str().to_owned(),
                     principal: actor.0.clone(),
@@ -629,6 +633,7 @@ impl UnitOfWork for Local {
         if receipt.subjects.first() != Some(&receipt.source_id) {
             return Err(Error::Domain);
         }
+        self.receipt_locators(&mut receipt, &args)?;
         crate::trace::resolved(&receipt);
         Ok(Some(receipt))
     }

@@ -329,6 +329,7 @@ fn domain(port: u16) -> Fx {
         timeout_ms: 10_000,
         retry_limit: 1,
         backoff_ms: 10,
+        step: None,
     };
     drop(store);
     Fx {

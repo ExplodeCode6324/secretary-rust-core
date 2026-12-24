@@ -4,11 +4,15 @@ use super::provider::{CatalogError, TransportFailure};
 use super::{
     Dispatch, Endpoint, Outcome, SendPermit, TransferFacts, Transmission, now_ms, provider,
 };
+#[cfg(test)]
+use super::{Metric, TransferTiming};
 use crate::types::digest;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
 use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 use ureq::http::HeaderValue;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -241,6 +245,8 @@ struct Body<'a> {
     active: &'a dyn Fn() -> bool,
     bytes: &'a [u8],
     outbound: &'a mut bool,
+    #[cfg(test)]
+    outbound_at: &'a mut Option<Instant>,
 }
 
 impl Body<'_> {
@@ -261,9 +267,26 @@ impl Read for Body<'_> {
         }
         if self.bytes.len() == self.dispatch.wire.len() {
             *self.outbound = true;
+            #[cfg(test)]
+            {
+                *self.outbound_at = Some(Instant::now());
+            }
             crate::observe!("call_outbound");
         }
         self.bytes.read(buf)
+    }
+}
+
+#[cfg(test)]
+fn elapsed_metric(start: Option<Instant>, at: Option<Instant>) -> Metric {
+    match (start, at) {
+        (Some(s), Some(t)) => Metric::Known(
+            t.saturating_duration_since(s)
+                .as_micros()
+                .try_into()
+                .unwrap_or(u64::MAX),
+        ),
+        _ => Metric::Unknown,
     }
 }
 
@@ -272,8 +295,16 @@ impl SendPermit {
         let mut raw = Vec::new();
         let mut event_stream = false;
         let mut facts = TransferFacts::default();
+        #[cfg(test)]
+        let mut timing = TransferTiming::default();
         let mut outcome = self
-            .transfer(&mut raw, &mut event_stream, &mut facts)
+            .transfer(
+                &mut raw,
+                &mut event_stream,
+                &mut facts,
+                #[cfg(test)]
+                &mut timing,
+            )
             .unwrap_or(Outcome::Uncertain);
         if !safe_response(&raw, event_stream, &self.credential) {
             raw = Vec::new();
@@ -288,6 +319,8 @@ impl SendPermit {
             },
             outcome,
             facts: Some(facts),
+            #[cfg(test)]
+            timing,
         }
     }
 
@@ -296,34 +329,42 @@ impl SendPermit {
         raw: &mut Vec<u8>,
         event_stream: &mut bool,
         facts: &mut TransferFacts,
+        #[cfg(test)] timing: &mut TransferTiming,
     ) -> Option<Outcome> {
         let d = &self.dispatch;
-        let mut body = Body {
-            dispatch: d,
-            active: &self.active,
-            bytes: &d.wire,
-            outbound: &mut facts.outbound,
-        };
-        if d.wire.is_empty() || digest(&d.wire) != d.wire_digest || !body.ready() {
-            return None;
-        }
-        let (agent, auth) = client(d.endpoint, &self.credential)?;
-        let base = match d.endpoint {
-            Endpoint::OpenCode => provider::BASE.to_owned(),
-            #[cfg(test)]
-            Endpoint::Loopback(port) => {
-                format!("http://127.0.0.1:{port}/inference/openai/v1")
+        #[cfg(test)]
+        let mut outbound_at = None;
+        let (mut response, body_done) = {
+            let mut body = Body {
+                dispatch: d,
+                active: &self.active,
+                bytes: &d.wire,
+                outbound: &mut facts.outbound,
+                #[cfg(test)]
+                outbound_at: &mut outbound_at,
+            };
+            if d.wire.is_empty() || digest(&d.wire) != d.wire_digest || !body.ready() {
+                return None;
             }
+            let (agent, auth) = client(d.endpoint, &self.credential)?;
+            let base = match d.endpoint {
+                Endpoint::OpenCode => provider::BASE.to_owned(),
+                #[cfg(test)]
+                Endpoint::Loopback(port) => {
+                    format!("http://127.0.0.1:{port}/inference/openai/v1")
+                }
+            };
+            let response = agent
+                .post(format!("{base}/chat/completions"))
+                .header("Authorization", auth)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .header("Accept-Encoding", "identity")
+                .header("Content-Length", d.wire.len().to_string())
+                .send(ureq::SendBody::from_reader(&mut body))
+                .ok()?;
+            (response, body.bytes.is_empty())
         };
-        let mut response = agent
-            .post(format!("{base}/chat/completions"))
-            .header("Authorization", auth)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .header("Accept-Encoding", "identity")
-            .header("Content-Length", d.wire.len().to_string())
-            .send(ureq::SendBody::from_reader(&mut body))
-            .ok()?;
         let status = response.status().as_u16();
         if status != 200 {
             let read = response
@@ -332,6 +373,10 @@ impl SendPermit {
                 .take(MAX_BODY as u64 + 1)
                 .read_to_end(raw);
             facts.first_byte = !raw.is_empty();
+            #[cfg(test)]
+            if facts.first_byte {
+                timing.first_byte_us = elapsed_metric(outbound_at, Some(Instant::now()));
+            }
             read.ok()?;
             if raw.len() > MAX_BODY {
                 return None;
@@ -351,7 +396,7 @@ impl SendPermit {
             .next()?
             .trim()
             .eq_ignore_ascii_case("text/event-stream")
-            || !body.bytes.is_empty()
+            || !body_done
         {
             return None;
         }
@@ -360,12 +405,23 @@ impl SendPermit {
         let mut first = [0u8];
         reader.read_exact(&mut first).ok()?;
         facts.first_byte = true;
+        #[cfg(test)]
+        {
+            timing.first_byte_us = elapsed_metric(outbound_at, Some(Instant::now()));
+        }
         crate::observe!("call_first_byte");
         let mut stream = provider::Stream::default();
         let result = events(first.as_slice().chain(reader), raw, |data| {
             stream.event(data).ok()
         });
         stream.report(facts);
+        #[cfg(test)]
+        {
+            let (first_frame_at, first_visible_at, complete_at) = stream.timestamps();
+            timing.first_frame_us = elapsed_metric(outbound_at, first_frame_at);
+            timing.first_visible_us = elapsed_metric(outbound_at, first_visible_at);
+            timing.complete_us = elapsed_metric(outbound_at, complete_at);
+        }
         result?;
         Some(stream.finish())
     }

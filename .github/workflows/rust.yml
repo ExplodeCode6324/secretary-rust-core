@@ -31,7 +31,7 @@ jobs:
                       tests/unit/tests_call_catalog.rs tests/unit/tests_call_live.rs \
                       tests/unit/tests_call_backup.rs tests/unit/tests_call_budget.rs \
                       tests/unit/tests_call_output.rs tests/unit/call_controlled/recovery.rs \
-                      tests/unit/call_controlled/system.rs \
+                      tests/unit/call_controlled/system.rs tests/unit/tests_wp06.rs \
                       tests/correlation.rs tests/pagination.rs tests/reader_health.rs; do
             test -s "$file" || { echo "Missing $file"; exit 1; }
           done
@@ -43,19 +43,90 @@ jobs:
             }
           done
           for module in tests_rotation::rotation_windows tests_call::recover tests_call::recovery \
-                        tests_call::system tests_call_output::tests_lockloss; do
+                        tests_call::system tests_call_output::tests_lockloss \
+                        tests_wp06::control tests_wp06::versions tests_wp06::storage \
+                        tests_wp06::recovery tests_wp06::admission tests_wp06::live tests_wp06::fields \
+                        tests_wp06::text_trial tests_wp06::text_admission tests_wp06::text_controls \
+                        tests_wp06::text_bind tests_wp06::text_paging tests_wp06::text_fault \
+                        tests_wp06::text_d02 tests_wp06::text_d03 tests_wp06::text_write \
+                        tests_wp06::text_continuity tests_wp06::text_roles tests_wp06::text_replay \
+                        tests_wp06::text_review tests_wp06::text_unknown tests_wp06::text_state \
+                        tests_wp06::text_promise tests_wp06::text_diagnostics tests_wp06::text_contract \
+                        tests_wp06::text_prefix; do
             grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
               echo "No tests registered for $module"
               exit 1
             }
           done
-          # List only. Both K1 entry points are manual. The loopback rehearsal runs in CI.
+          # Only list manual entries. Loopback rehearsals run in CI.
           live=tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05
           offline=tests_call_live::t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05
           rehearsal=tests_call_live::t02_02_send_save_cut_a01_save_rehearsal_after_save_c_normal_wp05
-          grep -Fxq "$rehearsal: test" "$RUNNER_TEMP/lib-tests"
+          v2=tests_wp06::versions::v1_storage_v2_fixture_refused_zero_change_c_normal_wp06
+          a51=tests_wp06::live::t02_05_tool_group_order_a51_advance_live_read_none_l_normal_wp06
+          a51_rehearsal=tests_wp06::live::t02_05_tool_group_order_a51_advance_rehearsal_read_none_c_normal_wp06
+          d01=tests_wp06::text_trial::m1_01_recall_d01_main_accept_correction_cold_restart
+          d02=tests_wp06::text_d02::m1_02_capacity_d02_park_replan
+          d03=tests_wp06::text_d03::m1_03_notice_d03_publish_recover
+          a43=tests_wp06::text_promise::a43_first_commitment_approval_live_l_normal_wp06
+          a46=tests_wp06::text_promise::a46_existing_commitment_report_live_l_normal_wp06
+          a13_clock=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_clock_none_l_normal_wp06
+          a13_revision=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_revision_none_l_normal_wp06
+          a13_crop=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_crop_none_l_normal_wp06
+          a13_view=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_view_none_l_normal_wp06
+          a13_tool_permutation=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_tool_permutation_none_l_normal_wp06
+          a13_two_groups=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_two_groups_none_l_normal_wp06
+          a14_history_label=tests_wp06::text_prefix::t02_14_trusted_position_a14_inspect_live_history_label_none_l_normal_wp06
+          boundary=tests_static::t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06
+          for required in "$boundary" "$rehearsal" "$a51_rehearsal" "$live" "$offline" "$v2" "$a51" \
+                          "${d01}_c_normal_wp06" "${d01}_c_fixture_wp06" \
+                          "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" \
+                          "${d02}_c_normal_wp06" "${d02}_c_fixture_wp06" \
+                          "${d02}_l_normal_wp06" "${d02}_l_fixture_wp06" \
+                          "${d03}_c_normal_wp06" "${d03}_c_fixture_wp06" \
+                          "${d03}_l_normal_wp06" "${d03}_l_fixture_wp06" \
+                          "$a43" tests_wp06::text_promise::a43_first_commitment_strict_approved_c_normal_wp06 \
+                          "$a46" tests_wp06::text_promise::a46_existing_commitment_report_c_normal_wp06 \
+                          "$a13_clock" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_clock_none_c_normal_wp06 \
+                          "$a13_revision" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_revision_none_c_normal_wp06 \
+                          "$a13_crop" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_crop_none_c_normal_wp06 \
+                          "$a13_view" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_view_none_c_normal_wp06 \
+                          "$a13_tool_permutation" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_tool_permutation_none_c_normal_wp06 \
+                          "$a13_two_groups" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_two_groups_none_c_normal_wp06 \
+                          "$a14_history_label" tests_wp06::text_prefix::t02_14_trusted_position_a14_inspect_history_label_none_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_missing_model_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_mismatched_model_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_bad_parse_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_reasoning_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_evidence_io_halts_b_c_normal_wp06 \
+                          tests_wp06::text_continuity::revision_d1_expire_renew_prepared_exits_retire_only_on_saved_c_normal_wp06 \
+                          tests_wp06::text_continuity::revision_d1_park_unpark_prepared_exits_begin_retire_only_on_saved_c_normal_wp06 \
+                          tests_wp06::text_d03::revision_d5_default_natural_counterexamples_refused_c_normal_wp06 \
+                          tests_wp06::text_d03::revision_d5_strict_natural_approval_once_and_denial_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_corrupt_saved_finish_proof_session_domain_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_non_saved_terminal_no_retirement_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_saved_retires_exactly_once_across_reopen_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_turn_end_cancel_no_retirement_follow_on_c_normal_wp06 \
+                          tests_wp06::text_promise::revision_d4_invalid_receipt_correction_bounded_by_allowance_c_normal_wp06 \
+                          tests_wp06::text_promise::revision_d4_invalid_receipt_resume_publishes_whole_receipt_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_insufficient_allowance_no_free_retry_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_replanned_unsent_cancel_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_request_shrink_replan_formal_answer_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_window_growth_replan_formal_answer_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_f1_late_stream_after_abandon_no_retirement_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_f1_lookup_saved_review_proof_corruption_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_f1_lookup_stream_saved_retires_once_and_resumes_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_14_trusted_position_a14_probe_gate_mismatched_model_fails_c_normal_wp06; do
+            grep -Fxq "$required: test" "$RUNNER_TEMP/lib-tests"
+          done
           cargo test --locked --lib -- --ignored --list > "$RUNNER_TEMP/lib-ignored"
-          printf '%s: test\n' "$live" "$offline" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
+          printf '%s: test\n' "$live" "$offline" "$v2" "$a51" \
+            "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" \
+            "${d02}_l_normal_wp06" "${d02}_l_fixture_wp06" \
+            "${d03}_l_normal_wp06" "${d03}_l_fixture_wp06" \
+            "$a43" "$a46" "$a13_clock" \
+            "$a13_revision" "$a13_crop" "$a13_view" \
+            "$a13_tool_permutation" "$a13_two_groups" "$a14_history_label" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
           grep ': test$' "$RUNNER_TEMP/lib-ignored" | LC_ALL=C sort > "$RUNNER_TEMP/actual-ignored"
           diff -u "$RUNNER_TEMP/expected-ignored" "$RUNNER_TEMP/actual-ignored"
           for file in tests/*.rs; do
@@ -68,11 +139,14 @@ jobs:
           done
       - name: Reopen before other system paths
         run: |
-          cargo test --locked --lib -- tests:: _a22_ _a20_ _a14_ _b01_ \
+          # Scope the WP04 reopen filters so a later package can reuse the same case IDs.
+          cargo test --locked --lib -- tests:: tests_store::t01_05_commit_unknown_a20_ \
+            tests_withdraw::t01_02_intent_route_target_rev_a14_ tests_log::t06_01_utf8_offsets_b01_ \
             --skip tests_pressure:: --skip tests_lockloss::
       - name: Remaining tests except the two exclusive groups
         run: |
-          cargo test --locked --lib -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
+          cargo test --locked --lib -- --skip tests:: --skip tests_store::t01_05_commit_unknown_a20_ \
+            --skip tests_withdraw::t01_02_intent_route_target_rev_a14_ --skip tests_log::t06_01_utf8_offsets_b01_ \
             --skip tests_pressure:: --skip tests_lockloss::
           cargo test --locked --test '*'
           cargo test --locked --doc

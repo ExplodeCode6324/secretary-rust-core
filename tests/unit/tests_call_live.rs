@@ -515,6 +515,7 @@ fn build_plan(s: &Sources, limits: ModelLimits) -> RequestPlan {
         timeout_ms: TIMEOUT_MS,
         retry_limit: 0,
         backoff_ms: 10,
+        step: None,
     }
 }
 
@@ -2333,6 +2334,7 @@ fn controlled_u(l: &Ledger) {
             timeout_ms: 1_000,
             retry_limit: 0,
             backoff_ms: 10,
+            step: None,
         };
         let q = Queue::open(&dir, Config::default()).map_err(err("Queue::open"))?;
         q.prepare_call(&creds.p, "wp05-u-prepare", plan.clone())

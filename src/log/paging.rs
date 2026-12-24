@@ -60,7 +60,7 @@ impl View {
         ))
     }
 
-    pub(super) fn sign(&self, purpose: &str, data: &impl Serialize) -> Result<String> {
+    pub(crate) fn sign(&self, purpose: &str, data: &impl Serialize) -> Result<String> {
         let bytes = serde_json::to_vec(data).map_err(|_| Error::Invalid)?;
         let tag = self
             .mac(purpose, &bytes, self.subject())?
@@ -89,7 +89,7 @@ impl View {
         Ok(bytes)
     }
 
-    pub(super) fn parse<T: DeserializeOwned + Serialize>(
+    pub(crate) fn parse<T: DeserializeOwned + Serialize>(
         &self,
         purpose: &str,
         s: &str,

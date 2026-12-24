@@ -18,9 +18,13 @@
 //! (withdrawal terminal, `set_read_if` has no command receipt), a18 `after_followup`
 //! (no followup consumer).
 //!
+//! WP06 S1 / cases E17 retargets the storage constants to v3 (3/3/1/3,
+//! user_version 3); a real v2 domain refused by the v3 binary is owned by the
+//! WP06 tests (V1), not here.
+//!
 //! WP05 T01-10 / cases E15 (storage v2). The single writable combination is
 //! (schema_version, writer_floor, object_version, checkpoint_version, SQLite
-//! user_version) = `V2`. Former literal `1` controls now use the v2 constants
+//! user_version) = `V3`. Former literal `1` controls now use the current constants
 //! and former `2` counterexamples use `supported + 1`, one field at a time.
 //! `e15` rows add re-signed single-variable counterexamples, mixed v1/v2
 //! combinations and a v1 marker that only `Store::inspect` may decode. The
@@ -66,22 +70,22 @@ const OPENED: &str = "opened";
 const ACTIVE: &str = "active";
 const DB: &str = "core.sqlite3";
 const T_LEN: usize = 600;
-/// WP05 single writable storage format (plan, cases E15).
-const SCHEMA: u32 = 2;
-const FLOOR: u32 = 2;
+/// WP06 single writable storage format v3 (plan S1, cases E17), replacing the
+/// WP05 v2 values (cases E15).
+const SCHEMA: u32 = 3;
+const FLOOR: u32 = 3;
 const OBJECT: u32 = 1;
-const CHECKPOINT: u32 = 2;
-const USER_VERSION: u32 = 2;
-const V2: [u32; 4] = [SCHEMA, FLOOR, OBJECT, CHECKPOINT];
+const CHECKPOINT: u32 = 3;
+const USER_VERSION: u32 = 3;
+const V3: [u32; 4] = [SCHEMA, FLOOR, OBJECT, CHECKPOINT];
 const MARKER_VERSIONS: [&str; 4] = [
     "schema_version",
     "writer_floor",
     "object_version",
     "checkpoint_version",
 ];
-/// A floor one below the v2 writer with every other field at v2. E15 freezes a
-/// single writable combination, so it is refused. WP04-A a04 instead says only
-/// a floor above the writer refuses; this conflict is open with the coordinator.
+/// A floor one below the v3 writer with every other field at v3. E15/E17 freezes
+/// a single writable v3 combination, so any lower floor is refused.
 /// Keep in step with the same constant in tests_field_a.rs.
 const FLOOR_BELOW_WRITABLE: bool = false;
 /// Status deltas (tx_head, event_head, events, receipts, sources, references).
@@ -859,7 +863,7 @@ fn decoded(schema: u32, floor: u32) -> impl FnOnce(&Result<Inspection, Error>) -
     move |i: &Result<Inspection, Error>| matches!(i, Ok(x) if !x.writable_format && x.schema_version == schema && x.writer_floor == floor)
 }
 
-/// The marker alone is the supported v2 format. Inspection is about format
+/// The marker alone is the supported v3 format. Inspection is about format
 /// only, never database health or authority to write.
 fn marker_writable(i: &Result<Inspection, Error>) -> bool {
     i.as_ref()
@@ -883,8 +887,8 @@ fn header_user_version(db: &[u8]) -> u32 {
     u32::from_be_bytes(db[60..64].try_into().unwrap())
 }
 
-/// Exact v2 strict table set: the twelve WP04 tables plus three Call tables.
-const REQUIRED_TABLES: [&str; 15] = [
+/// Exact v3 strict table set: twelve WP04 tables, three Call tables, and `turn_events`.
+const REQUIRED_TABLES: [&str; 16] = [
     "call_receipts",
     "call_refs",
     "call_sources",
@@ -898,6 +902,7 @@ const REQUIRED_TABLES: [&str; 15] = [
     "source_dependencies",
     "sources",
     "stream_grants",
+    "turn_events",
     "withdraw_grants",
     "withdraw_receipts",
 ];
@@ -1006,7 +1011,7 @@ fn version_refused(
         "{n}: control inspection"
     );
     if let Some(v) = marker {
-        assert_ne!(v, V2, "{n}: a counterexample must differ from V2");
+        assert_ne!(v, V3, "{n}: a counterexample must differ from V3");
         let raw = resigned_versions(v)(std::str::from_utf8(&orig_active).unwrap());
         rewrite(&fx.path(ACTIVE), raw.as_bytes());
     }
@@ -1049,7 +1054,7 @@ fn refused(n: &str, fx: &Fx) {
     assert_eq!(snapshot(fx), before, "{n}: refusal wrote to the domain");
 }
 
-/// A pointer edit that must still open: inspection is writable at the v2
+/// A pointer edit that must still open: inspection is writable at the v3
 /// schema and floor.
 fn pointer_ok(n: &str, change: impl FnOnce(&str) -> String) {
     let (fx, r, s) = closed_committed();
@@ -1152,7 +1157,7 @@ row! {
     };
     t01_10_format_floor_a04_open_writer_floor_equal_none_c_normal_wp04 =>
         |n| pointer_ok(n, set("writer_floor", json!(FLOOR)));
-    // WP05: the v2 writer makes floor 1 a legal, decodable value. Re-signed so
+    // v3: the writer makes floor 2 (former v2) a legal, decodable value. Re-signed so
     // only the version decision can refuse (see FLOOR_BELOW_WRITABLE). Floor 0
     // stays invalid and undecodable.
     t01_10_format_floor_a04_open_writer_floor_below_none_c_normal_wp04 => |n| {
@@ -1289,7 +1294,7 @@ row! {
         );
         drop(ctrl_store);
         let ctrl_tables = read_strict_tables(ctrl_fx.ws.path(), &ctrl_fx.dir);
-        assert_eq!(ctrl_tables.len(), 15, "{n}: control strict table count: {ctrl_tables:?}");
+        assert_eq!(ctrl_tables.len(), 16, "{n}: control strict table count: {ctrl_tables:?}");
         assert_eq!(ctrl_tables, expected_required, "{n}: control strict table set");
         let ctrl_diag = inspect_start(&ctrl_fx.dir, StartMode::Reopen);
         assert!(
@@ -1316,7 +1321,7 @@ row! {
         let bad_tables = read_strict_tables(bad_ws.path(), &bad_dir);
         let missing_tables: Vec<String> = ctrl_tables.difference(&bad_tables).cloned().collect();
         let extra_tables: Vec<String> = bad_tables.difference(&ctrl_tables).cloned().collect();
-        assert_eq!(bad_tables.len(), 14, "{n}: faulted strict table count: {bad_tables:?}");
+        assert_eq!(bad_tables.len(), 15, "{n}: faulted strict table count: {bad_tables:?}");
         assert_eq!(missing_tables, vec!["stream_grants".to_owned()], "{n}: faulted missing table diff");
         assert!(extra_tables.is_empty(), "{n}: unexpected extra strict tables: {extra_tables:?}");
 
@@ -1489,11 +1494,11 @@ fn marker_proof(m: &Map<String, Value>) -> String {
     sha(&bytes)
 }
 
-// ------------------------------------------ WP05 E15 storage v2 boundaries
+// ------------------------------- WP05 E15 storage boundaries, retargeted to v3
 
 row! {
     // supported + 1, one field at a time with a valid marker proof:
-    // (schema, floor, object, checkpoint, user_version) = (3, 3, 2, 3, 3).
+    // (schema, floor, object, checkpoint, user_version) = (4, 4, 2, 4, 4).
     t01_10_format_floor_e15_open_schema_plus_one_none_c_normal_wp05 =>
         |n| version_refused(n, Some([SCHEMA + 1, FLOOR, OBJECT, CHECKPOINT]), None, decoded(SCHEMA + 1, FLOOR));
     t01_10_format_floor_e15_open_writer_floor_plus_one_none_c_normal_wp05 =>
@@ -1507,7 +1512,9 @@ row! {
     t01_10_format_floor_e15_open_user_version_plus_one_none_c_normal_wp05 =>
         |n| version_refused(n, None, Some(USER_VERSION + 1), marker_writable);
 
-    // Mixed v1/v2 combinations. Never writable, never converted.
+    // Mixed v1/current combinations (names keep the WP05 "v2" = current
+    // wording; the current values are now v3). The literal 1 values are
+    // deliberately invalid and stay v1. Never writable, never converted.
     t01_10_format_floor_e15_open_mixed_schema_v1_none_c_normal_wp05 =>
         |n| version_refused(n, Some([1, FLOOR, OBJECT, CHECKPOINT]), None, decoded(1, FLOOR));
     t01_10_format_floor_e15_open_mixed_checkpoint_v1_none_c_normal_wp05 =>
@@ -1523,15 +1530,16 @@ row! {
         |n| version_refused(n, Some([1, 1, 1, 1]), Some(1), decoded(1, 1));
 
     // Product-owned fault `omit_call_tables` installs a fresh domain without
-    // the three Call tables. Marker and user_version stay v2, so only the
+    // the three Call tables. Marker and user_version stay v3, so only the
     // required-table check can refuse. Cold open never creates the tables.
     t01_10_format_floor_e15_open_missing_call_tables_none_c_normal_wp05 => |n| {
         let required = table_set(&REQUIRED_TABLES);
         let without_call: std::collections::BTreeSet<String> =
             required.difference(&table_set(&CALL_TABLES)).cloned().collect();
-        assert_eq!(without_call.len(), 12, "{n}: WP04 table set");
+        assert_eq!(without_call.len(), 13, "{n}: WP04 + Turn table set");
+        assert!(without_call.contains("turn_events"), "{n}: turn_events remains present");
 
-        // Healthy control: exact v2 table set, reopens without the stage.
+        // Healthy control: exact v3 table set, reopens without the stage.
         let (ctrl_fx, ctrl_store) = Fx::new();
         let ctrl_s = ctrl_store.status().unwrap();
         drop(ctrl_store);
@@ -1558,7 +1566,7 @@ row! {
         let digests = || (sha_file(&bad_dir.join(ACTIVE)), sha_file(&bad_dir.join(DB)));
         let before = digests();
         let i = Store::inspect(&bad_dir).unwrap_or_else(|e| panic!("{n}: inspect {e:?}"));
-        assert!(marker_writable(&Ok(i)), "{n}: v2 marker on faulted domain");
+        assert!(marker_writable(&Ok(i)), "{n}: v3 marker on faulted domain");
         let bad_tables = strict_tables(n, bad_ws.path(), &bad_dir);
         assert_eq!(bad_tables, without_call, "{n}: exactly the Call tables are missing");
         // The read-only audit wrote no frame and did not touch the originals.
