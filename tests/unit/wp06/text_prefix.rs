@@ -1609,6 +1609,520 @@ fn a15_recover_by_replan(
     }
 }
 
+// ------------------------------------------- revision D1 offline regressions
+//
+// review.md §3 D1: only a proof-verified `Saved` finish may retire the exits a
+// Prepare carried. Each case builds a genuinely non-empty safe exit (H1) with
+// the a15 eviction path: real H1/H2 history pairs, a tightened window, then an
+// explicit `turn_replan_at` whose successor Prepare evicts H1.
+
+use super::fixture::stream;
+use crate::call::{AttemptAdapter, Control, Disposition, Probe, VerificationReply};
+
+struct D1Env {
+    q: Queue,
+    peer: Peer,
+    creds: Credentials,
+    cfg: Settings,
+    dir: PathBuf,
+    h1: SourceId,
+    h2: SourceId,
+    step: StepRef,
+    next: Snapshot,
+    _tmp: tempfile::TempDir,
+}
+
+fn d1_evicting_step(tag: &str) -> D1Env {
+    const MARGIN: u64 = 300;
+    let tmp = tempfile::Builder::new()
+        .prefix("wp06-d1-")
+        .tempdir()
+        .expect("tempdir");
+    let dir = tmp.path().join("d");
+    let creds = init_domain(&dir);
+    let peer = Peer::new();
+    let q = open(&dir);
+    let cfg = eviction_settings(limits(peer.port()), PREFIX_WINDOW, PREFIX_RETAINED_LONG);
+    let _ = stage_and_activate(&q, &creds.p, &format!("{tag}-cfg"), cfg.clone())
+        .expect("activate roomy settings");
+    let h1 = a15_seed_history(
+        &q,
+        &creds.p,
+        &peer,
+        PROMPT_H1,
+        SEED_REPLY_H1,
+        &format!("{tag}-h1"),
+        cfg.allowance,
+    );
+    let h2 = a15_seed_history(
+        &q,
+        &creds.p,
+        &peer,
+        PROMPT_H2,
+        SEED_REPLY_H2,
+        &format!("{tag}-h2"),
+        cfg.allowance,
+    );
+    let rc = q
+        .accept_text(&creds.p, &format!("{tag}-c-accept"), PROMPT_PROBE)
+        .expect("accept current");
+    let step = q
+        .claim_text_configured(
+            &creds.p,
+            &format!("{tag}-c-claim"),
+            &rc.source_id,
+            TextClaimOptions {
+                clock_ms: Some(CLOCK_A_MS),
+                source_refs: SourceRefMode::ContentScoped,
+            },
+        )
+        .expect("claim current");
+    let old = q
+        .prepare_turn_step(&creds.p, &format!("{tag}-prep"), &step)
+        .expect("prepare with both history pairs");
+    let old_ev = q.call_evidence(&creds.p, &old.slot).expect("old evidence");
+    let estimate = old_ev.inspection.budget.estimate;
+    let target = estimate.checked_sub(MARGIN).expect("estimate above margin");
+    let mut tight = cfg.clone();
+    tight.retained_groups = 1;
+    tight.budget.configured.window =
+        Limit::Known(target + cfg.budget.safety + cfg.budget.growth + cfg.budget.output);
+    let _ = stage_and_activate(&q, &creds.p, &format!("{tag}-tight"), tight)
+        .expect("activate tightened settings");
+    let r = a15_recover_by_replan(&q, &creds.p, &peer, &step, &old, old_ev, tag);
+    assert!(
+        !a15_has(&r.new_ev.wire, b"H1-ALPHA-101") && a15_has(&r.new_ev.wire, b"H2-BRAVO-202"),
+        "{tag}: successor Prepare must carry a real H1 safe exit"
+    );
+    assert_eq!(r.new_layout.history_span_count, 2, "{tag}: one pair left");
+    let status = &r.new_layout.trusted_fields["context_status"];
+    assert_eq!(status["safe_evicted_groups"], json!(1), "{tag}: {status}");
+    assert_eq!(status["forced_evicted_groups"], json!(0), "{tag}: {status}");
+    d1_assert_unretired(&q, &creds.p, &h1, &h2, &format!("{tag}: prepared"));
+    D1Env {
+        q,
+        peer,
+        creds,
+        cfg,
+        dir,
+        h1,
+        h2,
+        step: r.latest,
+        next: r.next,
+        _tmp: tmp,
+    }
+}
+
+fn d1_assert_unretired(q: &Queue, token: &str, h1: &SourceId, h2: &SourceId, what: &str) {
+    let s = q.session(token).expect("session projection");
+    let sources: Vec<&SourceId> = s.history.iter().map(|(u, _)| &u.source).collect();
+    assert_eq!(sources, vec![h1, h2], "{what}: history must keep H1 and H2");
+    assert!(s.evicted.is_empty(), "{what}: evicted {:?}", s.evicted);
+    assert!(
+        s.forced_evicted.is_empty(),
+        "{what}: forced_evicted {:?}",
+        s.forced_evicted
+    );
+}
+
+/// D1-1: `turn_end` on the unsent eviction-bearing step (`CancelUnsent`) must
+/// not retire H1, and the follow-on turn sees H1 again with no forced flag.
+#[test]
+fn revision_d1_turn_end_cancel_no_retirement_follow_on_c_normal_wp06() {
+    let e = d1_evicting_step("d1-cancel");
+    let sent = e.peer.count();
+    e.q.turn_end(&e.creds.p, "d1-cancel-end", &e.step)
+        .expect("turn_end on prepared eviction-bearing step");
+    assert_eq!(e.peer.count(), sent, "cancel must not send");
+    let closed =
+        e.q.call_snapshot(&e.creds.p, &e.next.slot)
+            .expect("snapshot")
+            .expect("slot recorded");
+    assert_ne!(closed.state, CallState::Saved);
+    assert_eq!((closed.attempts, closed.debits), (0, 0));
+    d1_assert_unretired(&e.q, &e.creds.p, &e.h1, &e.h2, "after CancelUnsent");
+
+    // Follow-on turn under roomy settings: an unretired H1 is re-assembled.
+    let mut roomy = e.cfg.clone();
+    roomy.retained_groups = PREFIX_RETAINED_LONG + 1;
+    let _ = stage_and_activate(&e.q, &e.creds.p, "d1-cancel-roomy", roomy)
+        .expect("activate roomy settings for follow-on");
+    let rc =
+        e.q.accept_text(&e.creds.p, "d1-cancel-f-accept", PROMPT_PROBE)
+            .expect("accept follow-on");
+    let f =
+        e.q.claim_text_configured(
+            &e.creds.p,
+            "d1-cancel-f-claim",
+            &rc.source_id,
+            TextClaimOptions {
+                clock_ms: Some(CLOCK_B_MS),
+                source_refs: SourceRefMode::ContentScoped,
+            },
+        )
+        .expect("claim follow-on");
+    let fs =
+        e.q.prepare_turn_step(&e.creds.p, "d1-cancel-f-prep", &f)
+            .expect("prepare follow-on");
+    let ev = e.q.call_evidence(&e.creds.p, &fs.slot).expect("evidence");
+    assert!(
+        a15_has(&ev.wire, b"H1-ALPHA-101") && a15_has(&ev.wire, b"H2-BRAVO-202"),
+        "follow-on wire must still carry H1 and H2"
+    );
+    let layout = provider::inspect_wire_layout(&ev.wire, &ev.inspection).expect("layout");
+    assert_eq!(layout.history_span_count, 4);
+    let status = &layout.trusted_fields["context_status"];
+    assert_eq!(
+        status["has_unrestored_forced_history"],
+        json!(false),
+        "{status}"
+    );
+    assert_eq!(status["forced_evicted_groups"], json!(0), "{status}");
+    assert_eq!(status["safe_evicted_groups"], json!(0), "{status}");
+    d1_assert_unretired(&e.q, &e.creds.p, &e.h1, &e.h2, "follow-on prepared");
+    assert_eq!(e.peer.count(), sent, "no send anywhere in this case");
+    e.q.stop(WAIT).expect("stop");
+}
+
+#[derive(Clone, Copy, Debug)]
+enum D1Resolve {
+    Abandon,
+    Rejected,
+    Transient,
+}
+
+/// Scripted provider lookup verdict for the public `check_attempt` path.
+struct D1Lookup(std::sync::Mutex<Option<VerificationReply>>);
+
+impl AttemptAdapter for D1Lookup {
+    fn supported(&self, _op: Probe) -> Option<bool> {
+        Some(true)
+    }
+    fn check(&self, _op: Probe, _attempt: &str) -> VerificationReply {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or(VerificationReply::Inconclusive)
+    }
+}
+
+/// D1-2: one real send ends `Uncertain` (503 status, truncated stream);
+/// `turn_end` is refused while Uncertain; then an explicit Master
+/// `Control::Abandon`, or a confirmed lookup classifying the attempt as
+/// `Rejected(400)` or `Transient(429)`, never retires H1, also across reopen.
+#[test]
+fn revision_d1_non_saved_terminal_no_retirement_c_normal_wp06() {
+    let truncated = stream(&[json!({ "content": "半截回复" })], None);
+    let cases = [
+        ("d1-u503", None, D1Resolve::Abandon),
+        ("d1-trunc", Some(truncated), D1Resolve::Abandon),
+        ("d1-rej", None, D1Resolve::Rejected),
+        ("d1-429", None, D1Resolve::Transient),
+    ];
+    for (tag, reply, resolve) in cases {
+        let e = d1_evicting_step(tag);
+        let sent = e.peer.count();
+        if let Some(body) = reply {
+            e.peer.reply(body);
+        }
+        let rt = Runtime::new(&e.q, &e.creds.p);
+        let outcome = rt.advance(&e.step, KEY.to_owned());
+        drop(rt);
+        assert!(
+            !matches!(outcome, Ok(Yield::Output(_) | Yield::Next(_))),
+            "{tag}: no false success: {outcome:?}"
+        );
+        assert_eq!(e.peer.count(), sent + 1, "{tag}: exactly one real send");
+        let snap =
+            e.q.call_snapshot(&e.creds.p, &e.next.slot)
+                .expect("snapshot")
+                .expect("slot recorded");
+        assert_eq!(snap.state, CallState::Uncertain, "{tag}: {outcome:?}");
+        assert_eq!((snap.attempts, snap.debits), (1, 1), "{tag}: counters");
+        assert!(snap.saved.is_none(), "{tag}: nothing saved");
+        let view = e.q.turn(&e.creds.p, &e.step.owner).expect("turn");
+        assert!(view.output.is_none(), "{tag}: no turn output");
+        assert_eq!(view.used, 1, "{tag}: one debit used by the turn");
+        let input = e.q.session(&e.creds.p).expect("session");
+        let item = input
+            .inputs
+            .iter()
+            .find(|i| i.owner == e.step.owner)
+            .expect("current input");
+        assert!(!item.answered && item.output.is_none(), "{tag}");
+        d1_assert_unretired(&e.q, &e.creds.p, &e.h1, &e.h2, &format!("{tag}: Uncertain"));
+
+        assert_eq!(
+            e.q.turn_end(&e.creds.p, &format!("{tag}-end"), &view.step)
+                .err(),
+            Some(Error::Conflict),
+            "{tag}: turn_end refused while the attempt is Uncertain"
+        );
+        let status =
+            e.q.call_status(&e.creds.p, &e.next.slot)
+                .expect("call_status");
+        let attempt = status
+            .snapshot
+            .current_attempt
+            .clone()
+            .expect("current attempt");
+        let lookup = |status_code: u16, body: Value| {
+            let adapter = D1Lookup(std::sync::Mutex::new(Some(
+                VerificationReply::NotAccepted {
+                    attempt: attempt.clone(),
+                    status: status_code,
+                    body: body.to_string().into_bytes(),
+                },
+            )));
+            e.q.check_attempt(
+                &e.creds.p,
+                &format!("{tag}-lookup"),
+                &status,
+                Probe::Lookup,
+                &adapter,
+            )
+            .expect("confirmed lookup")
+        };
+        let resolved = match resolve {
+            D1Resolve::Abandon => {
+                let s =
+                    e.q.control_call(
+                        &e.creds.p,
+                        &format!("{tag}-abandon"),
+                        &status,
+                        Control::Abandon("master abandons uncertain step".into()),
+                    )
+                    .expect("abandon");
+                assert_eq!(s.disposition, Some(Disposition::Abandoned), "{tag}");
+                s
+            }
+            D1Resolve::Rejected => {
+                let s = lookup(400, json!({ "error": { "message": "bad request" } }));
+                assert_eq!(s.disposition, Some(Disposition::Refused), "{tag}");
+                assert_eq!(s.snapshot.state, CallState::Closed, "{tag}");
+                s
+            }
+            D1Resolve::Transient => {
+                let s = lookup(
+                    429,
+                    json!({ "error": { "type": "rate_limit_exceeded", "accepted": false } }),
+                );
+                if snap.attempts >= snap.max_attempts {
+                    // Exact Transient outcome with no retry budget left.
+                    assert_eq!(s.disposition, Some(Disposition::Exhausted), "{tag}: {s:?}");
+                    assert_eq!(s.snapshot.state, CallState::Closed, "{tag}");
+                    assert_eq!(s.retry_at_ms, None, "{tag}");
+                } else if s.disposition.is_some() {
+                    assert_eq!(s.disposition, Some(Disposition::Expired), "{tag}: {s:?}");
+                    assert_eq!(s.snapshot.state, CallState::Closed, "{tag}");
+                } else {
+                    // Retry scheduled inside the deadline; nothing in flight.
+                    assert_eq!(s.snapshot.state, CallState::Prepared, "{tag}: {s:?}");
+                    assert_eq!(s.snapshot.current_attempt, None, "{tag}");
+                    assert!(
+                        s.retry_at_ms.is_some_and(|r| r < s.snapshot.deadline_ms),
+                        "{tag}: {s:?}"
+                    );
+                }
+                s
+            }
+        };
+        assert_ne!(
+            resolved.snapshot.state,
+            CallState::Saved,
+            "{tag}: {resolved:?}"
+        );
+        assert_eq!(
+            (resolved.snapshot.attempts, resolved.snapshot.debits),
+            (1, 1),
+            "{tag}: no free retry or extra debit"
+        );
+        d1_assert_unretired(
+            &e.q,
+            &e.creds.p,
+            &e.h1,
+            &e.h2,
+            &format!("{tag}: after {resolve:?} -> {:?}", resolved.disposition),
+        );
+        assert_eq!(
+            e.peer.count(),
+            sent + 1,
+            "{tag}: resolution must not resend"
+        );
+        let D1Env {
+            q,
+            creds,
+            dir,
+            h1,
+            h2,
+            _tmp,
+            ..
+        } = e;
+        q.stop(WAIT).expect("stop");
+        let q = open(&dir);
+        d1_assert_unretired(&q, &creds.p, &h1, &h2, &format!("{tag}: cold reopen"));
+        q.stop(WAIT).expect("stop reopened");
+    }
+}
+
+/// D1-2 contrast: the one real `Saved` tool step on the eviction-bearing slot
+/// retires exactly H1 once, keeps H2, leaves the next step pending, and the
+/// identical state survives cold reopen with no further send or effect. The
+/// turn is not closed: a final output may rotate H2 by the retention limit.
+#[test]
+fn revision_d1_saved_retires_exactly_once_across_reopen_c_normal_wp06() {
+    let e = d1_evicting_step("d1-saved");
+    let sent = e.peer.count();
+    let next = d1_settle_saved(&e, "d1_saved_c1");
+    assert_eq!(next.owner, e.step.owner);
+    assert_eq!(next.ordinal, e.step.ordinal + 1);
+    let check = |q: &Queue, token: &str, what: &str| {
+        let s = d1_assert_retired_once(q, token, &e.h1, &e.h2, what);
+        assert_eq!(s.evicted, vec![e.h1.clone()], "{what}: exactly H1 retired");
+        let sources: Vec<&SourceId> = s.history.iter().map(|(u, _)| &u.source).collect();
+        assert_eq!(sources, vec![&e.h2], "{what}: exactly H2 remains");
+        assert_eq!(
+            s.active.as_ref(),
+            Some(&e.step.owner),
+            "{what}: turn active"
+        );
+        let t = q.turn(token, &e.step.owner).expect("turn");
+        assert_eq!(t.step, next, "{what}: next step pending");
+        assert!(t.output.is_none(), "{what}: no output yet");
+        assert_eq!(t.used, 1, "{what}: one debit");
+        let settled = q
+            .call_snapshot(token, &e.next.slot)
+            .expect("snapshot")
+            .expect("slot recorded");
+        assert_eq!(settled.state, CallState::Saved, "{what}");
+        assert_eq!((settled.attempts, settled.debits), (1, 1), "{what}");
+        s
+    };
+    let before = check(&e.q, &e.creds.p, "after Saved");
+    assert_eq!(e.peer.count(), sent + 1, "exactly one send");
+    e.q.stop(WAIT).expect("stop");
+    let q = open(&e.dir);
+    let after = check(&q, &e.creds.p, "cold reopen");
+    assert_eq!(
+        after.history, before.history,
+        "history stable across reopen"
+    );
+    assert_eq!(
+        after.evicted, before.evicted,
+        "evicted stable across reopen"
+    );
+    assert_eq!(after.forced_evicted, before.forced_evicted);
+    assert_eq!(e.peer.count(), sent + 1, "no send on or after reopen");
+    assert_eq!(e.peer.pending(), 0, "no scripted reply left unconsumed");
+    q.stop(WAIT).expect("stop reopened");
+}
+
+/// D1-3: after a real `Saved` settlement, corrupting only that finish row's
+/// proof in this disposable private domain must make the live session
+/// projection fail closed with `Error::Domain`, never report the retirement.
+#[test]
+fn revision_d1_corrupt_saved_finish_proof_session_domain_c_normal_wp06() {
+    let e = d1_evicting_step("d1-proof");
+    let _next = d1_settle_saved(&e, "d1_proof_c1");
+    // Clean control on the same domain before the fault.
+    let _ = d1_assert_retired_once(&e.q, &e.creds.p, &e.h1, &e.h2, "clean control");
+
+    let slot = &e.next.slot;
+    {
+        let db = rusqlite::Connection::open_with_flags(
+            e.dir.join("core.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .expect("open core.sqlite3 for disposable fault");
+        db.busy_timeout(WAIT).expect("busy timeout");
+        let finish = |db: &rusqlite::Connection| -> Vec<(i64, String)> {
+            let mut st = db
+                .prepare(
+                    "SELECT tx_seq,proof FROM call_receipts
+                     WHERE source_id=?1 AND ordinal=?2 AND generation=?3 AND action='finish'",
+                )
+                .expect("prepare finish lookup");
+            st.query_map(
+                rusqlite::params![slot.owner.0, slot.ordinal, slot.generation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("query finish")
+            .collect::<Result<_, _>>()
+            .expect("finish rows")
+        };
+        let rows = finish(&db);
+        assert_eq!(rows.len(), 1, "exactly one Saved finish row: {rows:?}");
+        let (tx, old) = rows[0].clone();
+        let flip = if old.starts_with('0') { "1" } else { "0" };
+        let bad = format!("{flip}{}", &old[1..]);
+        let changed = db
+            .execute(
+                "UPDATE call_receipts SET proof=?1 WHERE tx_seq=?2",
+                rusqlite::params![bad, tx],
+            )
+            .expect("corrupt finish proof");
+        assert_eq!(changed, 1);
+        let now = finish(&db);
+        assert_eq!(now, vec![(tx, bad.clone())], "row changed");
+        assert_ne!(now[0].1, old);
+    }
+
+    assert_eq!(
+        e.q.session(&e.creds.p).err(),
+        Some(Error::Domain),
+        "corrupted Saved finish proof must fail the session projection"
+    );
+    let D1Env { q, dir, _tmp, .. } = e;
+    let _stopped = q.stop(WAIT);
+    assert_eq!(
+        Queue::open(&dir, crate::queue::Config::default()).err(),
+        Some(Error::Domain),
+        "cold open also refuses the corrupted proof"
+    );
+}
+
+/// Settles the eviction-bearing successor once on the loopback peer.
+fn d1_settle_saved(e: &D1Env, call_id: &str) -> StepRef {
+    let sent = e.peer.count();
+    e.peer.reply(calls(&[(call_id, "log_list", "{}")]));
+    let rt = Runtime::new(&e.q, &e.creds.p);
+    let next = match rt.advance(&e.step, KEY.to_owned()) {
+        Ok(Yield::Next(next)) => next,
+        other => panic!("Saved tool step must yield next, got {other:?}"),
+    };
+    drop(rt);
+    assert_eq!(e.peer.count(), sent + 1, "exactly one send");
+    let settled =
+        e.q.call_snapshot(&e.creds.p, &e.next.slot)
+            .expect("snapshot")
+            .expect("slot recorded");
+    assert_eq!(settled.state, CallState::Saved);
+    assert_eq!((settled.attempts, settled.debits), (1, 1));
+    next
+}
+
+fn d1_assert_retired_once(
+    q: &Queue,
+    token: &str,
+    h1: &SourceId,
+    h2: &SourceId,
+    what: &str,
+) -> crate::main::SessionView {
+    let s = q.session(token).expect("session projection");
+    assert_eq!(
+        s.evicted.iter().filter(|id| *id == h1).count(),
+        1,
+        "{what}: H1 retired exactly once: {:?}",
+        s.evicted
+    );
+    assert_eq!(s.evicted.len(), 1, "{what}: only H1 retired");
+    assert!(s.forced_evicted.is_empty(), "{what}: no forced exits");
+    assert!(s.history.iter().all(|(u, _)| u.source != *h1), "{what}");
+    assert!(s.history.iter().any(|(u, _)| u.source == *h2), "{what}");
+    s
+}
+
 // --------------------------------------------------- controlled a50 tests
 
 #[test]

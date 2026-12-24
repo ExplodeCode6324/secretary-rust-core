@@ -649,8 +649,10 @@ fn a43_a62_approval_invalidation_expiry_and_d15_pending_review_c_normal_wp06() {
     }
 }
 
-/// d15 whole-receipt publication guard: truncated/prefix or fabricated `wacc_`
-/// identifiers cannot publish; exact whole receipt publishes cleanly.
+/// d15 whole-receipt publication guard: a truncated/prefix `wacc_` identifier
+/// cannot publish; the first stop parks on `InvalidCommitmentReceipt` with no
+/// output and one approval consumed. Explicit resume and corrected whole-receipt
+/// publication are covered by the `revision_d4_*` tests.
 #[test]
 fn a43_d15_whole_receipt_publication_guard_c_normal_wp06() {
     let (_tmp, dir, creds, peer) = fresh_domain("d15-receipt-guard");
@@ -775,6 +777,411 @@ fn a62_lost_decision_reply_replay_and_other_call_c_normal_wp06() {
     peer.reply(answer(&format!("已接受，回执 {wacc}。")));
     assert!(matches!(advance(&q, p, &s_after_dup), Ok(Yield::Output(_))));
     q.stop(WAIT).expect("stop");
+}
+
+// ------------------------------------------------------------------ D4 InvalidCommitmentReceipt recovery
+
+/// Real strict single approved commitment, then a truncated receipt answer that
+/// parks on `InvalidCommitmentReceipt` (zero output, `consumed == 1`).
+/// Returns the owner, the stored receipt and the original commit arguments.
+fn revision_d4_park_invalid_receipt(
+    q: &Queue,
+    p: &str,
+    peer: &Peer,
+    tag: &str,
+    allowance: u64,
+) -> (SourceId, String, String) {
+    stage_and_activate(
+        q,
+        p,
+        &format!("{tag}-cfg"),
+        strict_settings(limits(peer.port()), 60_000, allowance),
+    )
+    .expect("activate strict");
+    let req = q
+        .accept_text(p, &format!("{tag}-accept"), PROMPT_A43_COMMIT)
+        .expect("accept commitment");
+    let s0 = q
+        .claim_text(p, &format!("{tag}-claim"), &req.source_id)
+        .expect("claim");
+    let (s1, basis_ref) = fetch_authorized_ref(q, p, peer, &s0, &format!("list-{tag}"));
+    let args = commitment_args(&basis_ref, COMMIT_DELTA, COMMIT_CRITERIA);
+    peer.reply(calls(&[(
+        &format!("commit-{tag}"),
+        "conscious_update",
+        &args,
+    )]));
+    assert_eq!(advance(q, p, &s1), Ok(Yield::Wait("Approval".into())));
+    let pending = q.turn(p, &req.source_id).expect("pending turn");
+    let binding = pending.pending.clone().expect("binding");
+    q.approval_decide(p, &format!("{tag}-approve"), &pending.step, &binding, true)
+        .expect("approve");
+    let approved = q.turn(p, &req.source_id).expect("approved turn");
+    let resumed = q
+        .turn_resume(p, &format!("{tag}-resume"), &approved.step)
+        .expect("resume approved");
+    let s_after = match advance(q, p, &resumed) {
+        Ok(Yield::Next(n)) => n,
+        other => panic!("{tag}: expected Next after acceptance, got {other:?}"),
+    };
+    let sess = q.session(p).expect("session after accept");
+    assert_eq!(sess.consumed, 1);
+    let items = work_items(&sess.work);
+    assert_eq!(items.len(), 1);
+    let wacc = items[0]["acceptance_receipt"]
+        .as_str()
+        .expect("wacc")
+        .to_owned();
+    assert!(wacc.starts_with("wacc_"));
+
+    let sends = peer.count();
+    peer.reply(answer(&format!(
+        "承诺已接受，回执：{}。",
+        &wacc[..wacc.len() - 4]
+    )));
+    assert_eq!(
+        advance(q, p, &s_after),
+        Ok(Yield::Wait("InvalidCommitmentReceipt".into())),
+        "{tag}: first truncated receipt must keep the InvalidCommitmentReceipt stop"
+    );
+    assert_eq!(peer.count(), sends + 1);
+    let parked = q.turn(p, &req.source_id).expect("parked turn");
+    assert_eq!(parked.parked.as_deref(), Some("InvalidCommitmentReceipt"));
+    assert_eq!(parked.output, None);
+    assert_eq!(q.session(p).expect("parked session").consumed, 1);
+    (req.source_id, wacc, args)
+}
+
+fn revision_d4_correcting(tv: &TurnView) -> usize {
+    tv.controls
+        .iter()
+        .filter(|c| *c == "CorrectingReceipt")
+        .count()
+}
+
+/// The single explicit correction: same owner, ordinal + 1, generation 0,
+/// exactly one send whose trusted block carries `commitment_receipts == [wacc]`.
+fn revision_d4_correct(
+    q: &Queue,
+    p: &str,
+    peer: &Peer,
+    owner: &SourceId,
+    tag: &str,
+    wacc: &str,
+    reply: String,
+) -> Yield {
+    let parked = q.turn(p, owner).expect("parked");
+    assert!(parked.used < parked.allowance, "{tag}: allowance remains");
+    let sends = peer.count();
+    let resumed = q
+        .turn_resume(p, &format!("{tag}-correct"), &parked.step)
+        .expect("D4: explicit resume after InvalidCommitmentReceipt must be accepted");
+    assert_eq!(resumed.owner, *owner, "{tag}: same owner");
+    assert_eq!(
+        resumed.ordinal,
+        parked.step.ordinal + 1,
+        "{tag}: next ordinal"
+    );
+    assert_eq!(resumed.generation, 0, "{tag}: generation reset");
+    assert_eq!(peer.count(), sends, "{tag}: resume itself sends nothing");
+    peer.reply(reply);
+    let y = advance(q, p, &resumed).expect("correction step");
+    assert_eq!(
+        peer.count(),
+        sends + 1,
+        "{tag}: exactly one correction send"
+    );
+    let trusted = trusted_system_block(&peer.bodies()[sends]).expect("trusted block");
+    assert_eq!(trusted["commitment_receipts"], json!([wacc]));
+    let tv = q.turn(p, owner).expect("after correction");
+    assert_eq!(tv.used, parked.used + 1, "{tag}: one allowance unit");
+    assert_eq!(revision_d4_correcting(&tv), 1, "{tag}: one correction");
+    revision_d4_assert_single(q, p, owner, tag, wacc);
+    y
+}
+
+/// Stopped again on `InvalidCommitmentReceipt`: no output, a distinct second
+/// resume is `Conflict`, and every counter persists across a cold reopen.
+fn revision_d4_assert_stopped(
+    dir: &Path,
+    q: Queue,
+    p: &str,
+    peer: &Peer,
+    owner: &SourceId,
+    tag: &str,
+    wacc: &str,
+) {
+    let tv = q.turn(p, owner).expect("stopped");
+    assert_eq!(tv.output, None, "{tag}: never published");
+    assert_eq!(tv.parked.as_deref(), Some("InvalidCommitmentReceipt"));
+    revision_d4_assert_single(&q, p, owner, tag, wacc);
+    let sends = peer.count();
+    assert_eq!(
+        q.turn_resume(p, &format!("{tag}-second"), &tv.step),
+        Err(Error::Conflict),
+        "{tag}: second correction forbidden"
+    );
+    q.stop(WAIT).expect("stop");
+    drop(q);
+    let q = open(dir);
+    let cold = q.turn(p, owner).expect("cold");
+    assert_eq!(cold.output, None);
+    assert_eq!(cold.parked, tv.parked);
+    assert_eq!(cold.step, tv.step);
+    assert_eq!((cold.used, cold.allowance), (tv.used, tv.allowance));
+    assert_eq!(revision_d4_correcting(&cold), revision_d4_correcting(&tv));
+    assert_eq!(cold.groups.len(), tv.groups.len());
+    revision_d4_assert_single(&q, p, owner, tag, wacc);
+    assert_eq!(
+        q.turn_resume(p, &format!("{tag}-cold"), &cold.step),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        advance(&q, p, &cold.step),
+        Ok(Yield::Wait("InvalidCommitmentReceipt".into()))
+    );
+    assert_eq!(peer.count(), sends, "{tag}: no send after the stop");
+    q.stop(WAIT).expect("stop");
+}
+
+fn revision_d4_commit_results(tv: &TurnView, tag: &str) -> usize {
+    let id = format!("commit-{tag}");
+    tv.groups
+        .iter()
+        .flat_map(|g| &g.results)
+        .filter(|r| r.call_id == id)
+        .count()
+}
+
+fn revision_d4_approved(tv: &TurnView) -> usize {
+    tv.controls.iter().filter(|c| *c == "Approved").count()
+}
+
+/// Asserts the single original commitment, one approval, and no tool replay.
+fn revision_d4_assert_single(q: &Queue, p: &str, owner: &SourceId, tag: &str, wacc: &str) {
+    let sess = q.session(p).expect("session");
+    assert_eq!(sess.consumed, 1, "{tag}: approval consumed exactly once");
+    let items = work_items(&sess.work);
+    assert_eq!(items.len(), 1, "{tag}: exactly one commitment");
+    assert_eq!(items[0]["acceptance_receipt"].as_str(), Some(wacc));
+    let tv = q.turn(p, owner).expect("turn");
+    assert_eq!(
+        revision_d4_approved(&tv),
+        1,
+        "{tag}: approval never repeated"
+    );
+    assert_eq!(tv.pending, None, "{tag}: no new approval binding");
+    assert!(!tv.waits.iter().any(|w| w == "Approval"));
+    assert_eq!(
+        revision_d4_commit_results(&tv, tag),
+        1,
+        "{tag}: no tool replay"
+    );
+    assert!(tv.used <= tv.allowance, "{tag}: used within allowance");
+}
+
+/// D4: after the first `InvalidCommitmentReceipt` stop, an explicit same-owner
+/// `turn_resume` advances to one new step whose trusted block carries the
+/// confirmed whole `wacc_` receipt; the corrected answer publishes formally
+/// with one commitment, one approval, no tool replay, exactly one extra send,
+/// and a durable cold reopen that never re-publishes or resends.
+#[test]
+fn revision_d4_invalid_receipt_resume_publishes_whole_receipt_c_normal_wp06() {
+    let tag = "d4r";
+    let (_tmp, dir, creds, peer) = fresh_domain("d4-resume");
+    let p = creds.p.as_str();
+    let q = open(&dir);
+    let (owner, wacc, _) = revision_d4_park_invalid_receipt(&q, p, &peer, tag, 10);
+
+    let corrected = format!("承诺已接受，接受回执：{wacc}。");
+    let out = match revision_d4_correct(&q, p, &peer, &owner, tag, &wacc, answer(&corrected)) {
+        Yield::Output(id) => id,
+        other => panic!("D4: corrected whole receipt must publish, got {other:?}"),
+    };
+    let published = q.turn(p, &owner).expect("published turn");
+    assert_eq!(published.output.as_deref(), Some(corrected.as_str()));
+    assert_eq!(published.parked, None);
+    assert_eq!(published.response.as_deref(), Some(out.as_str()));
+
+    q.stop(WAIT).expect("stop");
+    drop(q);
+    let q = open(&dir);
+    let cold = q.turn(p, &owner).expect("cold turn");
+    assert_eq!(cold.output, published.output);
+    assert_eq!(cold.response, published.response);
+    assert_eq!(cold.step, published.step);
+    assert_eq!(
+        (cold.used, cold.allowance),
+        (published.used, published.allowance)
+    );
+    assert_eq!(revision_d4_correcting(&cold), 1);
+    revision_d4_assert_single(&q, p, &owner, tag, &wacc);
+    let sends_cold = peer.count();
+    assert_eq!(
+        q.turn_resume(p, "d4r-resume-cold", &cold.step),
+        Err(Error::Conflict)
+    );
+    assert_eq!(advance(&q, p, &cold.step), Ok(Yield::Output(out)));
+    assert_eq!(peer.count(), sends_cold, "cold reopen sends nothing");
+    revision_d4_assert_single(&q, p, &owner, tag, &wacc);
+    q.stop(WAIT).expect("stop");
+}
+
+/// D4 bounded correction: exactly one correction per turn. A forged receipt
+/// again, or a tool proposal (replay of the original commit call) during the
+/// answer-only correction, both stop on `InvalidCommitmentReceipt` without
+/// publication or tool execution, and a second resume is `Conflict`. With no
+/// allowance left, the first resume is `Conflict` and nothing is sent.
+#[test]
+fn revision_d4_invalid_receipt_correction_bounded_by_allowance_c_normal_wp06() {
+    let stop = || Yield::Wait("InvalidCommitmentReceipt".into());
+
+    // 1. Wrong again: forged whole-length receipt.
+    {
+        let tag = "d4w";
+        let (_tmp, dir, creds, peer) = fresh_domain("d4-wrong");
+        let p = creds.p.as_str();
+        let q = open(&dir);
+        let (owner, wacc, _) = revision_d4_park_invalid_receipt(&q, p, &peer, tag, 10);
+        let last = if wacc.ends_with('0') { '1' } else { '0' };
+        let forged = format!("{}{last}", &wacc[..wacc.len() - 1]);
+        let reply = answer(&format!("承诺已接受，接受回执：{forged}。"));
+        assert_eq!(
+            revision_d4_correct(&q, p, &peer, &owner, tag, &wacc, reply),
+            stop()
+        );
+        revision_d4_assert_stopped(&dir, q, p, &peer, &owner, tag, &wacc);
+    }
+
+    // 2. Tool proposal during correction: replay of the original commit call.
+    {
+        let tag = "d4t";
+        let (_tmp, dir, creds, peer) = fresh_domain("d4-tool");
+        let p = creds.p.as_str();
+        let q = open(&dir);
+        let (owner, wacc, args) = revision_d4_park_invalid_receipt(&q, p, &peer, tag, 10);
+        let groups = q.turn(p, &owner).expect("parked").groups.len();
+        let reply = calls(&[(&format!("commit-{tag}"), "conscious_update", &args)]);
+        assert_eq!(
+            revision_d4_correct(&q, p, &peer, &owner, tag, &wacc, reply),
+            stop()
+        );
+        let tv = q.turn(p, &owner).expect("after tool proposal");
+        assert_eq!(tv.groups.len(), groups, "no tool group executed");
+        revision_d4_assert_stopped(&dir, q, p, &peer, &owner, tag, &wacc);
+    }
+
+    // 3. No allowance left: the truncated answer used the last unit.
+    {
+        let tag = "d4z";
+        let (_tmp, dir, creds, peer) = fresh_domain("d4-zero");
+        let p = creds.p.as_str();
+        let q = open(&dir);
+        let (owner, wacc, _) = revision_d4_park_invalid_receipt(&q, p, &peer, tag, 3);
+        let parked = q.turn(p, &owner).expect("parked");
+        assert_eq!(parked.used, parked.allowance, "allowance exhausted");
+        let sends = peer.count();
+        assert_eq!(
+            q.turn_resume(p, "d4z-resume", &parked.step),
+            Err(Error::Conflict)
+        );
+        assert_eq!(peer.count(), sends, "no-allowance resume sends nothing");
+        let tv = q.turn(p, &owner).expect("turn");
+        assert_eq!(tv.step, parked.step, "refused resume writes nothing");
+        assert_eq!(revision_d4_correcting(&tv), 0);
+        revision_d4_assert_stopped(&dir, q, p, &peer, &owner, tag, &wacc);
+
+        // Explicit Master grant_quota(1) on a fresh open: replenishes only the
+        // allowance, never corrects or sends by itself; only an explicit
+        // resume on the current step can then publish, exactly once.
+        let q = open(&dir);
+        let before = q.turn(p, &owner).expect("before grant");
+        let sends = peer.count();
+        q.grant_quota(p, "d4z-grant", &before.step, 1)
+            .expect("D4: grant_quota(1) after exhausted InvalidCommitmentReceipt");
+        let granted = q.turn(p, &owner).expect("granted");
+        assert_ne!(granted.step, before.step, "grant yields a fresh step");
+        assert_eq!(granted.step.ordinal, before.step.ordinal);
+        assert_eq!(granted.step.generation, before.step.generation);
+        assert_eq!(granted.used, before.used);
+        assert_eq!(granted.allowance, before.used + 1);
+        assert_eq!(granted.waits, ["InvalidCommitmentReceipt"]);
+        assert_eq!(granted.parked.as_deref(), Some("InvalidCommitmentReceipt"));
+        assert_eq!(granted.output, None);
+        assert_eq!(
+            revision_d4_correcting(&granted),
+            0,
+            "no automatic correction"
+        );
+        let grants = |tv: &TurnView| tv.controls.iter().filter(|c| *c == "QuotaGranted").count();
+        assert_eq!(grants(&granted), 1);
+        assert_eq!(
+            q.grant_quota(p, "d4z-grant-again", &granted.step, 1).err(),
+            Some(Error::Conflict),
+            "allowance remains, so no second grant"
+        );
+        assert_eq!(advance(&q, p, &granted.step), Ok(stop()));
+        assert_eq!(peer.count(), sends, "grant never triggers a send");
+        assert_eq!(q.turn(p, &owner).expect("still parked").step, granted.step);
+        assert_eq!(
+            q.turn_resume(p, "d4z-stale", &before.step),
+            Err(Error::Conflict),
+            "stale pre-grant step cannot resume"
+        );
+        revision_d4_assert_single(&q, p, &owner, tag, &wacc);
+
+        q.stop(WAIT).expect("stop");
+        drop(q);
+        let q = open(&dir);
+        let cold = q.turn(p, &owner).expect("cold granted");
+        assert_eq!(cold.step, granted.step);
+        assert_eq!(
+            (cold.used, cold.allowance),
+            (granted.used, granted.allowance)
+        );
+        assert_eq!(cold.parked, granted.parked);
+        assert_eq!(cold.output, None);
+        assert_eq!(revision_d4_correcting(&cold), 0);
+        assert_eq!(grants(&cold), 1);
+        assert_eq!(peer.count(), sends);
+
+        let corrected = format!("承诺已接受，接受回执：{wacc}。");
+        let out = match revision_d4_correct(&q, p, &peer, &owner, tag, &wacc, answer(&corrected)) {
+            Yield::Output(id) => id,
+            other => panic!("D4: granted correction must publish, got {other:?}"),
+        };
+        let published = q.turn(p, &owner).expect("published");
+        assert_eq!(published.output.as_deref(), Some(corrected.as_str()));
+        assert_eq!(published.response.as_deref(), Some(out.as_str()));
+        assert_eq!(published.parked, None);
+        assert_eq!(
+            published.used, published.allowance,
+            "granted unit used once"
+        );
+        assert_eq!(peer.count(), sends + 1);
+
+        q.stop(WAIT).expect("stop");
+        drop(q);
+        let q = open(&dir);
+        let cold = q.turn(p, &owner).expect("cold published");
+        assert_eq!(cold.output, published.output);
+        assert_eq!(cold.response, published.response);
+        assert_eq!(cold.step, published.step);
+        assert_eq!(
+            (cold.used, cold.allowance),
+            (published.used, published.allowance)
+        );
+        assert_eq!(revision_d4_correcting(&cold), 1);
+        assert_eq!(grants(&cold), 1);
+        revision_d4_assert_single(&q, p, &owner, tag, &wacc);
+        assert_eq!(
+            q.turn_resume(p, "d4z-final-cold", &cold.step),
+            Err(Error::Conflict)
+        );
+        assert_eq!(advance(&q, p, &cold.step), Ok(Yield::Output(out)));
+        assert_eq!(peer.count(), sends + 1, "cold reopen sends nothing");
+        q.stop(WAIT).expect("stop");
+    }
 }
 
 // ------------------------------------------------------------------ SIGKILL recovery

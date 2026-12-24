@@ -33,6 +33,7 @@ use crate::{Credentials, Error, Receipt, SourceId, Store, probe};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -331,7 +332,14 @@ fn note_matrix_cell(
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).expect("create copy dst");
+    // Private at creation (0700 for dst and any missing parents), independent of
+    // the process umask: `Directory::acquire` rejects a domain root or `objects`
+    // directory with any group/other mode bit as `Error::Domain`.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dst)
+        .expect("create copy dst");
     for entry in fs::read_dir(src).expect("read copy src") {
         let entry = entry.expect("dir entry");
         let ty = entry.file_type().expect("file type");

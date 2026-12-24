@@ -507,6 +507,7 @@ impl Invalidation {
 pub(crate) enum Control {
     Invalidate(String, Invalidation, bool),
     Resume,
+    CorrectReceipt,
     Replan(Box<Settings>, u64, bool),
     ReplanActive(Box<Settings>, u64),
     End(String),
@@ -708,7 +709,10 @@ impl SessionView {
                 | Op::TextClaimConfigured(..)
                 | Op::Control(
                     _,
-                    Control::Resume | Control::Replan(..) | Control::ReplanActive(..)
+                    Control::Resume
+                        | Control::CorrectReceipt
+                        | Control::Replan(..)
+                        | Control::ReplanActive(..)
                 )
         ) && let Some(previous) = self.active.clone()
             && previous != *owner
@@ -735,7 +739,13 @@ impl SessionView {
         match op {
             Op::TextClaim(..)
             | Op::TextClaimConfigured(..)
-            | Op::Control(_, Control::Resume | Control::Replan(..) | Control::ReplanActive(..)) => {
+            | Op::Control(
+                _,
+                Control::Resume
+                | Control::CorrectReceipt
+                | Control::Replan(..)
+                | Control::ReplanActive(..),
+            ) => {
                 let resume = input.claimed;
                 input.claimed = true;
                 input.parked = None;
@@ -1491,7 +1501,7 @@ impl Queue {
                         && let Op::Control(expected, mode) = cmd.op
                         && expected == step
                         && match mode {
-                            Control::Resume => !replan,
+                            Control::Resume | Control::CorrectReceipt => !replan,
                             Control::Replan(_, rev, _) | Control::ReplanActive(_, rev) => {
                                 replan && expected_rev.is_none_or(|e| e == rev)
                             }
@@ -1521,16 +1531,14 @@ impl Queue {
                     if expected_rev.is_some_and(|r| r != view.settings_rev) {
                         return Err(Error::Conflict);
                     }
-                    if active_turn {
-                        let has_call = store.io.call_snapshot(&host.actor, &step.slot())?.is_some();
-                        if has_call {
-                            Control::Replan(Box::new(cfg), view.settings_rev, true)
-                        } else {
-                            Control::ReplanActive(Box::new(cfg), view.settings_rev)
-                        }
+                    let has_call = store.io.call_snapshot(&host.actor, &step.slot())?.is_some();
+                    if active_turn && !has_call {
+                        Control::ReplanActive(Box::new(cfg), view.settings_rev)
                     } else {
-                        Control::Replan(Box::new(cfg), view.settings_rev, false)
+                        Control::Replan(Box::new(cfg), view.settings_rev, has_call)
                     }
+                } else if t.view.waits == ["InvalidCommitmentReceipt"] {
+                    Control::CorrectReceipt
                 } else {
                     Control::Resume
                 };
@@ -1615,6 +1623,15 @@ impl Turn {
             "context_status":{"has_unrestored_forced_history":!view.forced_evicted.is_empty()},
             "local_notification_authorized":view.input(&self.view.step.owner)?.notice.is_some()
         });
+        if self.correcting_receipt {
+            if !self.receipts_match(&view, &self.acceptance.join(" ")) {
+                return Err(Error::Denied);
+            }
+            trusted["commitment_receipts"] = json!(self.acceptance);
+            trusted["correction"] = json!(
+                "只更正最终答复。完整引用本轮已接受回执，无回执则不声称已接受。不要调用工具。"
+            );
+        }
         if let Some(ms) = self.clock_ms {
             trusted["current_time_utc"] = json!(format_utc_ms(ms)?);
         }
@@ -1658,26 +1675,73 @@ pub(crate) fn notice_grant(text: &str) -> Option<NoticeGrant> {
     // A literal restatement of the same local request is not authorization
     // for a second opportunity. Additional opportunities use accept_notice.
     let candidate = digest(json!(["local-reminder", lower]).to_string().as_bytes());
-    let explicit = lower.contains("本地")
-        && (lower.contains("提醒") || lower.contains("通知"))
-        && ["发布", "发一", "发送", "写入", "添加"]
-            .iter()
-            .any(|w| lower.contains(w))
-        || lower.contains("local inbox")
-            && lower.contains("reminder")
-            && ["send", "post", "publish"]
-                .iter()
-                .any(|w| lower.contains(w));
-    (explicit
-        && ![
-            "不要", "禁止", "别", "不许", "不得", "先不", "不能", "do not", "don't", "not ", "?",
-            "？",
-        ]
-        .iter()
-        .any(|w| lower.contains(w)))
-    .then(|| NoticeGrant {
+    let request = lower.trim_end_matches(['。', '.', '！', '!']);
+    (local_imperative(request) || english_local_imperative(request)).then(|| NoticeGrant {
         origin: candidate.clone(),
         purpose: "local-reminder".into(),
         opportunity: candidate,
     })
+}
+
+// Match a single imperative clause from the start, including the destination
+// and the object. A verb quoted inside a question or a past event is not a
+// grant. More complex requests require explicit consent via accept_notice.
+fn local_imperative(request: &str) -> bool {
+    fn consume<'a>(s: &'a str, choices: &[&str]) -> Option<&'a str> {
+        choices.iter().find_map(|prefix| s.strip_prefix(prefix))
+    }
+    let s = consume(request, &["请", "麻烦"])
+        .unwrap_or(request)
+        .trim_start();
+    let s = consume(s, &["仅", "只"]).unwrap_or(s);
+    let destination = consume(s, &["在本地收件箱", "向本地收件箱", "在本地", "向本地"]);
+    let Some(object) = consume(
+        destination.unwrap_or(s),
+        &["发布", "发送", "写入", "添加", "发"],
+    ) else {
+        return false;
+    };
+    let single = consume(object, &["一次", "一条", "一个"]);
+    let object = single.unwrap_or(object);
+    let object = match destination {
+        Some(_) => object,
+        None => match object.strip_prefix("本地") {
+            Some(local) => local,
+            None => return false,
+        },
+    };
+    let Some(topic) = object
+        .strip_suffix("提醒")
+        .or_else(|| object.strip_suffix("通知"))
+    else {
+        return false;
+    };
+    // An intervening topic is allowed only on a single-item request.
+    // A second object, question, alternative or negation makes it ambiguous.
+    topic.is_empty()
+        || (single.is_some()
+            && topic.chars().all(char::is_alphanumeric)
+            && ![
+                "不", "禁止", "别", "提醒", "通知", "吗", "或", "还是", "是否",
+            ]
+            .iter()
+            .any(|word| topic.contains(word)))
+}
+
+fn english_local_imperative(request: &str) -> bool {
+    let request = request.strip_prefix("please ").unwrap_or(request);
+    let Some(("send" | "post" | "publish", object)) = request.split_once(' ') else {
+        return false;
+    };
+    let object = object.strip_prefix("a ").unwrap_or(object);
+    let Some(destination) = object
+        .strip_prefix("reminder to ")
+        .or_else(|| object.strip_prefix("reminder in "))
+    else {
+        return false;
+    };
+    matches!(
+        destination,
+        "my local inbox" | "the local inbox" | "local inbox"
+    )
 }

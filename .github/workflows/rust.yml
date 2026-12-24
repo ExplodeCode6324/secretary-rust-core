@@ -99,6 +99,20 @@ jobs:
                           tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_bad_parse_halts_b_c_normal_wp06 \
                           tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_reasoning_halts_b_c_normal_wp06 \
                           tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_evidence_io_halts_b_c_normal_wp06 \
+                          tests_wp06::text_continuity::revision_d1_expire_renew_prepared_exits_retire_only_on_saved_c_normal_wp06 \
+                          tests_wp06::text_continuity::revision_d1_park_unpark_prepared_exits_begin_retire_only_on_saved_c_normal_wp06 \
+                          tests_wp06::text_d03::revision_d5_default_natural_counterexamples_refused_c_normal_wp06 \
+                          tests_wp06::text_d03::revision_d5_strict_natural_approval_once_and_denial_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_corrupt_saved_finish_proof_session_domain_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_non_saved_terminal_no_retirement_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_saved_retires_exactly_once_across_reopen_c_normal_wp06 \
+                          tests_wp06::text_prefix::revision_d1_turn_end_cancel_no_retirement_follow_on_c_normal_wp06 \
+                          tests_wp06::text_promise::revision_d4_invalid_receipt_correction_bounded_by_allowance_c_normal_wp06 \
+                          tests_wp06::text_promise::revision_d4_invalid_receipt_resume_publishes_whole_receipt_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_insufficient_allowance_no_free_retry_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_replanned_unsent_cancel_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_request_shrink_replan_formal_answer_c_normal_wp06 \
+                          tests_wp06::text_unknown::revision_d2_remote_413_window_growth_replan_formal_answer_c_normal_wp06 \
                           tests_wp06::text_prefix::t02_14_trusted_position_a14_probe_gate_mismatched_model_fails_c_normal_wp06; do
             grep -Fxq "$required: test" "$RUNNER_TEMP/lib-tests"
           done

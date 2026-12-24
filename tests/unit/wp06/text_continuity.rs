@@ -16,8 +16,8 @@ use super::text_fixture::{
     init_domain, limits, open, stage_and_activate, write_new,
 };
 use crate::call::{
-    CallRole, CallSlot, CallState, CallStatus, Calls, Disposition, Limit, Limits, ModelLimits,
-    Snapshot, now_ms,
+    CallRole, CallSlot, CallState, CallStatus, Calls, Control, Disposition, Limit, Limits,
+    ModelLimits, Snapshot, now_ms,
 };
 use crate::context::{CapabilityHealth, HealthGate, assemble_with};
 use crate::main_turn::Op;
@@ -2652,5 +2652,324 @@ fn a16_a53_prepared_ordinal_ge_1_offline_expiry_renew_and_sigkill_c_normal_wp06(
             );
             close(q);
         }
+    });
+}
+
+// ------------------------------------------------ revision D1 (review.md §3)
+
+const D1_H1_MARK: &str = "D1H1-ALPHA-7Q3";
+const D1_H2_MARK: &str = "D1H2-BRAVO-8R4";
+
+struct D1Prepared {
+    h1: SourceId,
+    h2: SourceId,
+    owner: SourceId,
+    step: StepRef,
+    prep: Snapshot,
+    wire: Vec<u8>,
+}
+
+fn d1_has(wire: &[u8], needle: &str) -> bool {
+    wire.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+fn d1_history(q: &Queue, tok: &str) -> Vec<SourceId> {
+    q.session(tok)
+        .expect("session")
+        .history
+        .iter()
+        .map(|(u, _)| u.source.clone())
+        .collect()
+}
+
+/// History exits stay pending: H1 and H2 retained, nothing retired.
+fn d1_assert_pending(q: &Queue, tok: &str, d: &D1Prepared, what: &str) {
+    let s = q.session(tok).expect("session");
+    assert_eq!(
+        d1_history(q, tok),
+        vec![d.h1.clone(), d.h2.clone()],
+        "{what}: history exit must stay pending until a verified Saved settlement"
+    );
+    assert!(s.evicted.is_empty(), "{what}: evicted {:?}", s.evicted);
+    assert!(
+        s.forced_evicted.is_empty(),
+        "{what}: forced_evicted {:?}",
+        s.forced_evicted
+    );
+}
+
+/// H1 retired by the settled exit, H2 kept, and nothing else retired.
+fn d1_assert_retired(q: &Queue, tok: &str, d: &D1Prepared, what: &str) {
+    let s = q.session(tok).expect("session");
+    assert_eq!(d1_history(q, tok), vec![d.h2.clone()], "{what}: history");
+    assert_eq!(s.evicted, vec![d.h1.clone()], "{what}: evicted");
+    assert!(
+        s.forced_evicted.iter().all(|x| x == &d.h1),
+        "{what}: forced_evicted {:?}",
+        s.forced_evicted
+    );
+}
+
+fn d1_context_status(wire: &[u8]) -> Value {
+    let body: Value = serde_json::from_slice(wire).expect("wire json");
+    let sys = body["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "system")
+        .expect("trusted system message");
+    let trusted: Value =
+        serde_json::from_str(sys["content"].as_str().expect("system content")).expect("trusted");
+    trusted["context_status"].clone()
+}
+
+/// Seed H1 (large) and H2 under `retained_groups = 2`, then activate
+/// `retained_groups = 1` with usable == H1's own frozen estimate BEFORE the
+/// current turn is claimed. The current turn's very first `prepare_turn_step`
+/// therefore carries a real history exit of H1 (the initial Prepared, not a
+/// replanned successor), while the session still retains both pairs.
+fn d1_prepared_with_exits(q: &Queue, tok: &str, peer: &Peer, tag: &str) -> D1Prepared {
+    let wide = eviction_settings(limits(peer.port()), 16_384, 2);
+    stage_and_activate(q, tok, &format!("{tag}-wide"), wide).expect("activate wide");
+    let (r1, s1) = accept_and_claim(
+        q,
+        tok,
+        &format!("{tag}-h1"),
+        &format!("{D1_H1_MARK} {}", "x".repeat(1_500)),
+    )
+    .expect("claim h1");
+    peer.reply(answer(&format!("ack-one {}", "y".repeat(1_500))));
+    assert!(matches!(
+        Runtime::new(q, tok).advance(&s1, KEY.into()),
+        Ok(Yield::Output(_))
+    ));
+    let h1_estimate = q
+        .call_evidence(tok, &s1.slot())
+        .expect("h1 evidence")
+        .inspection
+        .budget
+        .estimate;
+    let (r2, s2) = accept_and_claim(q, tok, &format!("{tag}-h2"), D1_H2_MARK).expect("claim h2");
+    peer.reply(answer("ack-two"));
+    assert!(matches!(
+        Runtime::new(q, tok).advance(&s2, KEY.into()),
+        Ok(Yield::Output(_))
+    ));
+    assert_eq!(peer.count(), 2);
+
+    let tight = eviction_settings(
+        limits(peer.port()),
+        h1_estimate + SAFETY_MARGIN + MAX_TOKENS,
+        1,
+    );
+    stage_and_activate(q, tok, &format!("{tag}-tight"), tight).expect("activate tight");
+    let (rc, step) =
+        accept_and_claim(q, tok, &format!("{tag}-c"), "D1 当前轮：请确认。").expect("claim c");
+    let prep = q
+        .prepare_turn_step(tok, &format!("{tag}-prep"), &step)
+        .expect("initial prepare_turn_step with history exit");
+    assert_eq!(prep.slot, step.slot(), "initial Prepared, not a successor");
+    assert_eq!(prep.state, CallState::Prepared);
+    assert_eq!((prep.attempts, prep.debits), (0, 0));
+    let wire = q
+        .call_evidence(tok, &prep.slot)
+        .expect("prep evidence")
+        .wire;
+    assert!(!d1_has(&wire, D1_H1_MARK), "H1 exits the initial wire");
+    assert!(d1_has(&wire, D1_H2_MARK), "H2 stays on the initial wire");
+    let status = d1_context_status(&wire);
+    assert_ne!(status["crop_strategy"], json!("none"), "{status}");
+    assert!(
+        status["safe_evicted_groups"].as_u64().unwrap_or(0)
+            + status["forced_evicted_groups"].as_u64().unwrap_or(0)
+            >= 1,
+        "initial Prepared must carry a safe or forced exit: {status}"
+    );
+    assert_eq!(peer.count(), 2, "prepare never sends");
+    let d = D1Prepared {
+        h1: r1.source_id,
+        h2: r2.source_id,
+        owner: rc.source_id,
+        step,
+        prep,
+        wire,
+    };
+    d1_assert_pending(q, tok, &d, "after initial prepare");
+    d
+}
+
+/// D1 (1): a Prepared step with a history exit expires at 0 attempts/debits.
+/// Expire is not a settlement, so H1 stays pending through park, `turn_resume`
+/// and `renew_turn`. The renewal reproduces the exact original wire, is the only
+/// request ever sent, and H1 retires only once that request is Saved. Cold
+/// reopen agrees.
+#[test]
+fn revision_d1_expire_renew_prepared_exits_retire_only_on_saved_c_normal_wp06() {
+    bounded("revision_d1_expire_renew", || {
+        let clock = TestClock::new(now_ms().expect("clock"));
+        let tmp = tempfile::Builder::new()
+            .prefix("wp06-d1-expire-")
+            .tempdir()
+            .expect("tempdir");
+        let dir = tmp.path().join("d");
+        let creds = init_domain(&dir);
+        let tok = creds.p.as_str();
+        let peer = Peer::new();
+        let q = open_clocked(&dir, &clock);
+        let d = d1_prepared_with_exits(&q, tok, &peer, "d1e");
+        close(q);
+
+        // Real expiry through the existing clock, then cold reopen.
+        let renew_ms = d.prep.deadline_ms.saturating_add(1);
+        clock.set(renew_ms);
+        let q = open_clocked(&dir, &clock);
+        let closed = q.call_status(tok, &d.prep.slot).expect("expired status");
+        assert_eq!(closed.snapshot.state, CallState::Closed);
+        assert_eq!(closed.disposition, Some(Disposition::ExpiredUnsent));
+        assert_eq!((closed.snapshot.attempts, closed.snapshot.debits), (0, 0));
+        assert_eq!(
+            Runtime::new(&q, tok).advance(&d.step, KEY.into()),
+            Ok(Yield::Wait("ExpiredUnsent".into()))
+        );
+        d1_assert_pending(&q, tok, &d, "after Expire");
+        let parked = q.turn(tok, &d.owner).expect("parked").step;
+        let resumed = q
+            .turn_resume(tok, "d1e-resume", &parked)
+            .expect("turn_resume after ExpiredUnsent");
+        d1_assert_pending(&q, tok, &d, "after turn_resume");
+
+        let renewed = q
+            .renew_turn(tok, "d1e-renew", &resumed, &closed, "d1_expired_unsent")
+            .expect("renew_turn with pending history exit");
+        assert_eq!(renewed.slot.owner, d.owner);
+        assert_eq!(renewed.slot.ordinal, d.prep.slot.ordinal);
+        assert_eq!(renewed.slot.generation, d.prep.slot.generation + 1);
+        assert_eq!(renewed.state, CallState::Prepared);
+        assert_eq!((renewed.attempts, renewed.debits), (0, 0));
+        assert_eq!(renewed.prepared_ms, renew_ms);
+        assert_eq!(renewed.wire_digest, d.prep.wire_digest);
+        let renewed_wire = q
+            .call_evidence(tok, &renewed.slot)
+            .expect("renewed evidence")
+            .wire;
+        assert_eq!(
+            renewed_wire, d.wire,
+            "renewal keeps the exact original wire"
+        );
+        d1_assert_pending(&q, tok, &d, "after renew_turn");
+        assert_eq!(peer.count(), 2, "expiry and renewal never send");
+        assert_eq!(q.turn(tok, &d.owner).expect("turn").used, 0);
+
+        // Only the Saved settlement of the renewed request retires H1.
+        let current = q.turn(tok, &d.owner).expect("renewed turn").step;
+        assert_eq!(current.slot(), renewed.slot);
+        peer.reply(calls(&[("d1e_list", "log_list", "{}")]));
+        assert!(matches!(
+            Runtime::new(&q, tok).advance(&current, KEY.into()),
+            Ok(Yield::Next(_))
+        ));
+        assert_eq!(peer.count(), 3, "exactly one send, from the renewal");
+        let sent: Value = serde_json::from_slice(&d.wire).expect("wire json");
+        assert_eq!(peer.bodies().last(), Some(&sent));
+        let saved = q
+            .call_snapshot(tok, &renewed.slot)
+            .expect("renewed snap")
+            .expect("renewed present");
+        assert_eq!(saved.state, CallState::Saved);
+        assert_eq!((saved.attempts, saved.debits), (1, 1));
+        let old = q.call_status(tok, &d.prep.slot).expect("old status");
+        assert_eq!(old.disposition, Some(Disposition::ExpiredUnsent));
+        assert_eq!((old.snapshot.attempts, old.snapshot.debits), (0, 0));
+        assert_eq!(q.turn(tok, &d.owner).expect("turn").used, 1);
+        d1_assert_retired(&q, tok, &d, "after Saved");
+        close(q);
+
+        let q = open_clocked(&dir, &clock);
+        d1_assert_retired(&q, tok, &d, "cold reopen");
+        assert_eq!(
+            q.call_snapshot(tok, &renewed.slot).expect("cold snap"),
+            Some(saved)
+        );
+        assert_eq!(q.turn(tok, &d.owner).expect("cold turn").used, 1);
+        assert_eq!(peer.count(), 3, "cold reopen sends nothing");
+        close(q);
+    });
+}
+
+/// D1 (2): `Park(true)` then `Park(false)` on a Prepared step with a history
+/// exit, through the authorized `Calls::control_call` review API. Park is not
+/// a settlement: H1 stays pending, a parked begin is refused with zero sends,
+/// and after unpark the same original slot begins, sends the exact original
+/// wire once, and only its Saved settlement retires H1.
+#[test]
+fn revision_d1_park_unpark_prepared_exits_begin_retire_only_on_saved_c_normal_wp06() {
+    bounded("revision_d1_park_unpark", || {
+        let tmp = tempfile::Builder::new()
+            .prefix("wp06-d1-park-")
+            .tempdir()
+            .expect("tempdir");
+        let dir = tmp.path().join("d");
+        let creds = init_domain(&dir);
+        let tok = creds.p.as_str();
+        let peer = Peer::new();
+        let q = open(&dir);
+        let d = d1_prepared_with_exits(&q, tok, &peer, "d1p");
+
+        let st = q.call_status(tok, &d.prep.slot).expect("status");
+        assert!(!st.parked);
+        let parked = q
+            .control_call(tok, "d1p-park-on", &st, Control::Park)
+            .expect("Park(true) on Prepared");
+        assert!(parked.parked);
+        assert_eq!(parked.snapshot.state, CallState::Prepared);
+        d1_assert_pending(&q, tok, &d, "after Park(true)");
+        assert!(
+            q.begin_turn_step(tok, "d1p-begin-parked", &d.step, KEY.to_owned())
+                .is_err(),
+            "parked step must not begin"
+        );
+        assert_eq!(peer.count(), 2, "parked begin never sends");
+
+        let resumed = q
+            .control_call(tok, "d1p-park-off", &parked, Control::Resume)
+            .expect("Park(false) on Prepared");
+        assert!(!resumed.parked);
+        assert_eq!(resumed.snapshot.state, CallState::Prepared);
+        assert_eq!(resumed.snapshot.request_id, d.prep.request_id);
+        assert_eq!(resumed.snapshot.wire_digest, d.prep.wire_digest);
+        assert_eq!((resumed.snapshot.attempts, resumed.snapshot.debits), (0, 0));
+        d1_assert_pending(&q, tok, &d, "after Park(false)");
+        assert_eq!(q.turn(tok, &d.owner).expect("turn").step, d.step);
+        assert_eq!(q.turn(tok, &d.owner).expect("turn").used, 0);
+
+        // begin_step through Runtime on the original slot; one send, one debit.
+        peer.reply(calls(&[("d1p_list", "log_list", "{}")]));
+        assert!(matches!(
+            Runtime::new(&q, tok).advance(&d.step, KEY.into()),
+            Ok(Yield::Next(_))
+        ));
+        assert_eq!(peer.count(), 3, "exactly one send after unpark");
+        let sent: Value = serde_json::from_slice(&d.wire).expect("wire json");
+        assert_eq!(peer.bodies().last(), Some(&sent), "original wire sent");
+        let saved = q
+            .call_snapshot(tok, &d.prep.slot)
+            .expect("snap")
+            .expect("present");
+        assert_eq!(saved.state, CallState::Saved);
+        assert_eq!(saved.request_id, d.prep.request_id);
+        assert_eq!((saved.attempts, saved.debits), (1, 1));
+        assert_eq!(q.turn(tok, &d.owner).expect("turn").used, 1);
+        d1_assert_retired(&q, tok, &d, "after Saved");
+        close(q);
+
+        let q = open(&dir);
+        d1_assert_retired(&q, tok, &d, "cold reopen");
+        assert_eq!(
+            q.call_snapshot(tok, &d.prep.slot).expect("cold snap"),
+            Some(saved)
+        );
+        assert_eq!(peer.count(), 3, "cold reopen sends nothing");
+        close(q);
     });
 }

@@ -4041,3 +4041,466 @@ fn check_next_wire_carries_result(
         "next wire tool result for {target_call_id} does not match committed notice receipt"
     ))
 }
+
+// ------------------------------------------------------------------ revision D5
+// review.md §3.2 D5: natural-language notice authorization. Default keeps
+// approval-free publication only for an unambiguous positive natural
+// imperative (the existing M1-03 phrase) and typed `accept_notice`; Strict
+// always requires approval. Retraction, query, deletion, cancellation, quoted
+// example and narrative text must carry no grant at all.
+
+/// Exact review counterexamples (no outer quotes).
+const D5_RETRACT: &str = "请撤回刚才发布的本地提醒。";
+const D5_QUERY: &str = "昨天发布的本地提醒内容是什么。";
+const D5_NEGATIVES: [(&str, &str); 10] = [
+    ("d5_neg_ambiguous", "请发布一条本地还是远程提醒。"),
+    (
+        "d5_neg_en_question",
+        "Did you post a reminder to my local inbox?",
+    ),
+    (
+        "d5_neg_en_withdraw",
+        "Please withdraw the reminder in my local inbox.",
+    ),
+    ("d5_neg_retract", D5_RETRACT),
+    ("d5_neg_query", D5_QUERY),
+    ("d5_neg_delete", "删除本地收件箱里已发布的复议提醒。"),
+    ("d5_neg_cancel", "取消在本地收件箱发布复议提醒。"),
+    ("d5_neg_count", "本地收件箱发布过几条复议提醒。"),
+    (
+        "d5_neg_quoted",
+        "操作手册的例句为“仅在本地收件箱发布一次复议提醒”，仅供格式参考。",
+    ),
+    (
+        "d5_neg_narrative",
+        "上周同事已经在本地收件箱发布了一次复议提醒。",
+    ),
+];
+const D5_TYPED_TEXT: &str = "发布复议提醒机会一";
+const D5_TYPED_MSG: &str = "复议提醒：请于周五前确认迁移方案。";
+
+fn revision_d5_domain(
+    tag: &str,
+    mode: Mode,
+) -> (tempfile::TempDir, PathBuf, Credentials, Peer, Queue) {
+    let tmp = tempfile::tempdir().expect("d5 workspace");
+    let dir = tmp.path().join("d");
+    let creds = init_domain(&dir);
+    let peer = Peer::new();
+    let q = open(&dir);
+    let mut cfg = strict_settings(limits(peer.port()));
+    cfg.mode = mode;
+    stage_and_activate(&q, &creds.p, tag, cfg).expect("d5 activate settings");
+    (tmp, dir, creds, peer, q)
+}
+
+/// Claims the accepted input and scripts one otherwise valid `master_notify`
+/// on the authentic basis. Returns (basis, step0, wire index of step 0).
+fn revision_d5_claim(
+    q: &Queue,
+    token: &str,
+    peer: &Peer,
+    rc: &Receipt,
+    tag: &str,
+    call_id: &str,
+    msg: &str,
+) -> (String, StepRef, usize) {
+    let step0 = q
+        .claim_text(token, &format!("{tag}-claim"), &rc.source_id)
+        .expect("d5 claim_text");
+    let tv = q.turn(token, &rc.source_id).expect("d5 turn");
+    let basis = source_ref(&tv.candidate, &rc.source_id);
+    peer.reply(calls(&[(
+        call_id,
+        "master_notify",
+        &notify_args(&basis, msg),
+    )]));
+    (basis, step0, peer.count())
+}
+
+/// Trusted `local_notification_authorized` in the actual step-0 request bound
+/// to `basis`; also checks the tool surface is unchanged.
+fn revision_d5_trusted_flag(peer: &Peer, index: usize, basis: &str) -> Value {
+    let bodies = peer.bodies();
+    let body = bodies.get(index).expect("d5 step-0 request on wire");
+    check_five_tools(body).expect("d5 tool surface unchanged");
+    let blocks: Vec<Value> = body["messages"]
+        .as_array()
+        .expect("d5 messages")
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .filter(|c| c.contains("local_notification_authorized"))
+        .filter_map(|c| serde_json::from_str::<Value>(c).ok())
+        .filter(|t| t["authorized_source"]["ref"] == basis)
+        .collect();
+    assert_eq!(
+        blocks.len(),
+        1,
+        "d5: one trusted block for the authorized source"
+    );
+    blocks[0]["local_notification_authorized"].clone()
+}
+
+fn revision_d5_tool_result(q: &Queue, token: &str, owner: &SourceId, call_id: &str) -> Value {
+    let tv = q.turn(token, owner).expect("d5 final turn");
+    let res = tv
+        .reads
+        .iter()
+        .find(|r| r.call_id == call_id)
+        .and_then(|r| r.result.as_ref())
+        .expect("d5 settled master_notify result");
+    serde_json::from_str(&res.content).expect("d5 tool result json")
+}
+
+fn revision_d5_ids(token: &str, q: &Queue) -> (Vec<(String, u64)>, u64) {
+    let s = q.session(token).expect("d5 session");
+    let ids = parse_inbox(&s.notices)
+        .iter()
+        .map(|n| (n.id.clone(), n.published_ms))
+        .collect();
+    (ids, s.consumed)
+}
+
+/// A natural input without a grant: trusted flag false, exact
+/// `MissingAuthorization`, no approval park, no publication or consumption.
+fn revision_d5_refused(
+    q: &Queue,
+    token: &str,
+    peer: &Peer,
+    tag: &str,
+    text: &str,
+    msg: &str,
+) -> SourceId {
+    let before = revision_d5_ids(token, q);
+    let rc = q
+        .accept_text(token, &format!("{tag}-accept"), text)
+        .expect("d5 accept_text negative");
+    let call_id = format!("call_{tag}");
+    let (basis, step0, first) = revision_d5_claim(q, token, peer, &rc, tag, &call_id, msg);
+    peer.reply(answer("未获本地提醒授权，未发布任何通知。"));
+    let run = drive_turn(q, token, step0, KEY, D03_ALLOWANCE, None, tag, None);
+    assert_eq!(
+        revision_d5_trusted_flag(peer, first, &basis),
+        json!(false),
+        "{text}: trusted local_notification_authorized must be false"
+    );
+    assert!(
+        matches!(run.end, TurnEnd::Output(_)),
+        "{text}: refused turn closes without approval park: {:?}",
+        run.end
+    );
+    assert_eq!(
+        peer.count(),
+        first + 2,
+        "{text}: exactly two controlled steps"
+    );
+    let result = revision_d5_tool_result(q, token, &rc.source_id, &call_id);
+    assert_eq!(
+        result["error"], "MissingAuthorization",
+        "{text}: exact refusal"
+    );
+    assert!(
+        result.get("notice_id").is_none(),
+        "{text}: no notice receipt"
+    );
+    let tv = q.turn(token, &rc.source_id).expect("d5 refused turn");
+    assert!(
+        tv.parked.is_none() && tv.pending.is_none(),
+        "{text}: no approval request"
+    );
+    assert_eq!(
+        revision_d5_ids(token, q),
+        before,
+        "{text}: no publication or consumption"
+    );
+    rc.source_id
+}
+
+/// Default mode: exact counterexamples and negative classes are refused; the
+/// legal natural imperative and typed `accept_notice` publish once without
+/// approval; cold reopen preserves state and a post-reopen negative still has
+/// no permission (no reuse of an existing notice).
+#[test]
+fn revision_d5_default_natural_counterexamples_refused_c_normal_wp06() {
+    // Near-boundary classifier table for the refined grant (full flows below).
+    for legal in [
+        PROMPT_NOTIFY,
+        "请发布一条本地提醒。",
+        "请在本地收件箱发布一条复议提醒。",
+        "Please post a reminder to my local inbox.",
+        "publish a reminder in the local inbox",
+    ] {
+        assert!(
+            crate::main::notice_grant(legal).is_some(),
+            "legal grant: {legal}"
+        );
+    }
+    for refused in D5_NEGATIVES.iter().map(|(_, t)| *t).chain([
+        "请在本地收件箱发布复议提醒和周报通知。",
+        "请发布一条本地提醒吗",
+        "请发布一条本地或远程提醒。",
+        "Please post a reminder to my remote inbox.",
+        "Post a reminder to my local inbox?",
+        "Please don't post a reminder to my local inbox.",
+        D5_TYPED_TEXT,
+    ]) {
+        assert!(
+            crate::main::notice_grant(refused).is_none(),
+            "no grant: {refused}"
+        );
+    }
+
+    let (_tmp, dir, creds, peer, q) = revision_d5_domain("d5-def-cfg", Mode::Default);
+    let p = creds.p.as_str();
+    let refused: Vec<SourceId> = D5_NEGATIVES
+        .iter()
+        .map(|(tag, text)| revision_d5_refused(&q, p, &peer, tag, text, "复议提醒：不应发布。"))
+        .collect();
+    assert_eq!(revision_d5_ids(p, &q), (Vec::new(), 0));
+
+    // Legal natural imperative (existing M1-03 phrase): direct publish.
+    let rc = q
+        .accept_text(p, "d5_def_nat-accept", PROMPT_NOTIFY)
+        .expect("accept natural");
+    let (basis, step0, first) = revision_d5_claim(
+        &q,
+        p,
+        &peer,
+        &rc,
+        "d5_def_nat",
+        "call_d5_def_nat",
+        CONTROLLED_NOTICE_MSG,
+    );
+    peer.reply(answer(CONTROLLED_ANSWER));
+    let run = drive_turn(&q, p, step0, KEY, D03_ALLOWANCE, None, "d5defnat", None);
+    assert_eq!(revision_d5_trusted_flag(&peer, first, &basis), json!(true));
+    assert!(
+        matches!(run.end, TurnEnd::Output(_)),
+        "natural: {:?}",
+        run.end
+    );
+    assert_eq!(peer.count(), first + 2);
+    let res = revision_d5_tool_result(&q, p, &rc.source_id, "call_d5_def_nat");
+    assert!(
+        res["notice_id"].is_string(),
+        "natural publish receipt: {res}"
+    );
+    let s = q.session(p).expect("s natural");
+    let n = parse_inbox(&s.notices);
+    assert_eq!(n.len(), 1);
+    assert_eq!(s.consumed, 0, "default natural consumes 0 approvals");
+    assert_eq!(n[0].message, CONTROLLED_NOTICE_MSG);
+    assert_eq!(n[0].source, rc.source_id);
+    assert_eq!(res["notice_id"], json!(n[0].id));
+
+    // Typed accept_notice with explicit identity: direct publish.
+    let rt = q
+        .accept_notice(
+            p,
+            "d5_def_typed-accept",
+            D5_TYPED_TEXT,
+            "d5-origin",
+            "d5-purpose",
+            "d5-opp-1",
+        )
+        .expect("accept_notice");
+    let (basis_t, step_t, first_t) = revision_d5_claim(
+        &q,
+        p,
+        &peer,
+        &rt,
+        "d5_def_typed",
+        "call_d5_def_typed",
+        D5_TYPED_MSG,
+    );
+    peer.reply(answer("机会一提醒已发布。"));
+    let run_t = drive_turn(&q, p, step_t, KEY, D03_ALLOWANCE, None, "d5deftyped", None);
+    assert_eq!(
+        revision_d5_trusted_flag(&peer, first_t, &basis_t),
+        json!(true)
+    );
+    assert!(
+        matches!(run_t.end, TurnEnd::Output(_)),
+        "typed: {:?}",
+        run_t.end
+    );
+    assert_eq!(peer.count(), first_t + 2);
+    let s = q.session(p).expect("s typed");
+    let n = parse_inbox(&s.notices);
+    assert_eq!(n.len(), 2);
+    assert_eq!(s.consumed, 0, "default typed consumes 0 approvals");
+    let typed = n
+        .iter()
+        .find(|x| x.source == rt.source_id)
+        .expect("typed notice");
+    assert_eq!(typed.message, D5_TYPED_MSG);
+    assert!(
+        n.iter()
+            .all(|x| x.read_ms.is_none() && x.presented.is_empty())
+    );
+    let published = revision_d5_ids(p, &q);
+    let arrivals = peer.count();
+    q.stop(WAIT).expect("stop default");
+    drop(q);
+
+    // Cold reopen: same notices/timestamps, zero consumption, no resend; the
+    // persisted refusal stays exact; a fresh negative still cannot publish or
+    // reuse the existing notice with the same message.
+    let q = open(&dir);
+    assert_eq!(revision_d5_ids(p, &q), published, "cold state preserved");
+    assert_eq!(peer.count(), arrivals, "reopen sends nothing");
+    for ((tag, text), owner) in D5_NEGATIVES.iter().zip(&refused) {
+        assert_eq!(
+            revision_d5_tool_result(&q, p, owner, &format!("call_{tag}"))["error"],
+            "MissingAuthorization",
+            "{text}: cold refusal preserved"
+        );
+    }
+    let _ = revision_d5_refused(
+        &q,
+        p,
+        &peer,
+        "d5_cold_query",
+        D5_QUERY,
+        CONTROLLED_NOTICE_MSG,
+    );
+    q.stop(WAIT).expect("stop cold");
+}
+
+/// Strict mode: a counterexample is refused without parking; the legal natural
+/// imperative parks, publishes exactly once after approval (consumed 1) and
+/// survives cold reopen without duplicate consumption; denial publishes nothing.
+#[test]
+fn revision_d5_strict_natural_approval_once_and_denial_c_normal_wp06() {
+    // A: approve.
+    {
+        let (_tmp, dir, creds, peer, q) = revision_d5_domain("d5-sa-cfg", Mode::Strict);
+        let p = creds.p.as_str();
+        let _ = revision_d5_refused(
+            &q,
+            p,
+            &peer,
+            "d5_strict_retract",
+            D5_RETRACT,
+            "复议提醒：不应发布。",
+        );
+
+        let rc = q
+            .accept_text(p, "d5_sa-accept", PROMPT_NOTIFY)
+            .expect("accept");
+        let (basis, step0, first) = revision_d5_claim(
+            &q,
+            p,
+            &peer,
+            &rc,
+            "d5_sa",
+            "call_d5_sa",
+            CONTROLLED_NOTICE_MSG,
+        );
+        let rt = Runtime::new(&q, p);
+        assert_eq!(
+            rt.advance(&step0, KEY.into()),
+            Ok(Yield::Wait("Approval".into()))
+        );
+        drop(rt);
+        assert_eq!(revision_d5_trusted_flag(&peer, first, &basis), json!(true));
+        assert_eq!(revision_d5_ids(p, &q), (Vec::new(), 0), "parked: no effect");
+        let parked = q.turn(p, &rc.source_id).expect("parked");
+        let binding = parked.pending.clone().expect("binding");
+        q.approval_decide(p, "d5_sa-approve", &parked.step, &binding, true)
+            .expect("approve");
+        let dec = q.turn(p, &rc.source_id).expect("decided");
+        let resumed = q.turn_resume(p, "d5_sa-resume", &dec.step).expect("resume");
+        peer.reply(answer(CONTROLLED_ANSWER));
+        let run = drive_turn(&q, p, resumed, KEY, D03_ALLOWANCE, None, "d5sa", None);
+        assert!(
+            matches!(run.end, TurnEnd::Output(_)),
+            "approved: {:?}",
+            run.end
+        );
+        assert_eq!(
+            peer.count(),
+            first + 2,
+            "original call reused after approval"
+        );
+        let s = q.session(p).expect("s approved");
+        let n = parse_inbox(&s.notices);
+        assert_eq!(n.len(), 1, "authorized publication exactly once");
+        assert_eq!(s.consumed, 1);
+        assert_eq!(n[0].message, CONTROLLED_NOTICE_MSG);
+        assert_eq!(n[0].source, rc.source_id);
+        let published = revision_d5_ids(p, &q);
+        assert!(
+            q.approval_decide(p, "d5_sa-redecide", &dec.step, &binding, true)
+                .is_err(),
+            "re-decision refused"
+        );
+        assert_eq!(revision_d5_ids(p, &q), published, "re-decision no effect");
+        let arrivals = peer.count();
+        q.stop(WAIT).expect("stop strict approve");
+        drop(q);
+
+        let q = open(&dir);
+        assert_eq!(
+            revision_d5_ids(p, &q),
+            published,
+            "cold: no duplicate consumption"
+        );
+        assert_eq!(peer.count(), arrivals, "cold reopen sends nothing");
+        q.stop(WAIT).expect("stop strict approve cold");
+    }
+
+    // B: deny.
+    {
+        let (_tmp, dir, creds, peer, q) = revision_d5_domain("d5-sd-cfg", Mode::Strict);
+        let p = creds.p.as_str();
+        let rc = q
+            .accept_text(p, "d5_sd-accept", PROMPT_NOTIFY)
+            .expect("accept");
+        let (basis, step0, first) = revision_d5_claim(
+            &q,
+            p,
+            &peer,
+            &rc,
+            "d5_sd",
+            "call_d5_sd",
+            CONTROLLED_NOTICE_MSG,
+        );
+        let rt = Runtime::new(&q, p);
+        assert_eq!(
+            rt.advance(&step0, KEY.into()),
+            Ok(Yield::Wait("Approval".into()))
+        );
+        drop(rt);
+        assert_eq!(revision_d5_trusted_flag(&peer, first, &basis), json!(true));
+        let parked = q.turn(p, &rc.source_id).expect("parked");
+        let binding = parked.pending.clone().expect("binding");
+        q.approval_decide(p, "d5_sd-deny", &parked.step, &binding, false)
+            .expect("deny");
+        let dec = q.turn(p, &rc.source_id).expect("denied");
+        let resumed = q.turn_resume(p, "d5_sd-resume", &dec.step).expect("resume");
+        peer.reply(answer("您已拒绝本次提醒发布，未在本地收件箱创建通知。"));
+        let run = drive_turn(&q, p, resumed, KEY, D03_ALLOWANCE, None, "d5sd", None);
+        assert!(
+            matches!(run.end, TurnEnd::Output(_)),
+            "denied: {:?}",
+            run.end
+        );
+        assert_eq!(peer.count(), first + 2);
+        assert_eq!(
+            revision_d5_tool_result(&q, p, &rc.source_id, "call_d5_sd")["error"],
+            "Denied"
+        );
+        assert_eq!(
+            revision_d5_ids(p, &q),
+            (Vec::new(), 0),
+            "denial: no side effects"
+        );
+        q.stop(WAIT).expect("stop strict deny");
+        drop(q);
+
+        let q = open(&dir);
+        assert_eq!(revision_d5_ids(p, &q), (Vec::new(), 0), "cold denial state");
+        q.stop(WAIT).expect("stop strict deny cold");
+    }
+}

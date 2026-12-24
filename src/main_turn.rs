@@ -80,7 +80,7 @@ impl Op {
                 match control {
                     Control::Reply(..) => "turn.reply",
                     Control::Wait(_) => "turn.wait",
-                    Control::Resume => "turn.resume",
+                    Control::Resume | Control::CorrectReceipt => "turn.resume",
                     Control::Replan(..) | Control::ReplanActive(..) => "turn.replan",
                     Control::End(_) => "turn.end",
                     Control::Grant(_) => "turn.grant",
@@ -123,7 +123,8 @@ pub(crate) struct Turn {
     pub awaiting: Option<(String, u64)>,
     pub question: Option<String>,
     pub(crate) commitment_calls: Option<Vec<Value>>,
-    acceptance: Vec<String>,
+    pub(crate) acceptance: Vec<String>,
+    pub(crate) correcting_receipt: bool,
     pub length: usize,
     pub settings: Option<Settings>,
     pub guidance: Vec<String>,
@@ -163,6 +164,7 @@ impl Turn {
             question: None,
             commitment_calls: None,
             acceptance: vec![],
+            correcting_receipt: false,
             length,
             boot,
             settings: None,
@@ -1454,7 +1456,15 @@ impl Turn {
                 "ReplyBound"
             }
             Control::Grant(_) | Control::AutoGrant => {
-                if !self.view.waits.iter().any(|w| w == "Quota") {
+                // The last allowed send may itself require a replan or a
+                // receipt correction. An explicit grant replenishes only the
+                // exhausted allowance, leaving that other dependency in place.
+                let exhausted = matches!(control, Control::Grant(_))
+                    && self.view.used == self.view.allowance
+                    && (self.view.waits == ["Capacity"]
+                        || (!self.correcting_receipt
+                            && self.view.waits == ["InvalidCommitmentReceipt"]));
+                if !exhausted && !self.view.waits.iter().any(|w| w == "Quota") {
                     return Err(Error::Conflict);
                 }
                 let (count, base) = match control {
@@ -1574,6 +1584,23 @@ impl Turn {
                 self.view.waits.retain(|x| x != "Approval");
                 if *allow { "Approved" } else { "Denied" }
             }
+            Control::CorrectReceipt => {
+                if self.correcting_receipt
+                    || self.view.waits != ["InvalidCommitmentReceipt"]
+                    || self.view.used >= self.view.allowance
+                    || self.view.reads.iter().any(|r| !r.paired)
+                {
+                    return Err(Error::Conflict);
+                }
+                // Preserve the original Saved draft and the committed Work
+                // result. The owner authorizes just one answer-only step.
+                self.correcting_receipt = true;
+                self.view.step.ordinal = crate::application::revision_next(self.view.step.ordinal)?;
+                self.view.step.generation = 0;
+                self.view.waits.clear();
+                self.view.parked = None;
+                "CorrectingReceipt"
+            }
             Control::Resume => {
                 // The serialized writer checks the session's prior slot,
                 // including displacement caused by withdrawn visibility.
@@ -1592,11 +1619,8 @@ impl Turn {
                 "Resumed"
             }
             Control::Replan(cfg, rev, replace) => {
-                let eligible = if *replace {
-                    parked.is_none() && self.view.waits.is_empty()
-                } else {
-                    parked == Some("Capacity") && self.view.waits == ["Capacity"]
-                };
+                let eligible = (*replace && parked.is_none() && self.view.waits.is_empty())
+                    || (parked == Some("Capacity") && self.view.waits == ["Capacity"]);
                 if !eligible || *rev <= self.settings_rev {
                     return Err(Error::Conflict);
                 }
@@ -1663,6 +1687,10 @@ impl MainRole<'_> {
         let i = &inv.intent;
         if step.owner != i.owner || t.view.parked.is_some() {
             return Err(Error::Conflict);
+        }
+        if t.correcting_receipt {
+            self.park(step, "InvalidCommitmentReceipt")?;
+            return Err(Error::NoProgress);
         }
         let args: Value = serde_json::from_str(&i.arguments).map_err(|_| Error::Invalid)?;
         let fingerprint = digest(json!([i.name, args]).to_string().as_bytes());

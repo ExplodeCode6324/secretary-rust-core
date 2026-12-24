@@ -123,7 +123,14 @@ impl Preparation {
                 && self.tools == old.tools
                 && (self.step.is_some() || self.tools == Pin::from(b"[]"));
         }
+        // A Main capacity successor is a separate, explicitly authorized
+        // request. Its one permitted send is still charged to the same turn.
+        let capacity = previous.rejected_step()
+            && self.settings_rev > old.settings_rev
+            && self.retry_limit == 0
+            && self.credit == 1;
         let eligible = s.state == CallState::Prepared
+            || capacity
             || (s.state == CallState::Closed
                 && previous.recovery.disposition == Some(Disposition::Capacity)
                 && self.wire != old.wire);
@@ -135,7 +142,7 @@ impl Preparation {
                 && self.retry_limit <= old.retry_limit);
         eligible
             && policy
-            && s.attempts <= self.retry_limit
+            && (capacity || s.attempts <= self.retry_limit)
             && s.saved.is_none()
             && at_ms >= s.prepared_ms
             && at_ms < s.deadline_ms
@@ -299,10 +306,41 @@ struct Chain {
     snapshot: Snapshot,
     boot: Option<String>,
     result: Option<(Pin, Pin)>,
+    saved_event: Option<u64>,
     tail: u64,
 }
 
 impl Chain {
+    fn rejected_step(&self) -> bool {
+        self.first.step.is_some()
+            && self.snapshot.state == CallState::Closed
+            && self.recovery.disposition == Some(Disposition::Capacity)
+            && self.snapshot.attempts == self.snapshot.max_attempts
+            && self.snapshot.remaining == 0
+    }
+
+    // Ending an unsent binding is distinct from renewing an entire
+    // never-sent chain. Only the latter needs zero lifetime debits.
+    fn can_cancel_unsent(&self) -> bool {
+        let s = &self.snapshot;
+        if s.state != CallState::Prepared || s.current_attempt.is_some() {
+            return false;
+        }
+        if s.attempts == 0 {
+            return s.debits == 0 && self.recovery.attempts.is_empty();
+        }
+        // Chain::apply admits a charged Closed predecessor of a Main
+        // preparation only on a verified capacity rejection. Every recorded
+        // intent must have belonged to that predecessor.
+        self.first.step.is_some()
+            && self.first.predecessor.as_ref().is_some_and(|old| {
+                old.state == CallState::Closed
+                    && s.attempts == old.attempts
+                    && s.debits == old.debits
+                    && self.recovery.attempts.len() == old.attempts as usize
+            })
+    }
+
     // A replan may have dropped history. A disclosure about this request
     // cannot be used to reveal an attempt from an earlier generation.
     fn observe_history(&self) {
@@ -321,7 +359,7 @@ impl Chain {
 
     // Rebuild only from durable, typed decisions. No present-day clock,
     // credentials, template, price, or model limits can alter an old receipt.
-    fn apply(prev: Option<Self>, tx: u64, change: Transition) -> Result<Self> {
+    fn apply(prev: Option<Self>, tx: u64, event: u64, change: Transition) -> Result<Self> {
         let Transition {
             slot,
             at_ms,
@@ -344,6 +382,7 @@ impl Chain {
                     return Err(Error::Domain);
                 }
                 let mut recovery = Recovery::default();
+                let mut max_attempts = first.retry_limit.checked_add(1).ok_or(Error::Domain)?;
                 let (prepared_ms, deadline_ms, attempts, debits, remaining) = match prev {
                     None if slot.generation == 0
                         && first.predecessor.is_none()
@@ -363,6 +402,12 @@ impl Chain {
                             && first.replaces(&parent, at_ms) =>
                     {
                         let old = &parent.snapshot;
+                        let capacity = parent.rejected_step();
+                        if capacity {
+                            // No automatic retries: one intent for this generation,
+                            // with the original deadline and cumulative ledger.
+                            max_attempts = old.attempts.checked_add(1).ok_or(Error::Domain)?;
+                        }
                         recovery = parent.recovery;
                         recovery.disposition = None;
                         // The next generation can drop history. Preserve the
@@ -383,7 +428,11 @@ impl Chain {
                                     .map_err(|_| Error::Domain)?,
                                 old.attempts,
                                 old.debits,
-                                old.remaining,
+                                if capacity {
+                                    first.credit
+                                } else {
+                                    old.remaining
+                                },
                             )
                         }
                     }
@@ -397,7 +446,7 @@ impl Chain {
                     prepared_ms,
                     deadline_ms,
                     attempts,
-                    max_attempts: first.retry_limit.checked_add(1).ok_or(Error::Domain)?,
+                    max_attempts,
                     debits,
                     remaining,
                     current_attempt: None,
@@ -409,6 +458,7 @@ impl Chain {
                     snapshot,
                     boot: None,
                     result: None,
+                    saved_event: None,
                     tail: tx,
                 })
             }
@@ -439,7 +489,14 @@ impl Chain {
                 if chain.snapshot.slot != slot {
                     return Err(Error::Domain);
                 }
+                // A Review can also resolve a call. Neither that decision nor
+                // late evidence for an existing result is a saved Finish.
+                let finishing = matches!(*outcome, ResultKind::Saved { .. })
+                    && chain.snapshot.state != CallState::Saved;
                 chain.resolve(&attempt, frames, *outcome, at_ms)?;
+                if finishing && chain.snapshot.state == CallState::Saved {
+                    chain.saved_event = Some(event);
+                }
                 chain.tail = tx;
                 Ok(chain)
             }
@@ -645,7 +702,7 @@ fn load_chain(
             }
         }
         verify_edges(db, tx, &record.change)?;
-        chain = Some(Chain::apply(chain, tx, record)?);
+        chain = Some(Chain::apply(chain, tx, event, record)?);
     }
     let Some(mut chain) = chain.filter(|c| c.snapshot.slot == *slot) else {
         return Ok(None);
@@ -740,7 +797,7 @@ impl Local {
                 match chain.snapshot.state {
                     CallState::Sending | CallState::Uncertain => return Err(Error::Conflict),
                     CallState::Prepared => {
-                        if chain.snapshot.attempts != 0 || chain.snapshot.debits != 0 {
+                        if !chain.can_cancel_unsent() {
                             return Err(Error::Conflict);
                         }
                         let review = Review {
@@ -768,13 +825,16 @@ impl Local {
         if expect_prior != prior.is_some() {
             return Err(Error::Conflict);
         }
+        let capacity = turn.view.parked.as_deref() == Some("Capacity");
         if let Some(chain) = &prior {
-            if chain.snapshot.state != CallState::Prepared
-                || chain.snapshot.attempts != 0
-                || chain.snapshot.debits != 0
-                || chain.recovery.parked
-                || now >= chain.snapshot.deadline_ms
-            {
+            let eligible = if capacity {
+                chain.rejected_step() && turn.view.used < turn.view.allowance && !turn.expired(now)
+            } else {
+                chain.snapshot.state == CallState::Prepared
+                    && chain.snapshot.attempts == 0
+                    && chain.snapshot.debits == 0
+            };
+            if !eligible || chain.recovery.parked || now >= chain.snapshot.deadline_ms {
                 return Err(Error::Conflict);
             }
             for (_, _, pin) in chain.first.pins() {
@@ -814,6 +874,23 @@ impl Local {
             }
         }
         if let Some(prior) = prior {
+            if capacity {
+                let original: RequestPlan =
+                    serde_json::from_slice(&prior.first.checkpoint.read(self)?)
+                        .map_err(|_| Error::CorruptObject)?;
+                let plan = &resolved.plan;
+                let old_window = provider::usable(&original.limits.native, &original.budget)?;
+                let new_window = provider::usable(&plan.limits.native, &plan.budget)?;
+                // Decreasing only the safety margin or changing a revision
+                // cannot establish new capacity. WP06 fixes output at 2048.
+                let mut comparable = original.budget;
+                comparable.configured = plan.budget.configured.clone();
+                let larger = new_window > old_window
+                    && provider::usable(&plan.limits.native, &comparable)? > old_window;
+                if !larger && frozen.wire.len() >= prior.first.wire.length {
+                    return Err(Error::Conflict);
+                }
+            }
             let exits = (!assembly.safe_exits.is_empty() || !assembly.forced_exits.is_empty())
                 .then_some(assembly);
             let first =
@@ -999,38 +1076,29 @@ impl Local {
         p: &Principal,
         upper: u64,
     ) -> Result<Vec<(u64, crate::context::Assembly)>> {
+        // The SQL index groups reviews, failures and responses as "finish".
+        // Replay only candidate chains through the canonical verifier, including
+        // proofs, predecessor identity, event edges and attempt disposition.
         let mut stmt = self.db.prepare_cached(
-            "SELECT c.tx_seq,c.event_seq,c.command_id,c.body,c.proof,min(f.event_seq)
-             FROM call_receipts c JOIN call_receipts f USING(source_id,ordinal,generation,principal)
-             WHERE c.principal=?1 AND c.action='prepare' AND f.action='finish'
-             AND f.event_seq<=?2 AND c.tx_seq<f.tx_seq
-             AND json_type(CAST(c.body AS TEXT), '$.change.Prepare.exits')='object'
-             GROUP BY c.tx_seq ORDER BY min(f.event_seq)",
+            "SELECT source_id,ordinal,generation FROM call_receipts
+             WHERE principal=?1 AND action='prepare' AND event_seq<=?2
+             AND json_type(CAST(body AS TEXT), '$.change.Prepare.exits')='object'",
         )?;
         let mut rows = stmt.query(params![p.0, upper])?;
         let mut out = vec![];
         while let Some(row) = rows.next()? {
-            let body: Vec<u8> = row.get(3)?;
-            let command: String = row.get(2)?;
-            let expected = stamp(
-                &self.identity,
-                &p.0,
-                &command,
-                row.get(0)?,
-                row.get(1)?,
-                &body,
-            )?;
-            if expected != row.get::<_, String>(4)? {
-                return Err(Error::Domain);
-            }
-            let record: Transition = serde_json::from_slice(&body).map_err(|_| Error::Domain)?;
-            let Change::Prepare(prep) = record.change else {
-                return Err(Error::Domain);
+            let slot = CallSlot {
+                role: CallRole::Main,
+                owner: SourceId(row.get(0)?),
+                ordinal: row.get(1)?,
+                generation: row.get(2)?,
             };
-            if let Some(assembly) = prep.exits {
-                out.push((row.get(5)?, assembly));
+            let chain = load_chain(&self.db, &self.identity, &p.0, &slot)?.ok_or(Error::Domain)?;
+            if let Some(event) = chain.saved_event.filter(|event| *event <= upper) {
+                out.push((event, chain.first.exits.ok_or(Error::Domain)?));
             }
         }
+        out.sort_unstable_by_key(|(event, _)| *event);
         Ok(out)
     }
 
@@ -1576,6 +1644,11 @@ impl CallPort for Local {
                 prior.first.tools.verify(self, &canonical(&plan.tools)?)?;
                 prior.first.wire.verify(self, &frozen.wire)?;
             } else if prior.recovery.disposition == Some(Disposition::Capacity) {
+                // A role-owned step needs a Master turn.replan and its
+                // atomic handoff. A bare Call replacement cannot grant it.
+                if prior.first.step.is_some() {
+                    return Err(Error::Conflict);
+                }
                 let original: RequestPlan =
                     serde_json::from_slice(&prior.first.checkpoint.read(self)?)
                         .map_err(|_| Error::CorruptObject)?;
@@ -1598,18 +1671,15 @@ impl CallPort for Local {
             use crate::main_turn::TurnPort;
             let turn = self.load_turn(actor, &plan.input.receipt.source_id)?;
             if turn.text {
-                let (checked, assembly) = turn.text_assembly(
-                    plan.input.clone(),
-                    plan.grant_rev,
-                    &self.session_view(actor)?,
-                )?;
+                let session = self.session_view(actor)?;
+                let (checked, assembly) =
+                    turn.text_assembly(plan.input.clone(), plan.grant_rev, &session)?;
                 if &checked != plan {
                     return Err(Error::Conflict);
                 }
                 // Exiting a protected group requires verified direct readback.
                 // This preflight runs before opening the write transaction.
                 if !assembly.forced_exits.is_empty() {
-                    let session = self.session_view(actor)?;
                     for (q, a) in &session.history {
                         if assembly.forced_exits.contains(&q.source) {
                             self.read_object(actor, &q.source, Role::Text)?;

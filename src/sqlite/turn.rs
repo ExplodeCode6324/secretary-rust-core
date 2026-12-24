@@ -216,17 +216,21 @@ impl TurnPort for Local {
             params![r.tx_seq, step.owner.0],
             |row| row.get(0),
         )?;
-        let mut generation = step.generation;
-        if let Origin::Turn(cmd) = self.origin_at(p, r)?
-            && matches!(cmd.op, Op::Control(_, Control::Replan(_, _, true)))
-        {
-            generation = crate::application::revision_next(generation)?;
+        let mut successor = step.clone();
+        successor.revision = revision;
+        if let Origin::Turn(cmd) = self.origin_at(p, r)? {
+            match cmd.op {
+                Op::Control(_, Control::Replan(_, _, true)) => {
+                    successor.generation = crate::application::revision_next(step.generation)?;
+                }
+                Op::Control(_, Control::CorrectReceipt) => {
+                    successor.ordinal = crate::application::revision_next(step.ordinal)?;
+                    successor.generation = 0;
+                }
+                _ => {}
+            }
         }
-        Ok(crate::runtime::StepRef {
-            revision,
-            generation,
-            ..step.clone()
-        })
+        Ok(successor)
     }
     fn session_view(&self, p: &Principal) -> Result<SessionView> {
         self.session_view_at(p, i64::MAX as u64)
@@ -429,7 +433,8 @@ impl Local {
                                     _,
                                     Control::Replan(_, _, true) | Control::ReplanActive(..)
                                 )
-                            ) {
+                            ) && t.view.parked.is_none()
+                            {
                                 if session.active.as_ref() != Some(&cmd.owner) {
                                     return Err(Error::Conflict);
                                 }
@@ -442,8 +447,18 @@ impl Local {
                                 return Err(Error::Conflict);
                             }
                         }
-                        Op::Control(_, Control::Resume) => {
+                        Op::Control(_, control @ (Control::Resume | Control::CorrectReceipt)) => {
                             session.require_slot(&cmd.owner, true)?;
+                            if matches!(control, Control::CorrectReceipt)
+                                && (t.expired(crate::call::now_ms()?)
+                                    || !t.receipts_match(&session, &t.acceptance.join(" "))
+                                    || self
+                                        .call_snapshot(p, &t.view.step.slot())?
+                                        .and_then(|s| s.saved)
+                                        .is_none_or(|s| s.stop != crate::call::Stop::End))
+                            {
+                                return Err(Error::Conflict);
+                            }
                             if t.view.waits == ["PendingReview"] {
                                 let seq = session.input(&cmd.owner)?.seq;
                                 if session

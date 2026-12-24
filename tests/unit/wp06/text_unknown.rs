@@ -5,17 +5,26 @@
 //! temporary domains; no direct SQL, no fake receipts, no network outside
 //! 127.0.0.1 loopback listeners.
 
-use super::fixture::{KEY, Peer, WAIT, answer, fragment, limits, open, ref_args, stream};
+use super::fixture::{
+    CHAT, KEY, Peer, WAIT, answer, bounded, close, fragment, limits, mentions, open, ref_args,
+    stream,
+};
 use super::text_fixture::{
     TextDomain, TurnEnd, accept_and_claim, drive_turn, read_original_text, stage_and_activate,
+    text_settings,
 };
+use crate::SourceId;
+use crate::call::Snapshot;
 use crate::call::{
     AttemptAdapter, Budget, CallState, Calls, Control, Disposition, Limit, Limits, Measure, Merge,
     Metric, Probe, Reading, RequestPlan, Unit, VerificationReply, now_ms,
 };
 use crate::log::{InputRef, Span};
 use crate::queue::{Config, Lane, Phase, Queue};
+use crate::runtime::{Runtime, Settings, StepRef, Yield};
+use crate::settings;
 use crate::{Credentials, Error, Recovery, Store, probe};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -1076,4 +1085,748 @@ fn wp05_metering_handoff_merge_and_missing_never_zero_c_normal_wp06() {
     assert_eq!(s5.usage.reasoning, Metric::Conflict);
 
     q.stop(WAIT).expect("stop");
+}
+
+// ------------------------------------------- D2: real Main text remote 413
+
+const D2_413_BODY: &str =
+    r#"{"error":{"code":"context_length_exceeded","message":"context too long"}}"#;
+const D2_PROMPT: &str = "D2 请用一句话说明什么是幂等性。";
+const D2_ANSWER: &str = "D2 正式答复：幂等性指重复执行结果一致。";
+const D2_SHORT_INSTRUCTIONS: &str = "Answer the current request briefly.";
+const D2_LONG_MARK: &str = "你是 Master 的秘书";
+
+type D2Reply = (&'static str, &'static str, String);
+
+/// Loopback-only scripted peer: replies with queued `(status, mime, body)` in
+/// order, records every chat body before replying, and answers unscripted
+/// requests with 503 (never a model response).
+struct D2Peer {
+    port: u16,
+    script: Arc<Mutex<VecDeque<D2Reply>>>,
+    bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl D2Peer {
+    fn new() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind d2 peer");
+        let port = listener.local_addr().expect("addr").port();
+        let script: Arc<Mutex<VecDeque<D2Reply>>> = Arc::default();
+        let bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (queued, seen, halt) = (Arc::clone(&script), Arc::clone(&bodies), Arc::clone(&stop));
+        let thread = std::thread::Builder::new()
+            .name("wp06-d2-peer".into())
+            .spawn(move || {
+                for conn in listener.incoming() {
+                    if halt.load(SeqCst) {
+                        break;
+                    }
+                    let Ok(mut s) = conn else { continue };
+                    if let Some((chat, body)) = d2_read_request(&mut s) {
+                        let reply = if chat {
+                            seen.lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(body);
+                            queued
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .pop_front()
+                        } else {
+                            None
+                        };
+                        let (status, mime, payload) = reply.unwrap_or((
+                            "503 Service Unavailable",
+                            "application/json",
+                            r#"{"error":"no scripted reply"}"#.to_owned(),
+                        ));
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.flush();
+                    }
+                    let _ = s.shutdown(Shutdown::Both);
+                }
+            })
+            .expect("spawn d2 peer");
+        Self {
+            port,
+            script,
+            bodies,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.port
+    }
+
+    fn push(&self, status: &'static str, mime: &'static str, body: String) {
+        self.script
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back((status, mime, body));
+    }
+
+    fn count(&self) -> usize {
+        self.bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    fn bodies(&self) -> Vec<Vec<u8>> {
+        self.bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Drop for D2Peer {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn d2_read_request(stream: &mut TcpStream) -> Option<(bool, Vec<u8>)> {
+    stream.set_read_timeout(Some(WAIT)).ok()?;
+    let mut r = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    if r.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let chat = parts.next() == Some("POST") && parts.next() == Some(CHAT);
+    let mut len = 0usize;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).ok()? == 0 {
+            return None;
+        }
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            len = v.trim().parse().ok()?;
+        }
+    }
+    let mut body = Vec::new();
+    (&mut r).take(len as u64).read_to_end(&mut body).ok()?;
+    Some((chat, body))
+}
+
+fn d2_json(raw: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(raw).expect("chat request body is JSON")
+}
+
+fn d2_sized(port: u16, window: u64, input: Limit) -> Settings {
+    let mut cfg = text_settings(limits(port));
+    cfg.budget.configured = Limits {
+        window: Limit::Known(window),
+        input,
+        output: Limit::Known(2_048),
+    };
+    cfg
+}
+
+struct D2Parked {
+    q: Queue,
+    tok: String,
+    owner: SourceId,
+    parked: StepRef,
+    snap: Snapshot,
+    rev0: u64,
+    allowance: u64,
+}
+
+/// Real Main text path: activate `cfg`, accept + claim, `Runtime::advance`
+/// performs exactly one actual send, the peer answers HTTP 413, and the turn
+/// parks `Capacity` on a Closed/Capacity slot with attempts=1 debits=1. Then
+/// proves no blind resume/retry, no same-revision replan and no replan under
+/// newer settings that neither widen the window nor shrink the request.
+fn d2_park_on_remote_413(d: &TextDomain, peer: &D2Peer, cfg: Settings, tag: &str) -> D2Parked {
+    settings::validate(&cfg).expect("original settings validate");
+    let allowance = cfg.allowance;
+    let tok = d.token();
+    let q = d.open_queue();
+    stage_and_activate(&q, tok, &format!("{tag}-cfg0"), cfg.clone()).expect("activate cfg0");
+    let rev0 = q.session(tok).expect("session").settings_rev;
+    let (r, step) = accept_and_claim(&q, tok, tag, D2_PROMPT).expect("accept and claim");
+    peer.push(
+        "413 Payload Too Large",
+        "application/json",
+        D2_413_BODY.into(),
+    );
+    assert_eq!(
+        Runtime::new(&q, tok).advance(&step, KEY.into()),
+        Ok(Yield::Wait("Capacity".into())),
+        "{tag}: remote 413 on Main text step must park Capacity"
+    );
+    assert_eq!(
+        peer.count(),
+        1,
+        "{tag}: exactly one actual send (not pre-send)"
+    );
+    assert!(
+        mentions(&d2_json(&peer.bodies()[0]), D2_PROMPT),
+        "{tag}: 413 request carried the original input"
+    );
+    let snap = q
+        .call_snapshot(tok, &step.slot())
+        .expect("call_snapshot")
+        .expect("original 413 slot present");
+    assert_eq!(snap.state, CallState::Closed, "{tag}: original slot Closed");
+    assert_eq!(
+        (snap.attempts, snap.debits),
+        (1, 1),
+        "{tag}: one attempt, one debit"
+    );
+    assert_eq!(
+        q.call_status(tok, &step.slot())
+            .expect("call_status")
+            .disposition,
+        Some(Disposition::Capacity),
+        "{tag}: disposition Capacity"
+    );
+    let tv = q.turn(tok, &r.source_id).expect("turn");
+    assert_eq!(tv.parked.as_deref(), Some("Capacity"));
+    assert_eq!(tv.waits, vec!["Capacity"]);
+    assert_eq!(
+        tv.used, 1,
+        "{tag}: the 413 send consumed one allowance unit"
+    );
+    assert_eq!(tv.settings_rev, rev0);
+    assert_eq!(tv.output, None);
+    assert_eq!(tv.end_reason, None);
+    let parked = tv.step.clone();
+    assert_eq!(parked.slot(), step.slot());
+
+    // No blind resume/retry and no same-revision replan.
+    assert_eq!(
+        Runtime::new(&q, tok).advance(&parked, KEY.into()),
+        Ok(Yield::Wait("Capacity".into())),
+        "{tag}: re-advance stays parked"
+    );
+    assert!(
+        q.turn_resume(tok, &format!("{tag}-resume"), &parked)
+            .is_err(),
+        "{tag}: turn_resume must not resume a Capacity park"
+    );
+    assert!(
+        q.replace_turn_step(tok, &format!("{tag}-replace"), &parked, &snap)
+            .is_err(),
+        "{tag}: same-settings replacement must not grant a free retry"
+    );
+    assert_eq!(
+        q.turn_replan_at(tok, &format!("{tag}-same-rev"), &parked, rev0),
+        Err(Error::Conflict),
+        "{tag}: same settings revision replan rejected"
+    );
+
+    // Newer revision that neither widens the window nor shrinks the request.
+    let mut noop = cfg;
+    noop.fair_batch += 1;
+    stage_and_activate(&q, tok, &format!("{tag}-noop"), noop).expect("activate noop");
+    let noop_rev = q.session(tok).expect("session").settings_rev;
+    assert!(noop_rev > rev0);
+    assert!(
+        q.turn_replan_at(tok, &format!("{tag}-noop-replan"), &parked, noop_rev)
+            .is_err(),
+        "{tag}: newer settings without larger window or smaller request rejected"
+    );
+    assert_eq!(peer.count(), 1, "{tag}: no send from rejected controls");
+    assert_eq!(
+        q.call_snapshot(tok, &parked.slot()).expect("snapshot"),
+        Some(snap.clone()),
+        "{tag}: original 413 slot untouched by rejected controls"
+    );
+    let tv = q.turn(tok, &r.source_id).expect("turn");
+    assert_eq!(tv.parked.as_deref(), Some("Capacity"));
+    assert_eq!(tv.step, parked);
+    assert_eq!(tv.settings_rev, rev0);
+    assert_eq!(tv.used, 1);
+    D2Parked {
+        q,
+        tok: tok.to_owned(),
+        owner: r.source_id,
+        parked,
+        snap,
+        rev0,
+        allowance,
+    }
+}
+
+fn d2_assert_original_retained(q: &Queue, tok: &str, p: &D2Parked, phase: &str) {
+    let old = q
+        .call_snapshot(tok, &p.parked.slot())
+        .expect("call_snapshot")
+        .expect("original 413 slot retained");
+    assert_eq!(
+        old.state,
+        CallState::Closed,
+        "{phase}: original slot Closed"
+    );
+    assert_eq!(
+        (old.attempts, old.debits),
+        (1, 1),
+        "{phase}: original 413 attempt and debit retained"
+    );
+    assert_eq!(
+        old.request_id, p.snap.request_id,
+        "{phase}: same original request"
+    );
+    assert_eq!(old, p.snap, "{phase}: original 413 snapshot unchanged");
+    assert_eq!(
+        q.call_status(tok, &p.parked.slot())
+            .expect("call_status")
+            .disposition,
+        Some(Disposition::Capacity),
+        "{phase}: original disposition Capacity retained"
+    );
+}
+
+/// Larger certified usable input window (native I=14000 verifies it):
+/// usable grows from min(8400, 11000-2048)-512=7888 to min(14000, 32768-2048)-512=13488.
+fn d2_larger(cfg: &Settings) -> Settings {
+    let mut next = cfg.clone();
+    next.budget.configured = Limits {
+        window: Limit::Known(32_768),
+        input: cfg.limits.native.input,
+        output: Limit::Known(2_048),
+    };
+    next
+}
+
+/// Strictly shorter actual request; window and fixed 2048 output unchanged.
+fn d2_shorter(cfg: &Settings) -> Settings {
+    let mut next = cfg.clone();
+    next.instructions = D2_SHORT_INSTRUCTIONS.into();
+    next
+}
+
+/// Closes the queue and cold-reopens the same private domain.
+fn d2_cold(d: &TextDomain, p: D2Parked) -> D2Parked {
+    let D2Parked {
+        q,
+        tok,
+        owner,
+        parked,
+        snap,
+        rev0,
+        allowance,
+    } = p;
+    close(q);
+    D2Parked {
+        q: d.open_queue(),
+        tok,
+        owner,
+        parked,
+        snap,
+        rev0,
+        allowance,
+    }
+}
+
+/// Explicit `turn_replan_at` from `current` under `next_rev`: same owner, old
+/// ordinal, generation+1, Prepared successor inheriting (1,1), no send. Then
+/// one explicit drive sends exactly one fresh request, reaching (2,2) with a
+/// formal answer. Receipt/stale replays and one-shot replay are checked.
+/// Returns `(successor, output_id, saved_snapshot)`.
+fn d2_replan_and_answer(
+    peer: &D2Peer,
+    p: &D2Parked,
+    current: &StepRef,
+    key: &str,
+    next_rev: u64,
+    allowance: u64,
+    shrink: bool,
+) -> (StepRef, String, Snapshot) {
+    let (q, tok) = (&p.q, p.tok.as_str());
+    let sends = peer.count();
+    assert_eq!(sends, 1, "only the real 413 send before replan");
+    let new = q
+        .turn_replan_at(tok, key, current, next_rev)
+        .expect("explicit turn_replan_at after remote 413 must succeed");
+    assert_eq!(new.owner, p.owner, "same owner");
+    assert_eq!(new.role, "Main");
+    assert_eq!(new.ordinal, current.ordinal, "old ordinal kept");
+    assert_eq!(
+        new.generation,
+        current.generation + 1,
+        "generation incremented"
+    );
+    assert_ne!(new.slot(), p.parked.slot(), "new legal step slot");
+    assert!(new.revision > current.revision, "step revision advanced");
+    assert_eq!(peer.count(), 1, "replan itself sends nothing");
+    let succ = q
+        .call_snapshot(tok, &new.slot())
+        .expect("snapshot")
+        .expect("successor prepared on explicit replan");
+    assert_eq!(succ.state, CallState::Prepared, "successor Prepared");
+    assert_eq!(
+        (succ.attempts, succ.debits),
+        (1, 1),
+        "successor inherits the 413 usage"
+    );
+    assert_eq!(succ.current_attempt, None);
+    assert_eq!(succ.saved, None);
+    assert_ne!(succ.request_id, p.snap.request_id, "fresh request identity");
+    let tv = q.turn(tok, &p.owner).expect("turn");
+    assert_eq!(tv.step, new);
+    assert_eq!(tv.parked, None);
+    assert!(tv.waits.is_empty());
+    assert_eq!(tv.settings_rev, next_rev);
+    assert_eq!(tv.used, 1, "413 debit counted, no reset");
+    assert_eq!(
+        tv.allowance, allowance,
+        "allowance not reset by new settings"
+    );
+    assert!(tv.controls.iter().any(|c| c == "Replanned"));
+    d2_assert_original_retained(q, tok, p, "after replan");
+
+    // Receipt replay returns the same step; changed intent under the key conflicts.
+    assert_eq!(
+        q.turn_replan_at(tok, key, current, next_rev),
+        Ok(new.clone())
+    );
+    assert_eq!(
+        q.turn_replan_at(tok, key, current, p.rev0),
+        Err(Error::Conflict)
+    );
+    // Stale predecessor steps cannot send.
+    for stale in [current, &p.parked] {
+        assert_eq!(
+            Runtime::new(q, tok).advance(stale, KEY.into()),
+            Err(Error::Conflict),
+            "stale predecessor step rejected"
+        );
+    }
+    assert_eq!(peer.count(), 1, "no automatic extra send");
+
+    peer.push("200 OK", "text/event-stream", answer(D2_ANSWER));
+    let out = match Runtime::new(q, tok).advance(&new, KEY.into()) {
+        Ok(Yield::Output(id)) => id,
+        other => panic!("replanned step must yield a formal answer, got {other:?}"),
+    };
+    assert_eq!(peer.count(), 2, "exactly one corrective request");
+    let bodies = peer.bodies();
+    let (first, second) = (d2_json(&bodies[0]), d2_json(&bodies[1]));
+    assert!(mentions(&first, D2_PROMPT), "413 request carried the input");
+    assert!(
+        mentions(&second, D2_PROMPT),
+        "fresh request carries the input"
+    );
+    if shrink {
+        assert!(mentions(&first, D2_LONG_MARK));
+        assert!(mentions(&second, D2_SHORT_INSTRUCTIONS));
+        assert!(!mentions(&second, D2_LONG_MARK));
+        assert!(
+            bodies[1].len() < bodies[0].len(),
+            "request strictly smaller"
+        );
+    }
+    let fresh = q
+        .call_snapshot(tok, &new.slot())
+        .expect("snapshot")
+        .expect("fresh slot");
+    assert_eq!(fresh.state, CallState::Saved);
+    assert_eq!((fresh.attempts, fresh.debits), (2, 2), "413 plus one send");
+    assert_eq!(fresh.request_id, succ.request_id, "same successor request");
+    let tv = q.turn(tok, &p.owner).expect("turn");
+    assert_eq!(tv.output.as_deref(), Some(D2_ANSWER));
+    assert_eq!(tv.used, 2, "413 debit plus one fresh send");
+    assert_eq!(tv.parked, None);
+    d2_assert_original_retained(q, tok, p, "after answer");
+    // One-shot: re-advance replays the saved answer without sending.
+    assert_eq!(
+        Runtime::new(q, tok).advance(&new, KEY.into()),
+        Ok(Yield::Output(out.clone()))
+    );
+    assert_eq!(peer.count(), 2);
+    (new, out, fresh)
+}
+
+/// Cold reopen agrees: original (1,1) unchanged, successor Saved (2,2),
+/// `used == 2`, replan receipt and answer replay with zero sends.
+fn d2_reopen_verify(
+    d: &TextDomain,
+    peer: &D2Peer,
+    p: D2Parked,
+    current: &StepRef,
+    key: &str,
+    next_rev: u64,
+    done: (StepRef, String, Snapshot),
+) {
+    let (new, out, fresh) = done;
+    let p = d2_cold(d, p);
+    let (q, tok) = (&p.q, p.tok.as_str());
+    d2_assert_original_retained(q, tok, &p, "cold reopen");
+    assert_eq!(
+        q.call_snapshot(tok, &new.slot()).expect("snapshot"),
+        Some(fresh),
+        "successor (2,2) Saved after reopen"
+    );
+    let tv = q.turn(tok, &p.owner).expect("turn after reopen");
+    assert_eq!(tv.step, new);
+    assert_eq!(tv.output.as_deref(), Some(D2_ANSWER));
+    assert_eq!(tv.used, 2);
+    assert_eq!(
+        q.turn_replan_at(tok, key, current, next_rev),
+        Ok(new.clone()),
+        "replan receipt replays after cold reopen"
+    );
+    assert_eq!(
+        Runtime::new(q, tok).advance(&new, KEY.into()),
+        Ok(Yield::Output(out))
+    );
+    assert_eq!(peer.count(), 2, "no send after cold reopen");
+    close(p.q);
+}
+
+/// Explicit `turn_replan_at` under `next` must advance to a new legal step for
+/// the same owner without any automatic send; only the explicit advance sends
+/// one fresh request whose formal answer completes the turn. Original 413
+/// slot and debit are retained, receipts replay, and cold reopen agrees.
+fn d2_recover(next_of: fn(&Settings) -> Settings, shrink: bool, tag: &'static str) {
+    bounded(tag, move || {
+        let d = TextDomain::new();
+        let peer = D2Peer::new();
+        let tok = d.token().to_owned();
+        let tok = tok.as_str();
+        let cfg = d2_sized(peer.port(), 11_000, Limit::Known(8_400));
+        let p = d2_park_on_remote_413(&d, &peer, cfg.clone(), tag);
+        let q = &p.q;
+
+        let next = next_of(&cfg);
+        settings::validate(&next).expect("recovery settings validate");
+        stage_and_activate(q, tok, &format!("{tag}-next"), next).expect("activate next");
+        let next_rev = q.session(tok).expect("session").settings_rev;
+        assert!(next_rev > p.rev0);
+        assert_eq!(peer.count(), 1, "settings activation sends nothing");
+        assert_eq!(
+            q.turn(tok, &p.owner).expect("turn").parked.as_deref(),
+            Some("Capacity"),
+            "settings activation alone does not resume the turn"
+        );
+
+        let key = format!("{tag}-replan");
+        let parked = p.parked.clone();
+        let done = d2_replan_and_answer(&peer, &p, &parked, &key, next_rev, p.allowance, shrink);
+        d2_reopen_verify(&d, &peer, p, &parked, &key, next_rev, done);
+    });
+}
+
+#[test]
+fn revision_d2_remote_413_window_growth_replan_formal_answer_c_normal_wp06() {
+    d2_recover(d2_larger, false, "d2-grow");
+}
+
+#[test]
+fn revision_d2_remote_413_request_shrink_replan_formal_answer_c_normal_wp06() {
+    d2_recover(d2_shorter, true, "d2-shrink");
+}
+
+/// Real 413, legal replan to a Prepared generation+1 successor (inherited
+/// (1,1), zero new sends), then `turn_end` on the current revision must
+/// succeed: successor Closed(Abandoned) keeping (1,1), original 413 slot
+/// unchanged, turn closed, no resume/replan/re-send through cold reopen.
+#[test]
+fn revision_d2_remote_413_replanned_unsent_cancel_c_normal_wp06() {
+    bounded("d2-cancel", || {
+        let d = TextDomain::new();
+        let peer = D2Peer::new();
+        let cfg = d2_sized(peer.port(), 11_000, Limit::Known(8_400));
+        let p = d2_park_on_remote_413(&d, &peer, cfg.clone(), "d2-cancel");
+        let tok = p.tok.clone();
+        let tok = tok.as_str();
+        let next = d2_larger(&cfg);
+        settings::validate(&next).expect("improved settings validate");
+        stage_and_activate(&p.q, tok, "d2-cancel-next", next).expect("activate larger");
+        let next_rev = p.q.session(tok).expect("session").settings_rev;
+        let new =
+            p.q.turn_replan_at(tok, "d2-cancel-replan", &p.parked, next_rev)
+                .expect("legal replan after remote 413");
+        assert_eq!(new.owner, p.owner);
+        assert_eq!(new.ordinal, p.parked.ordinal);
+        assert_eq!(new.generation, p.parked.generation + 1);
+        let succ =
+            p.q.call_snapshot(tok, &new.slot())
+                .expect("snapshot")
+                .expect("successor prepared");
+        assert_eq!(succ.state, CallState::Prepared);
+        assert_eq!(
+            (succ.attempts, succ.debits),
+            (1, 1),
+            "inherited, zero new sends"
+        );
+        assert_eq!(peer.count(), 1);
+
+        p.q.turn_end(tok, "d2-cancel-end", &new)
+            .expect("turn_end on replanned unsent successor must succeed");
+
+        let check = |p: &D2Parked, phase: &str| {
+            assert_eq!(peer.count(), 1, "{phase}: no new send");
+            d2_assert_original_retained(&p.q, tok, p, phase);
+            let s =
+                p.q.call_snapshot(tok, &new.slot())
+                    .expect("snapshot")
+                    .expect("successor slot retained");
+            assert_eq!(s.state, CallState::Closed, "{phase}: successor Closed");
+            assert_eq!(
+                (s.attempts, s.debits),
+                (1, 1),
+                "{phase}: inherited books kept"
+            );
+            assert_eq!(s.request_id, succ.request_id);
+            assert_eq!(s.saved, None);
+            assert_eq!(
+                p.q.call_status(tok, &new.slot())
+                    .expect("call_status")
+                    .disposition,
+                Some(Disposition::Abandoned),
+                "{phase}: successor Abandoned"
+            );
+            let tv = p.q.turn(tok, &p.owner).expect("turn");
+            assert_eq!(tv.end_reason.as_deref(), Some("MasterEnded"));
+            assert_eq!(tv.parked.as_deref(), Some("Cancelled"));
+            assert_eq!(tv.pending, None);
+            assert!(tv.waits.is_empty());
+            assert_eq!(tv.output, None);
+            assert_eq!(tv.used, 1, "{phase}: only the 413 send counted");
+            let sess = p.q.session(tok).expect("session");
+            assert_ne!(sess.active.as_ref(), Some(&p.owner), "{phase}: not active");
+            let input = sess
+                .inputs
+                .iter()
+                .find(|i| i.owner == p.owner)
+                .expect("input listed");
+            assert!(input.closed, "{phase}: turn no longer pending");
+            // Forbidden resume, replan or re-send.
+            let cur = tv.step.clone();
+            assert!(
+                p.q.turn_resume(tok, &format!("{phase}-resume"), &cur)
+                    .is_err()
+            );
+            assert!(
+                p.q.turn_replan_at(tok, &format!("{phase}-replan"), &cur, next_rev)
+                    .is_err()
+            );
+            for step in [&cur, &new, &p.parked] {
+                let y = Runtime::new(&p.q, tok).advance(step, KEY.into());
+                assert!(
+                    !matches!(y, Ok(Yield::Output(_)) | Ok(Yield::Next(_))),
+                    "{phase}: ended turn must not progress, got {y:?}"
+                );
+            }
+            assert_eq!(peer.count(), 1, "{phase}: no re-send");
+        };
+        check(&p, "d2-cancel-after-end");
+        let p = d2_cold(&d, p);
+        check(&p, "d2-cancel-cold-reopen");
+        close(p.q);
+    });
+}
+
+/// Negative then recovery: allowance=1 is consumed by the real 413 send.
+/// Replan under a larger window (whose own allowance is 8) must fail
+/// `Conflict` with no side effects and no automatic quota top-up, also after
+/// cold reopen. Only an explicit Master `grant_quota(1)` on the same slot,
+/// followed by explicit replan and drive, yields one corrective request and a
+/// formal answer with the original 413 debit retained.
+#[test]
+fn revision_d2_remote_413_insufficient_allowance_no_free_retry_c_normal_wp06() {
+    bounded("d2-allowance", || {
+        let d = TextDomain::new();
+        let peer = D2Peer::new();
+        let mut cfg = d2_sized(peer.port(), 11_000, Limit::Known(8_400));
+        cfg.allowance = 1;
+        let p = d2_park_on_remote_413(&d, &peer, cfg.clone(), "d2-allow");
+        let tok = p.tok.clone();
+        let tok = tok.as_str();
+        let mut next = d2_larger(&cfg);
+        next.allowance = 8;
+        settings::validate(&next).expect("larger settings validate");
+        stage_and_activate(&p.q, tok, "d2-allow-next", next).expect("activate larger");
+        let next_rev = p.q.session(tok).expect("session").settings_rev;
+        assert!(next_rev > p.rev0);
+        let mut successor = p.parked.clone();
+        successor.generation += 1;
+
+        let exhausted = |p: &D2Parked, key: &str, phase: &str| {
+            let before = p.q.turn(tok, &p.owner).expect("turn before");
+            assert_eq!(before.used, 1, "{phase}: 413 consumed the allowance");
+            assert_eq!(before.allowance, 1, "{phase}: no automatic quota top-up");
+            assert_eq!(before.parked.as_deref(), Some("Capacity"));
+            assert_eq!(before.waits, vec!["Capacity"]);
+            assert_eq!(
+                p.q.turn_replan_at(tok, key, &p.parked, next_rev),
+                Err(Error::Conflict),
+                "{phase}: exhausted allowance replan must be Conflict"
+            );
+            assert_eq!(
+                p.q.turn(tok, &p.owner).expect("turn after"),
+                before,
+                "{phase}: rejected replan has no turn side effect"
+            );
+            assert_eq!(
+                p.q.call_snapshot(tok, &successor.slot()).expect("snapshot"),
+                None,
+                "{phase}: no successor slot"
+            );
+            assert_eq!(p.q.session(tok).expect("session").settings_rev, next_rev);
+            assert_eq!(peer.count(), 1, "{phase}: no free retry send");
+            d2_assert_original_retained(&p.q, tok, p, phase);
+        };
+        exhausted(&p, "d2-allow-replan-exhausted", "exhausted");
+        let p = d2_cold(&d, p);
+        exhausted(
+            &p,
+            "d2-allow-replan-exhausted-reopen",
+            "exhausted after reopen",
+        );
+
+        // Explicit Master grant on the same slot; still parked, nothing sent.
+        p.q.grant_quota(tok, "d2-allow-grant", &p.parked, 1)
+            .expect("explicit grant_quota(1)");
+        let tv = p.q.turn(tok, &p.owner).expect("turn after grant");
+        let current = tv.step.clone();
+        assert_eq!(current.slot(), p.parked.slot(), "grant keeps the same slot");
+        assert_eq!(tv.allowance, 2);
+        assert_eq!(tv.used, 1);
+        assert_eq!(tv.parked.as_deref(), Some("Capacity"));
+        assert_eq!(tv.waits, vec!["Capacity"]);
+        assert_eq!(
+            Runtime::new(&p.q, tok).advance(&current, KEY.into()),
+            Ok(Yield::Wait("Capacity".into())),
+            "grant alone does not resume or resend"
+        );
+        assert_eq!(
+            peer.count(),
+            1,
+            "no request until explicit replan and drive"
+        );
+        assert_eq!(
+            p.q.call_snapshot(tok, &successor.slot()).expect("snapshot"),
+            None
+        );
+        d2_assert_original_retained(&p.q, tok, &p, "after grant");
+
+        let key = "d2-allow-replan";
+        let done = d2_replan_and_answer(&peer, &p, &current, key, next_rev, 2, false);
+        d2_reopen_verify(&d, &peer, p, &current, key, next_rev, done);
+    });
 }
