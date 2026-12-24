@@ -2,7 +2,7 @@
 
 [English](record.en.md) · [#14](https://github.com/ExplodeCode6324/secretary-rust-core/issues/14) · [冻结方案](plan.zh-CN.md) · [测试预期](cases.zh-CN.md) · [路由](route.zh-CN.md) · [接口](interfaces.zh-CN.md) · [覆盖与交接](coverage.zh-CN.md)
 
-**2026-12-24，Master 已批准实施。** 首演提交 `8a358cc9` 通过 K0 和实服 K1 步 1–8。4C 开发版在禁网副本复用首演原件，通过步 9–13。最终候选的验证和复核另记在[本分支 PR](https://github.com/ExplodeCode6324/secretary-rust-core/pulls?q=is%3Apr+head%3Acodex%2Fissue14-wp05-provider+base%3Amain)。冻结稿保留送审时的状态。协议和计量以路由增量为准，实发授权按下文最新决定执行。
+**2026-12-24 · [PR #29](https://github.com/ExplodeCode6324/secretary-rust-core/pull/29) → `main`。** 首个候选 `bed649e8` 本地回归、K0 和 K1 步 1–13 通过。首轮 CI 暴露测试副本权限问题。冻结稿保留送审时状态，协议和计量按路由增量，实发按下文最新授权。
 
 ## 范围和证据
 
@@ -106,8 +106,17 @@ cargo test --offline --locked --lib -- tests_call_live::t02_02_send_save_cut_a01
 
 07:41 HKT，`gemoffline6`（源码清单 `70c35646`）在两个独立禁网副本分别通过普通和终态撤回用例，私证清单 `a9038776` 核对 129/129。移除实发凭据，核对意图前守卫、默认关闭、双授权、五页复用、逐页来源及整体摘要。分别撤销与恢复输出、观察和来源权限。仅第二个副本做终态撤回，撤回后持续拒读。Call 三表、事件及九个对象未变，意图、尝试、扣次和出站零新增。受检出口未见泄露。未验真实未存片段、采纳或公开答复。
 
+## 包 5 · 首个候选及 CI 首错
+
+`bed649e83e0c1f39ffd0fcf3d505fe37ebf32360`，macOS arm64、Rust 1.97.1。隔离归档的 440 项摘要前后一致。按[工作流](../../../.github/workflows/rust.yml)执行 `cargo fmt --all -- --check`、`cargo build --locked`、`cargo clippy --locked --all-targets -- -D warnings`、登记核对和分组测试。
+
+- **本地。** 1,834 个库测试登记，重开 36、常规 1,633、压力 157、失锁 6，共 1,832 通过。两个手动入口单独执行。集成 8 通过，文档 0。首轮核证脚本误要求全部索引通过，逐项复查保留 WP04 `b16_1_isolated` 原有 `UNKNOWN`，WP05 常规索引 70/70 通过。封存清单 `e574a1ac`。
+- **定向复验。** K0 单列复跑 361 通过，忽略 1 个手动实服入口，核 36 份索引和 1,169 项断言。另验 15 个正常对照、18 个变异全部检出，双向跨版 12 次全部拒绝且文件清单不变（`4525aa9e`）。各批不累加。
+- **实服和复用。** 传输、计量、布局与冷开已改，07:57 HKT 另用新域新槽运行 `run03`。OpenCode `deepseek-v4.1-flash` 查目录、生成、尝试、扣次各 1，输入 69、输出 12、缓存读取和推理均 0。保存后强退，两次冷开均复用。步 1–8 回执 `1f02138c` 记录 27 项通过、4 项备注，网关接收次数及结算仍为 `UNKNOWN`。步 9–13 在两个禁网副本分验普通复用和终态撤回，核页与整集摘要、游标和来源，意图、尝试、扣次和出站零新增。两批私证 51 和 129 项全核（`24e8be45`），宽扫描两处命中均为报告自身的否定字段，受检出口未见泄露。
+- **[首轮 CI](https://github.com/ExplodeCode6324/secretary-rust-core/actions/runs/51468726656)。** Ubuntu 和 macOS 均在控制、续办提交后强退及 f111 撤回副本三项失败。原二进制在 `umask 022` 下 3/3 失败，`077` 下 3/3 通过。测试 `copy_dir` 将部分目录建为 `0755`，触发[存储权限检查](../../../src/files.rs)。`gemci1` 仅为[恢复](../../../tests/unit/call_controlled/recovery.rs)和[输出](../../../tests/unit/tests_call_output.rs)测试按层创建并核对 `0700` 私有目录，拒绝链接和特殊文件，保留生产检查。
+- **权限复验。** macOS 隔离开发副本 `bed649e8-ci-250a929676f2` 在两种掩码下各 3/3 通过，副本根及受检子目录均为 `0700`。另在 `022` 下验恢复 21/21、输出 16/16（不含失锁），登记数不变。回执 `f668a4ac`。
+
 ## 补验和交接
 
 - 故障恢复须区分观测缺失与权威存储失写。后者停派发，保留故障副本，修复后冷开先查原键和效果，再验新工作。详见[覆盖与交接](coverage.zh-CN.md)。WP04-A a18 的异步消费者交 [WP06 #16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16)，WP05-A a18 的原尝试核查仍属本轮。
-- 计量、布局、传输和冷开路径已有变动。包 5 在新提交重跑 K0，另用新隔离域和新槽通过 P1/P2 后再验实服，并在该次保存结果的禁网副本复验 f111。
-- Master 已要求向 `main` 提 PR 并完成 [CI](../../../.github/workflows/rust.yml)。最终提交、独立复核、CI 与 Master 终审见 PR。尚未授权合并。
+- 仅修测试副本权限时，候选负责人逐项确认生产路径、K1 用例及其依赖与 `bed649e8` 一致后沿用该次实证，不重复生成。最新提交、差异复核、CI 和 Master 终审见 [PR #29](https://github.com/ExplodeCode6324/secretary-rust-core/pull/29)。尚未授权合并。

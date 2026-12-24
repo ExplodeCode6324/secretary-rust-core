@@ -2346,17 +2346,74 @@ fn verify_d01_revoke_and_restore(
 }
 
 fn copy_dir(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).expect("create copy dir");
-    for entry in std::fs::read_dir(src).expect("read src dir") {
-        let entry = entry.expect("dir entry");
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir(&path, &target);
-        } else {
-            let _ = std::fs::copy(&path, &target).expect("copy file");
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    fn copy_entries(src: &Path, dst: &Path) {
+        for entry in std::fs::read_dir(src).expect("read src dir") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            let target = dst.join(entry.file_name());
+            let ft = entry.file_type().expect("file type");
+            if ft.is_dir() {
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&target)
+                    .expect("create copy subdir");
+                let sub_meta = std::fs::symlink_metadata(&target).expect("stat copy subdir");
+                assert!(
+                    sub_meta.is_dir() && sub_meta.permissions().mode() & 0o077 == 0,
+                    "copy_dir target must be a private directory: {}",
+                    target.display()
+                );
+                copy_entries(&path, &target);
+            } else if ft.is_file() {
+                let _ = std::fs::copy(&path, &target).expect("copy file");
+            } else {
+                panic!(
+                    "refusing to copy symlink or special file: {}",
+                    path.display()
+                );
+            }
         }
     }
+
+    let src_meta = std::fs::symlink_metadata(src).expect("stat src dir");
+    assert!(
+        src_meta.is_dir(),
+        "copy_dir source is not a directory: {}",
+        src.display()
+    );
+    match std::fs::symlink_metadata(dst) {
+        Ok(meta) => {
+            assert!(
+                meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+                "copy_dir destination must be an empty private directory: {}",
+                dst.display()
+            );
+            assert!(
+                std::fs::read_dir(dst)
+                    .expect("read existing copy dir")
+                    .next()
+                    .is_none(),
+                "refusing to overwrite non-empty directory: {}",
+                dst.display()
+            );
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dst)
+                .expect("create copy dir");
+            let dst_meta = std::fs::symlink_metadata(dst).expect("stat copy dir");
+            assert!(
+                dst_meta.is_dir() && dst_meta.permissions().mode() & 0o077 == 0,
+                "copy_dir target must be a private directory: {}",
+                dst.display()
+            );
+        }
+        Err(e) => panic!("stat copy dir {}: {e}", dst.display()),
+    }
+    copy_entries(src, dst);
 }
 
 fn prepare_expired_domain(

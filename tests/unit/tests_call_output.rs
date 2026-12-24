@@ -450,14 +450,38 @@ fn save_approved(fx: &Fx, tag: &str) -> Snapshot {
 }
 
 fn copy_dir(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).expect("create copy dir");
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let src_meta = std::fs::symlink_metadata(src).expect("stat src dir");
+    assert!(
+        src_meta.is_dir(),
+        "copy_dir source is not a directory: {}",
+        src.display()
+    );
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dst)
+        .expect("create copy dir");
+    let dst_meta = std::fs::symlink_metadata(dst).expect("stat copy dir");
+    assert!(
+        dst_meta.is_dir() && dst_meta.permissions().mode() & 0o077 == 0,
+        "copy_dir target must be a private directory: {}",
+        dst.display()
+    );
     for entry in std::fs::read_dir(src).expect("read src dir") {
         let entry = entry.expect("dir entry");
+        let path = entry.path();
         let target = dst.join(entry.file_name());
-        if entry.file_type().expect("file type").is_dir() {
-            copy_dir(&entry.path(), &target);
+        let ft = entry.file_type().expect("file type");
+        if ft.is_dir() {
+            copy_dir(&path, &target);
+        } else if ft.is_file() {
+            std::fs::copy(&path, &target).expect("copy file");
         } else {
-            std::fs::copy(entry.path(), target).expect("copy file");
+            panic!(
+                "refusing to copy symlink or special file: {}",
+                path.display()
+            );
         }
     }
 }
