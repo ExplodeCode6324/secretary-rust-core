@@ -52,7 +52,25 @@ mod text_d02;
 #[path = "wp06/text_d03.rs"]
 mod text_d03;
 
+#[path = "wp06/text_continuity.rs"]
+mod text_continuity;
+#[path = "wp06/text_contract.rs"]
+mod text_contract;
+#[path = "wp06/text_diagnostics.rs"]
+mod text_diagnostics;
+#[path = "wp06/text_prefix.rs"]
+mod text_prefix;
 #[path = "wp06/text_promise.rs"]
 mod text_promise;
+#[path = "wp06/text_replay.rs"]
+mod text_replay;
+#[path = "wp06/text_review.rs"]
+mod text_review;
+#[path = "wp06/text_roles.rs"]
+mod text_roles;
+#[path = "wp06/text_state.rs"]
+mod text_state;
+#[path = "wp06/text_unknown.rs"]
+mod text_unknown;
 #[path = "wp06/text_write.rs"]
 mod text_write;

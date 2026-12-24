@@ -2,7 +2,7 @@
 
 [中文](record.zh-CN.md) · [#16](https://github.com/ExplodeCode6324/secretary-rust-core/issues/16) · [Plan](plan.en.md) · [Test expectations](cases.en.md) · [Review process](../../../workflows/review.md)
 
-**2026-12-24 · Master approved implementation of `b9b061b` and its planned OpenCode `deepseek-v4.1-flash` trials.** Local agy’s `PASS_PENDING_CI` covers the plan and test specifications only. The first a51 live trial passed at `d61d638`. Both S2 profiles passed live at `2721765`. S3 passed scheduling and isolation at `f41bf44` with answer-quality gaps. Both S4 profiles passed live at `61d0952`. S5 first commitment and existing commitment reports are under controlled verification. Product candidate review, PR and remote CI results remain open.
+**2026-12-24 · Master approved implementation of `b9b061b` and its planned OpenCode `deepseek-v4.1-flash` trials.** Local agy’s `PASS_PENDING_CI` covers the plan and test specifications only. The first a51 live trial passed at `d61d638`. Both S2 profiles passed live at `2721765`. S3 passed scheduling and isolation at `f41bf44` with answer-quality gaps. Both S4 profiles passed live at `61d0952`. Both S5 commitment trials passed live at `db77e9b`. See [key decisions and evidence limits](coverage.en.md). Product candidate review, PR and remote CI results remain open.
 
 ## Materials and checks
 
@@ -136,4 +136,47 @@ Both versions ran normal and fixture separately using `wp06-d02-m1-02-v1`, defin
 - The isolated `dry01` rehearsal used an earlier test snapshot. Group two had 1,882 passes, 12 manual entries ignored and nine failures. One was the static check above. Eight were WP04 c21 concurrent fill failures at `flush after fill`. A ten-second barrier applies under load. The first case passed alone on the same copy. With `RUST_TEST_THREADS=2`, all 12 c21 cases passed on rerun (`dry01-rotation2.log`). The barrier is unchanged. S7 repeats the suite on the final candidate.
 - In `r11`, additional checks on the pending command, original response and approval binding failed compilation with `E0599` due to a missing `Calls` import. The first error was retained for the author’s revision.
 - Once quota returned, Claude Code independently continued the tests. Private `promise/r12.log` passed 11 checks and ignored two live entries on an isolated copy with identical production sources. A repeated error after the first correctable refusal exercised the original guard. Pre-approval checks cover both listing and trusted-block references, host mapping, the unique pending command, saved response, current authorization, binding and exact criteria. Cuts cover the decision, acceptance and publication before receipt delivery. a46 seeds an accepted commitment on loopback and counts new calls and consumption for the reporting turn only.
-- Use the [manual entries](../../../tests/README.md) one at a time. Record actual request bytes and step duration. Sampling before first advancement cannot establish socket send time. Check publication time against the Model event and the original content digest. Autonomous a43 and a46 results will be recorded separately.
+- Use the [manual entries](../../../tests/README.md) one at a time. Record actual request bytes and step duration. Sampling before first advancement cannot establish socket send time. Check publication time against the Model event and the original content digest.
+
+### a43 and a46 · Commitment trials
+
+At `db77e9b09ae52784c75c1b4732ee29e6d5e822dd`, local build, formatting, library Clippy, documentation and registration passed. The four groups held 36, 1,839, 157 and 6 cases, totaling 2,038 with 12 manual entries. Initial checks passed 11 commitment, 8 static and 48 H1–6, ST1–5, F3/F4 and write protection cases, plus the separate V1 check with an actual v2 fixture. The remaining WP06 controlled groups passed 134 cases. Private `SHA256SUMS` prefixes are `95ecdc950e50` (172/172) and `a264271c5d3f` (1,426/1,426). The outer command and unchanged 112-file manifests bind the early loopback records to the revision.
+
+**PASS**. Each manual trial ran once in its own domain with `wp06-promise-v1` and five-tool definition digest prefix `b40f51f784ef`. In a43, the model queried an empty set and used a direct authorized reference to propose the first commitment. After exact approval, transaction 18 accepted and consumed together. The formal answer at transaction 23 cited the full receipt. In a46 three separate setup calls on loopback created an actual accepted item. Only the live reporting turn counts below. It queried Work and listed sources, then read the original. At transaction 47 the answer cited the original receipt and correctly reported both criteria outstanding. No duplicate acceptance occurred.
+
+| Entry | Saved / new consumption | Bytes sent | Input / output tokens | New approval wait | First intent to publication |
+|---|---|---:|---|---|---|
+| a43 | 3 / 1 | 18,301 | 4,956 / 322 | 48 ms | 10,008 ms |
+| a46 | 3 / 0 | 23,423 | 6,475 / 356 | None | 8,983 ms |
+
+Total 12,109 tokens without resubmission. Verification covered 68 CAS objects, six actual request and response identities, native streams, tool pairing and formal answers. Independent gateway receipt counts and settlement remain `UNKNOWN`. Private `SHA256SUMS` prefix `b07b9e7c6dc3` (119/119).
+
+## S5b and S6 · Integrated controls
+
+- Separate implementation sessions supplied the production changes, including agy for prefix and measurement support. Ten independent Gemini App sessions authored test packages while Claude Code was out of quota. Once quota returned Claude Code continued commitments, residency, paging, fields and prefix checks. Implementation sessions cannot independently review the candidate.
+- Locate checks through [frozen expectations](cases.en.md) and the [source map](coverage.en.md). Early runs `prefix/r2`, `promise/r5` and `state/r4` shared a build directory and selected zero tests. They were excluded. Subsequent isolated builds retained first errors and revisions with digest and registration checks.
+- First failures in `continuity/r4–6` involved a later input triggering pending review, reuse of a saved response on resume and confusion between the retained closure sequence and a cumulative count. All six `continuity/r7` cases passed. Under single-slot rules a52 checks another turn progressing and evicting history during a wait, and the original turn closing first in the opposite order. Verify original command recovery, saved response, tool counts and cold reopen. No simultaneous active slots were created.
+- `replay/r7` added original tool-key receipt checks for acceptance and notices, conflicting intent under the same key and denial after revocation. `state/r10` added same-owner pauses, revisions, cancellation and revocation during pagination. Settings changes require the current revision. Renewal and replanning use distinct entry points.
+- In an earlier isolated draft, `prefix-pre01` passed 34 controls with seven manual entries ignored. Verification covered 13 target requests, 452 objects and budgets. Review found both arms were sent before joint checks, preventing a stop after a wrong response identity or incomplete evidence on the first arm. Revocation of history access also did not prove residency eviction. This draft never ran live. An additional full-test Clippy run reported 13 diagnostics in earlier modules and two list-formatting issues. The lists were corrected and previous diagnostics retained without broadening exemptions.
+
+### S6 · Integration preflight
+
+With eight independent test modules added to `db77e9b`, `s6-01.log` passed 84/84 with none ignored. Private SHA-256 prefix `02cb9e1f6098`, author manifest `accepted8/tests.sha256` prefix `0d698bcbbbf9`. The command used `cargo test --locked --offline --lib --` with the eight exact module prefixes below and `--test-threads=3`. This preflight preceded the freeze. The candidate requires a rerun.
+
+| Module prefix | Scope | Passed |
+|---|---|---:|
+| `tests_wp06::text_continuity::` | Cross-turn correction, residency and renewal | 6 |
+| `tests_wp06::text_roles::` | Approval in groups, allowance, controls and fairness | 12 |
+| `tests_wp06::text_review::` | Coverage and pending review scopes | 6 |
+| `tests_wp06::text_state::` | Forced eviction, read state and page snapshots | 10 |
+| `tests_wp06::text_unknown::` | Write loss, uncertainty, late evidence and metrics | 10 |
+| `tests_wp06::text_replay::` | Command replay under both logging profiles | 27 |
+| `tests_wp06::text_diagnostics::` | Fixture submission, output and observation rights | 5 |
+| `tests_wp06::text_contract::` | Field construction, host binding and refusal | 8 |
+
+### S5b · Per-arm stop checks
+
+- The independent author passed 42 controlled cases in `prefix/r13`, with seven live entries excluded. Test file SHA-256 prefix `5229ac30d10e`. The prompt after two tool groups is self-contained under `wp06-prefix-v4`. Each arm checks fresh preparation, one permit and debit, Saved state, returned model, complete stream, no extra reasoning and persistence of originals. Version comes from the authorized catalog and frozen plan. The response establishes returned identity only.
+- a13 faults include missing or wrong model, parse failure, extra reasoning and an evidence file collision. a14 uses a wrong model. Each of the six cases received one target request and preserved the first failure without a retry or second arm. a15 separates history source revocation from actual eviction. The latter reduces retained groups to one and tightens the window. The prior preparation does not send. An explicit replan removes H1 from the successor request and settlement confirms removal from history. Activation alone does not evict history.
+- A rerun follows the freeze. Six a13 pairs and one a14 probe require 13 live target requests in separate trials. a50 reuses the six pairs. Unobserved cache domains and warm-up conditions remain `UNKNOWN`.
+- Additional `cargo clippy --lib --tests -- -D warnings` still reports 13 prior diagnostics and a new `manual_try_fold` in test code. This operation collects all file write errors. Short-circuiting would omit later errors, so the suggestion was left unapplied. Library lint and CI are reported separately.

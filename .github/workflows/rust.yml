@@ -49,7 +49,10 @@ jobs:
                         tests_wp06::text_trial tests_wp06::text_admission tests_wp06::text_controls \
                         tests_wp06::text_bind tests_wp06::text_paging tests_wp06::text_fault \
                         tests_wp06::text_d02 tests_wp06::text_d03 tests_wp06::text_write \
-                        tests_wp06::text_promise; do
+                        tests_wp06::text_continuity tests_wp06::text_roles tests_wp06::text_replay \
+                        tests_wp06::text_review tests_wp06::text_unknown tests_wp06::text_state \
+                        tests_wp06::text_promise tests_wp06::text_diagnostics tests_wp06::text_contract \
+                        tests_wp06::text_prefix; do
             grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
               echo "No tests registered for $module"
               exit 1
@@ -67,6 +70,13 @@ jobs:
           d03=tests_wp06::text_d03::m1_03_notice_d03_publish_recover
           a43=tests_wp06::text_promise::a43_first_commitment_approval_live_l_normal_wp06
           a46=tests_wp06::text_promise::a46_existing_commitment_report_live_l_normal_wp06
+          a13_clock=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_clock_none_l_normal_wp06
+          a13_revision=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_revision_none_l_normal_wp06
+          a13_crop=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_crop_none_l_normal_wp06
+          a13_view=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_view_none_l_normal_wp06
+          a13_tool_permutation=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_tool_permutation_none_l_normal_wp06
+          a13_two_groups=tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_live_two_groups_none_l_normal_wp06
+          a14_history_label=tests_wp06::text_prefix::t02_14_trusted_position_a14_inspect_live_history_label_none_l_normal_wp06
           boundary=tests_static::t02_05_tool_group_order_a51_advance_runtime_boundary_none_c_normal_wp06
           for required in "$boundary" "$rehearsal" "$a51_rehearsal" "$live" "$offline" "$v2" "$a51" \
                           "${d01}_c_normal_wp06" "${d01}_c_fixture_wp06" \
@@ -76,7 +86,20 @@ jobs:
                           "${d03}_c_normal_wp06" "${d03}_c_fixture_wp06" \
                           "${d03}_l_normal_wp06" "${d03}_l_fixture_wp06" \
                           "$a43" tests_wp06::text_promise::a43_first_commitment_strict_approved_c_normal_wp06 \
-                          "$a46" tests_wp06::text_promise::a46_existing_commitment_report_c_normal_wp06; do
+                          "$a46" tests_wp06::text_promise::a46_existing_commitment_report_c_normal_wp06 \
+                          "$a13_clock" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_clock_none_c_normal_wp06 \
+                          "$a13_revision" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_revision_none_c_normal_wp06 \
+                          "$a13_crop" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_crop_none_c_normal_wp06 \
+                          "$a13_view" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_view_none_c_normal_wp06 \
+                          "$a13_tool_permutation" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_tool_permutation_none_c_normal_wp06 \
+                          "$a13_two_groups" tests_wp06::text_prefix::t02_13_prefix_history_a13_inspect_two_groups_none_c_normal_wp06 \
+                          "$a14_history_label" tests_wp06::text_prefix::t02_14_trusted_position_a14_inspect_history_label_none_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_missing_model_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_mismatched_model_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_bad_parse_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_reasoning_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_13_prefix_history_a13_probe_gate_evidence_io_halts_b_c_normal_wp06 \
+                          tests_wp06::text_prefix::t02_14_trusted_position_a14_probe_gate_mismatched_model_fails_c_normal_wp06; do
             grep -Fxq "$required: test" "$RUNNER_TEMP/lib-tests"
           done
           cargo test --locked --lib -- --ignored --list > "$RUNNER_TEMP/lib-ignored"
@@ -84,7 +107,9 @@ jobs:
             "${d01}_l_normal_wp06" "${d01}_l_fixture_wp06" \
             "${d02}_l_normal_wp06" "${d02}_l_fixture_wp06" \
             "${d03}_l_normal_wp06" "${d03}_l_fixture_wp06" \
-            "$a43" "$a46" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
+            "$a43" "$a46" "$a13_clock" \
+            "$a13_revision" "$a13_crop" "$a13_view" \
+            "$a13_tool_permutation" "$a13_two_groups" "$a14_history_label" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
           grep ': test$' "$RUNNER_TEMP/lib-ignored" | LC_ALL=C sort > "$RUNNER_TEMP/actual-ignored"
           diff -u "$RUNNER_TEMP/expected-ignored" "$RUNNER_TEMP/actual-ignored"
           for file in tests/*.rs; do
