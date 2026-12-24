@@ -145,6 +145,7 @@ fn strip_session_private_fields(view: &mut SessionView) {
     view.draft = None;
     for input in &mut view.inputs {
         input.notice = None;
+        input.publication = None;
         input.question = None;
     }
 }

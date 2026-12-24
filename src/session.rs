@@ -32,6 +32,8 @@ pub struct TextInput {
     pub(crate) question: Option<String>,
     pub(crate) ready: Option<u64>,
     pub(crate) notice: Option<NoticeGrant>,
+    // A publication is a committed local tool effect, not the user's grant.
+    pub(crate) publication: Option<Span>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -144,13 +146,41 @@ pub(crate) enum Admin {
     Acknowledge(String),
     Present { notice: String, client: String },
 }
+impl Admin {
+    pub(crate) fn notice_id(&self) -> Option<&str> {
+        match self {
+            Self::Acknowledge(id) | Self::Present { notice: id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Change {
     pub admin: Admin,
     pub now: u64,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Invalidation {
+    Revoked,
+    Expired,
+    SettingsChanged,
+    GrantChanged,
+    GuidanceChanged,
+}
+impl Invalidation {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Revoked => "ApprovalRevoked",
+            Self::Expired => "ApprovalExpired",
+            Self::SettingsChanged => "ApprovalSettingsChanged",
+            Self::GrantChanged => "ApprovalGrantChanged",
+            Self::GuidanceChanged => "ApprovalGuidanceChanged",
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Control {
+    Invalidate(String, Invalidation, bool),
     Resume,
     Replan(Box<Settings>, u64, bool),
     End(String),
@@ -191,6 +221,14 @@ impl SessionView {
             .iter()
             .find(|v| v.owner == *id)
             .ok_or(Error::Denied)
+    }
+    pub(crate) fn notice_dependencies(&self, id: &str) -> Result<[Span; 2]> {
+        let owner = crate::action::notice_source(&self.notices, id)?;
+        let input = self.input(&owner)?;
+        Ok([
+            span(&owner, input.len),
+            input.publication.clone().ok_or(Error::Denied)?,
+        ])
     }
     fn input_mut(&mut self, id: &SourceId) -> Result<&mut TextInput> {
         self.inputs
@@ -360,7 +398,19 @@ impl SessionView {
                 other.reviewed = true;
             }
             Op::Control(_, Control::Decide(..)) => input.resolve("Approval", seq),
-            Op::SourceGap(..) | Op::Control(_, Control::Decline(_)) => {
+            Op::Control(_, Control::Invalidate(_, reason, false)) => {
+                input
+                    .waits
+                    .retain(|w| w != "Approval" && w != reason.label());
+                input.waits.push(reason.label().into());
+                input.parked = Some(reason.label().into());
+                input.ready = None;
+                if self.active.as_ref() == Some(owner) {
+                    self.active = None;
+                }
+            }
+            Op::SourceGap(..)
+            | Op::Control(_, Control::Decline(_) | Control::Invalidate(_, _, true)) => {
                 input.output = Some(id.clone());
                 input.answered = true;
                 input.closed = true;
@@ -387,6 +437,7 @@ impl SessionView {
                     self.work = v.clone()
                 }
                 if let Some(v) = &effect.notices {
+                    input.publication = Some(span(id, effect.result.content.len()));
                     self.notices = v.clone()
                 }
                 if effect.consumed {
@@ -593,7 +644,10 @@ impl Queue {
             match &change.admin {
                 Admin::Activate(id) => entry.dependencies.push(span(id, 1)),
                 Admin::Review(id, _) => entry.dependencies.push(span(id, view.input(id)?.len)),
-                _ => {}
+                Admin::Acknowledge(id) | Admin::Present { notice: id, .. } => {
+                    entry.dependencies.extend(view.notice_dependencies(id)?)
+                }
+                Admin::Stage(_) => {}
             }
             store.record_batch(
                 &cred,
@@ -773,6 +827,84 @@ impl Queue {
             Control::Decide(binding.into(), allow)
         };
         self.control_text(token, key, step, control)
+    }
+    /// Revoke exactly one pending or granted, still unconsumed approval.
+    pub fn approval_revoke(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        binding: &str,
+    ) -> Result<Receipt> {
+        self.invalidate_approval(token, key, step, binding, true)
+    }
+    /// Complete a provably stale request without authorizing a replacement.
+    pub fn approval_recheck(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        binding: &str,
+    ) -> Result<Receipt> {
+        self.invalidate_approval(token, key, step, binding, false)
+    }
+    fn invalidate_approval(
+        &self,
+        token: &str,
+        key: &str,
+        step: &StepRef,
+        binding: &str,
+        revoke: bool,
+    ) -> Result<Receipt> {
+        let (cred, id, expected, binding) = (
+            token.to_owned(),
+            key.to_owned(),
+            step.clone(),
+            binding.to_owned(),
+        );
+        self.call_job(
+            CallJob::Control,
+            key,
+            cred.len() + id.len() + expected.owner.0.len() + binding.len(),
+            move |store| {
+                store.require_ready()?;
+                let host = store.authenticate(&cred)?;
+                let turn = store.io.load_turn(&host.actor, &expected.owner)?;
+                if let Some(receipt) = host.receipt(&id)? {
+                    if let Origin::Turn(cmd) = store.io.origin_at(&host.actor, &receipt)?
+                        && let Op::Control(old, Control::Invalidate(original, reason, _)) = cmd.op
+                        && old == expected
+                        && original == binding
+                        && revoke == (reason == Invalidation::Revoked)
+                    {
+                        return Ok(receipt);
+                    }
+                    return Err(Error::Conflict);
+                }
+                turn.check(&expected)?;
+                if turn.view.pending.as_ref() != Some(&binding) {
+                    return Err(Error::Conflict);
+                }
+                let reason = if revoke {
+                    Invalidation::Revoked
+                } else {
+                    turn.stale_approval(
+                        &store.io.session_view(&host.actor)?,
+                        store.status()?.grant_revision,
+                        crate::call::now_ms()?,
+                    )?
+                    .ok_or(Error::NoProgress)?
+                };
+                let control = Control::Invalidate(binding, reason, turn.commitment_calls.is_some());
+                Self::write_turn(
+                    store,
+                    &cred,
+                    &id,
+                    &expected.owner,
+                    Op::Control(expected.clone(), control),
+                )
+            },
+        )
     }
     pub fn turn_end(&self, token: &str, key: &str, step: &StepRef) -> Result<Receipt> {
         self.turn_end_with_reason(token, key, step, "MasterEnded")

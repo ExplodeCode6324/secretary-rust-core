@@ -144,7 +144,8 @@ fn reconstruct(db: &Connection, p: &str, owner: &SourceId, boot: &str) -> Result
                 // Never hand out the superseded provider draft as the answer.
                 if matches!(
                     cmd.op,
-                    Op::SourceGap(..) | Op::Control(_, Control::Decline(_))
+                    Op::SourceGap(..)
+                        | Op::Control(_, Control::Decline(_) | Control::Invalidate(_, _, true))
                 ) {
                     t.view.response = Some(row.get(5)?);
                 }
@@ -284,10 +285,26 @@ impl Local {
                 self.link_accepted(receipt)?;
             }
             Some(Origin::Text(None, _)) => self.link_accepted(receipt)?,
+            Some(Origin::Session(change)) => {
+                // Legacy acknowledgements lacked durable dependency spans.
+                // Reconstruct their basis at the commit, under today's grants.
+                if let Some(id) = change.admin.notice_id()
+                    && !self
+                        .db
+                        .prepare_cached("SELECT 1 FROM source_dependencies WHERE source_id=?1")?
+                        .exists([&receipt.source_id.0])?
+                {
+                    let p = Principal(receipt.principal.clone());
+                    self.session_view_at(&p, receipt.event_seq)?
+                        .notice_dependencies(id)?;
+                }
+            }
             Some(Origin::Turn(cmd))
                 if matches!(
                     cmd.op,
-                    Op::Output(..) | Op::SourceGap(..) | Op::Control(_, Control::Decline(_))
+                    Op::Output(..)
+                        | Op::SourceGap(..)
+                        | Op::Control(_, Control::Decline(_) | Control::Invalidate(_, _, true))
                 ) =>
             {
                 receipt.result = Some(receipt.source_id.clone())
@@ -446,14 +463,24 @@ impl Local {
                             }
                         }
                         Op::Control(_, Control::Decide(_, true))
-                            if t.settings_rev != session.settings_rev
-                                || t.awaiting.as_ref().is_none_or(|(_, rev)| {
-                                    self.status()
-                                        .map(|s| s.grant_revision != *rev)
-                                        .unwrap_or(true)
-                                }) =>
+                            if t.stale_approval(
+                                &session,
+                                self.status()?.grant_revision,
+                                crate::call::now_ms()?,
+                            )?
+                            .is_some() =>
                         {
                             return Err(Error::Denied);
+                        }
+                        Op::Control(_, Control::Invalidate(_, reason, _))
+                            if *reason != crate::main::Invalidation::Revoked
+                                && t.stale_approval(
+                                    &session,
+                                    self.status()?.grant_revision,
+                                    crate::call::now_ms()?,
+                                )? != Some(*reason) =>
+                        {
+                            return Err(Error::Conflict);
                         }
                         Op::Output(..) | Op::SourceGap(..) => {
                             let gap = session.restricted && t.partial_read();
@@ -501,7 +528,7 @@ impl Local {
                         Some(&read.response_id)
                     }
                     Op::Close(_, response, _) | Op::Supersede(_, response) => Some(response),
-                    Op::Control(_, Control::Decline(_)) => {
+                    Op::Control(_, Control::Decline(_) | Control::Invalidate(_, _, true)) => {
                         r.result = Some(r.source_id.clone());
                         None
                     }
@@ -563,6 +590,7 @@ impl Local {
         let mut exits = self.context_exits(p, upper)?.into_iter().peekable();
         let mut restricted = std::collections::HashSet::new();
         let mut hidden_inputs = std::collections::HashSet::new();
+        let mut hidden_publications = std::collections::HashSet::new();
         let mut stmt = self.db.prepare_cached(
             "SELECT r.args,r.intent_digest,r.source_id,e.event_seq,o.length,t.registration
             FROM receipts r JOIN events e USING(event_seq,tx_seq,source_id)
@@ -582,7 +610,14 @@ impl Local {
             }
             match origin(&raw)? {
                 Some(Origin::Session(change)) => {
-                    if !matches!(change.admin, crate::main::Admin::Review(..)) {
+                    if let Some(id) = change.admin.notice_id() {
+                        // Replay into the private projection in order. Withhold
+                        // the affected notice, not the entire session.
+                        if filter && !self.admitted_source(p, &source)? {
+                            hidden_publications
+                                .insert(crate::action::notice_source(&session.notices, id)?.0);
+                        }
+                    } else if !matches!(change.admin, crate::main::Admin::Review(..)) {
                         self.check_scope(p, &source, true, None)?;
                     }
                     session.apply_admin(&change, &source, seq)?;
@@ -612,11 +647,15 @@ impl Local {
                         question: None,
                         ready: None,
                         notice: grant,
+                        publication: None,
                     });
                     session.revision = seq;
                 }
                 Some(Origin::Turn(cmd)) if session.inputs.iter().any(|x| x.owner == cmd.owner) => {
                     if filter && !self.admitted_source(p, &source)? {
+                        if matches!(&cmd.op, Op::Effect(_, effect) if effect.notices.is_some()) {
+                            hidden_publications.insert(cmd.owner.0.clone());
+                        }
                         restricted.insert(cmd.owner.0.clone());
                     }
                     session.apply_turn(&cmd.owner, &cmd.op, &source, seq)?;
@@ -642,7 +681,7 @@ impl Local {
             item.waits.push(reason);
             session.active = None;
         }
-        if !restricted.is_empty() {
+        if !restricted.is_empty() || !hidden_publications.is_empty() {
             if session
                 .active
                 .as_ref()
@@ -656,6 +695,9 @@ impl Local {
                 .inputs
                 .retain(|x| !hidden_inputs.contains(&x.owner.0));
             for input in &mut session.inputs {
+                if hidden_publications.contains(&input.owner.0) {
+                    input.publication = None;
+                }
                 if restricted.contains(&input.owner.0) {
                     input.output = None;
                     input.answered = false;
@@ -679,13 +721,8 @@ impl Local {
                     true
                 }
             });
-            let ids = session
-                .inputs
-                .iter()
-                .map(|v| v.owner.clone())
-                .collect::<Vec<_>>();
             (session.work, session.notices) =
-                crate::action::filter(&session.work, &session.notices, &ids)?;
+                crate::action::filter(&session.work, &session.notices, &session.inputs)?;
             session.restricted = true;
         }
         Ok(session)

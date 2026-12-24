@@ -20,14 +20,30 @@ fn non_empty(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Derive the reproducible local notice ID for an `(origin, purpose, occurrence)`
-/// authorization triple.
+/// Legacy triple-only identifier. Retained for validating stored v1 notices.
+/// New references must use the ID returned by publication.
 pub fn notice_id(origin: &str, purpose: &str, occurrence: &str) -> Result<String> {
     non_empty(origin)?;
     non_empty(purpose)?;
     non_empty(occurrence)?;
     let raw = serde_json::to_vec(&(1u8, NOTICE_ID_DOMAIN, origin, purpose, occurrence))
         .map_err(|_| Error::Invalid)?;
+    Ok(format!("notice-{}", digest(&raw)))
+}
+
+// Independently initialized domains can receive the very same authorization
+// triple. Bind a new identifier to its first domain-local source. A later
+// restatement still finds the original notice by triple before deriving an ID.
+fn publication_id(
+    source: &SourceId,
+    origin: &str,
+    purpose: &str,
+    occurrence: &str,
+) -> Result<String> {
+    non_empty(&source.0)?;
+    let triple = notice_id(origin, purpose, occurrence)?;
+    let raw =
+        serde_json::to_vec(&(2u8, NOTICE_ID_DOMAIN, source, triple)).map_err(|_| Error::Invalid)?;
     Ok(format!("notice-{}", digest(&raw)))
 }
 
@@ -71,8 +87,9 @@ impl Default for Notice {
 impl Notice {
     pub fn validate(&self) -> Result<()> {
         non_empty(&self.source.0)?;
-        let expected_id = notice_id(&self.origin, &self.purpose, &self.occurrence)?;
-        if self.id != expected_id {
+        if self.id != publication_id(&self.source, &self.origin, &self.purpose, &self.occurrence)?
+            && self.id != notice_id(&self.origin, &self.purpose, &self.occurrence)?
+        {
             return Err(Error::Invalid);
         }
         non_empty(&self.message)?;
@@ -328,7 +345,7 @@ impl Inbox {
         if let Some(existing) = self.lookup(origin, purpose, occurrence, message)? {
             return Ok(existing);
         }
-        let id = notice_id(origin, purpose, occurrence)?;
+        let id = publication_id(source, origin, purpose, occurrence)?;
         if self.notices.iter().any(|n| n.id == id) {
             return Err(Error::Conflict);
         }

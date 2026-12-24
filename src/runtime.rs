@@ -177,6 +177,7 @@ pub(crate) trait Role {
         invocation: &Invocation,
         calls: &[Value],
     ) -> Result<NativeResult>;
+    fn blocked(&self, step: &StepRef, invocation: &Invocation) -> Result<Yield>;
     fn close(&self, step: &StepRef, saved: &call::Saved, group: NativeGroup) -> Result<Yield>;
 }
 
@@ -285,12 +286,7 @@ impl Runtime<'_> {
                 for invocation in &invocations {
                     match role.execute(step, invocation, &group.calls) {
                         Ok(result) => group.results.push(result),
-                        Err(Error::NoProgress) => {
-                            if let Some(reason) = role.state(step)?.parked {
-                                return Ok(Yield::Wait(reason));
-                            }
-                            return role.park(step, "ReadLimit");
-                        }
+                        Err(Error::NoProgress) => return role.blocked(step, invocation),
                         Err(e) => return Err(e),
                     }
                 }

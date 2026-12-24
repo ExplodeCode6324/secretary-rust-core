@@ -61,7 +61,7 @@ impl Op {
             Self::Claim(_) | Self::TextClaim(..) => (Author::Environment, "turn.claimed".into()),
             Self::Await(..) => (Author::Environment, "approval.pending".into()),
             Self::Control(_, control) => (
-                if matches!(control, Control::Decline(_)) {
+                if matches!(control, Control::Decline(_) | Control::Invalidate(..)) {
                     Author::Environment
                 } else {
                     Author::Master
@@ -75,7 +75,8 @@ impl Op {
                     Control::Grant(_) => "turn.grant",
                     Control::AutoGrant => "turn.auto_grant",
                     Control::Decide(..) => "approval.decide",
-                    Control::Decline(_) => NOT_ACCEPTED,
+                    Control::Decline(_) | Control::Invalidate(_, _, true) => NOT_ACCEPTED,
+                    Control::Invalidate(_, reason, false) => reason.label(),
                 }
                 .into(),
             ),
@@ -906,7 +907,25 @@ impl Role for MainRole<'_> {
         self.token
     }
     fn state(&self, step: &StepRef) -> Result<TurnView> {
-        Ok(self.load(step)?.view)
+        let turn = self.load(step)?;
+        // The host can settle a definitively invalid first commitment from
+        // its Saved group alone. It must not pay for a model rewrite.
+        if turn.view.output.is_none()
+            && turn.commitment_calls.is_some()
+            && let Some(binding) = &turn.view.pending
+        {
+            match self.queue.approval_recheck(
+                self.token,
+                &step.key(&format!("invalidate/{binding}")),
+                step,
+                binding,
+            ) {
+                Ok(_) => return self.queue.turn(self.token, &step.owner),
+                Err(Error::NoProgress) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(turn.view)
     }
     fn context(&self, step: &StepRef) -> Result<RequestPlan> {
         let expected = step.clone();
@@ -1009,6 +1028,32 @@ impl Role for MainRole<'_> {
         } else {
             id
         }))
+    }
+    fn blocked(&self, step: &StepRef, invocation: &Invocation) -> Result<Yield> {
+        let state = self.state(step)?;
+        // A prior settlement can already have closed or parked this step.
+        if let Some(id) = state.response {
+            return Ok(Yield::Output(id));
+        }
+        if let Some(reason) = state.parked {
+            return Ok(Yield::Wait(reason));
+        }
+        // Only reads have a retry ceiling. A local write may time out
+        // before registration or at settlement. Keep its binding available
+        // for an explicit invalidation that rechecks the durable evidence.
+        let reason = if matches!(
+            invocation.intent.name.as_str(),
+            "conscious_update" | "master_notify"
+        ) {
+            if state.pending.is_some() {
+                crate::main::Invalidation::Expired.label()
+            } else {
+                "OperationExpired"
+            }
+        } else {
+            "ReadLimit"
+        };
+        self.park(step, reason)
     }
     fn close(&self, step: &StepRef, saved: &Saved, group: NativeGroup) -> Result<Yield> {
         self.commit(
@@ -1212,6 +1257,32 @@ impl Turn {
         }
         false
     }
+    pub(crate) fn stale_approval(
+        &self,
+        session: &SessionView,
+        grant: u64,
+        now: u64,
+    ) -> Result<Option<crate::main::Invalidation>> {
+        use crate::main::Invalidation;
+        let (key, rev) = self.awaiting.as_ref().ok_or(Error::Conflict)?;
+        let row = self
+            .view
+            .reads
+            .iter()
+            .find(|row| row.command_id == *key && row.result.is_none())
+            .ok_or(Error::Conflict)?;
+        Ok(if self.settings_rev != session.settings_rev {
+            Some(Invalidation::SettingsChanged)
+        } else if grant != *rev {
+            Some(Invalidation::GrantChanged)
+        } else if self.guidance_pending {
+            Some(Invalidation::GuidanceChanged)
+        } else if now >= row.deadline {
+            Some(Invalidation::Expired)
+        } else {
+            None
+        })
+    }
     fn apply_control(&mut self, control: &Control, next: u64) -> Result<()> {
         let parked = self.view.parked.as_deref();
         let phase = match control {
@@ -1267,9 +1338,31 @@ impl Turn {
                 self.view.waits.retain(|x| x != "Quota");
                 "QuotaGranted"
             }
-            Control::Decline(binding) => {
+            Control::Invalidate(binding, reason, false) => {
+                if self.view.pending.as_ref() != Some(binding)
+                    || self.commitment_calls.is_some()
+                    || self.decision == Some(false)
+                {
+                    return Err(Error::Conflict);
+                }
+                self.view.pending = None;
+                self.awaiting = None;
+                self.decision = None;
+                self.view
+                    .waits
+                    .retain(|w| w != "Approval" && w != reason.label());
+                self.view.waits.push(reason.label().into());
+                reason.label()
+            }
+            Control::Decline(binding) | Control::Invalidate(binding, _, true) => {
                 let (key, _) = self.awaiting.as_ref().ok_or(Error::Conflict)?;
-                if self.view.pending.as_ref() != Some(binding) || self.decision.is_some() {
+                if let Control::Invalidate(_, reason, true) = control {
+                    self.view.controls.push(reason.label().into());
+                }
+                if self.view.pending.as_ref() != Some(binding)
+                    || self.decision == Some(false)
+                    || (self.decision.is_some() && matches!(control, Control::Decline(_)))
+                {
                     return Err(Error::Conflict);
                 }
                 let calls = self.commitment_calls.clone().ok_or(Error::Conflict)?;
@@ -1318,6 +1411,8 @@ impl Turn {
                     self.view.groups.remove(0);
                 }
                 self.view.pending = None;
+                self.awaiting = None;
+                self.decision = None;
                 self.view.output = Some(NOT_ACCEPTED.into());
                 self.view.parked = None;
                 self.view.waits.clear();

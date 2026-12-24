@@ -89,6 +89,15 @@ fn inbox(stored: &Value) -> Result<Inbox> {
     Ok(state)
 }
 
+pub(crate) fn notice_source(notices: &Value, id: &str) -> Result<SourceId> {
+    inbox(notices)?
+        .notices
+        .into_iter()
+        .find(|n| n.id == id)
+        .map(|n| n.source)
+        .ok_or(Error::Denied)
+}
+
 pub(crate) fn acknowledge(notices: &Value, id: &str, now_ms: u64) -> Result<Value> {
     let mut inbox = inbox(notices)?;
     inbox.acknowledge(id, None, now_ms)?;
@@ -162,7 +171,7 @@ impl Queue {
 pub(crate) fn filter(
     work: &Value,
     notices: &Value,
-    allowed: &[SourceId],
+    inputs: &[crate::main::TextInput],
 ) -> Result<(Value, Value)> {
     let state: Work = projection(work)?;
     let mut inbox = inbox(notices)?;
@@ -173,11 +182,19 @@ pub(crate) fn filter(
     projected.items = state
         .items
         .into_iter()
-        .filter(|item| !item.basis.is_empty() && item.basis.iter().all(|s| allowed.contains(s)))
+        .filter(|item| {
+            !item.basis.is_empty()
+                && item
+                    .basis
+                    .iter()
+                    .all(|s| inputs.iter().any(|i| &i.owner == s))
+        })
         .collect();
-    inbox
-        .notices
-        .retain(|notice| allowed.contains(&notice.source));
+    inbox.notices.retain(|notice| {
+        inputs
+            .iter()
+            .any(|i| i.owner == notice.source && i.publication.is_some())
+    });
     Ok((
         if projected.items.is_empty() {
             Value::Null

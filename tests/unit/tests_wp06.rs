@@ -48,3 +48,9 @@ mod text_paging;
 
 #[path = "wp06/text_d02.rs"]
 mod text_d02;
+
+#[path = "wp06/text_d03.rs"]
+mod text_d03;
+
+#[path = "wp06/text_write.rs"]
+mod text_write;
