@@ -5,8 +5,10 @@ mod backup;
 pub mod call;
 pub mod diagnostics;
 pub mod log;
+mod main_turn;
 mod marker;
 pub mod queue;
+pub mod runtime;
 pub mod trace;
 
 pub use backup::{Backup, BackupObject, Collection, Manifest};
@@ -118,6 +120,10 @@ mod tests_trace;
 #[cfg(test)]
 #[path = "../tests/unit/tests_withdraw.rs"]
 mod tests_withdraw;
+
+#[cfg(test)]
+#[path = "../tests/unit/tests_wp06.rs"]
+mod tests_wp06;
 
 macro_rules! observe {
     ($stage:literal) => {

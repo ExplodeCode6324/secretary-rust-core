@@ -21,12 +21,17 @@
 //!
 //! These hold while the listed entries take Rust values. Reassess if a wire
 //! decoder, optional field or public raw constructor is added.
-//! WP05 storage v2 (T01-10, cases E15): marker and backup version rows f004,
-//! f010–f012 and f040 use the v2 constants below; out-of-range values are
-//! `supported + 1`. Object and Command versions stay 1 (f014, f034).
+//! Storage v3 (WP06 S1, cases E17; formerly WP05 v2, cases E15): marker and
+//! backup version rows f004, f010–f012 and f040 use the v3 constants below;
+//! out-of-range values are `supported + 1`. `supported` carries the writable v3
+//! value, while `min` (1), `min_plus_one` (2, former v2), and `interior` (42)
+//! are decodable but refused. Object and Command versions stay 1 (f014, f034).
 //! Unavailable in WP04 (not covered here): Isolation has no domain field
-//! (f008 cross_domain); Receipt has no result object (f029, only rejection of
-//! an injected `result` key is tested); no async command acceptance (f030).
+//! (f008 cross_domain). Receipt `result` is `Option<SourceId>` and `followups`
+//! is `Vec<SourceId>` (WP06); here only the WP04 synchronous append is
+//! exercised: no result, empty followups, shape rejections and well-formed
+//! members refused by binding. Async acceptance locators (f029 valid, f030
+//! async_no_locator) are owned by the WP06 tests.
 
 use crate::log::{Author, CallId, Entry, Filter, InputId, Span, Stream};
 use crate::trace::Isolation;
@@ -53,16 +58,17 @@ const I64_MAX_U64: u64 = i64::MAX as u64;
 const I64_OVERFLOW_U64: u64 = (i64::MAX as u64) + 1;
 const U64_OVERFLOW_DEC: &str = "18446744073709551616";
 const RAW_SENTINEL: &str = "__WP04_RAW_JSON_TOKEN__";
-/// WP05 single writable storage format (plan, cases E15). Former `1` controls
-/// use these values; former out-of-range values use `supported + 1`.
-const SCHEMA: u32 = 2;
-const FLOOR: u32 = 2;
+/// WP06 single writable storage format v3 (plan S1, cases E17), replacing the
+/// WP05 v2 values. Controls use these values; out-of-range values use
+/// `supported + 1`.
+const SCHEMA: u32 = 3;
+const FLOOR: u32 = 3;
 const OBJECT: u32 = 1;
-const CHECKPOINT: u32 = 2;
-const BK_SCHEMA: u32 = 2;
-/// Floor one below the v2 writer, other fields at v2. E15 freezes a single
-/// writable combination; WP04-A a04 says only a higher floor refuses. Open
-/// with the coordinator; keep in step with tests_store.rs.
+const CHECKPOINT: u32 = 3;
+const BK_SCHEMA: u32 = 3;
+/// Floor one below the v3 writer, other fields at v3. E15/E17 freezes a single
+/// writable v3 combination, so any lower floor is refused. Keep in step with
+/// tests_store.rs.
 const FLOOR_BELOW_WRITABLE: bool = false;
 
 // ------------------------------------------------------------------ JSON helpers
@@ -530,11 +536,13 @@ fn t01_10_format_floor_f001_f007_open_domain_c_normal_wp04() {
             set_field(m, "schema_version", val)
         });
     }
-    // WP05: min (1) is now the v1 value inside a v2 marker; min_plus_one is
-    // the supported v2 value; incompatible_binding is supported + 1.
+    // v3: min (1), min_plus_one (2, former v2), and interior (42) decode but
+    // are refused; supported carries the writable v3 value; incompatible_binding
+    // is supported + 1.
     for (variant, ver) in [
         ("min", 1u32),
         ("min_plus_one", 2u32),
+        ("supported", SCHEMA),
         ("interior", 42u32),
         ("max_minus_one", u32::MAX - 1),
         ("max", u32::MAX),
@@ -819,9 +827,10 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
         });
     }
 
-    // f010 writer_floor & f011 schema_version. WP05: writable only at the v2
-    // value of each field (see FLOOR_BELOW_WRITABLE for floor 1);
-    // incompatible_binding is supported + 1.
+    // f010 writer_floor & f011 schema_version. v3: writable only at the v3
+    // value of each field (`supported`); `min` (1), `min_plus_one` (2, see
+    // FLOOR_BELOW_WRITABLE), and `interior` (42) decode but are refused;
+    // `incompatible_binding` is supported + 1.
     for (row, field, supported) in [
         ("f010", "writer_floor", FLOOR),
         ("f011", "schema_version", SCHEMA),
@@ -844,6 +853,7 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
         for (variant, v) in [
             ("min", 1u32),
             ("min_plus_one", 2u32),
+            ("supported", supported),
             ("interior", 42u32),
             ("max_minus_one", u32::MAX - 1),
             ("max", u32::MAX),
@@ -873,7 +883,7 @@ fn t01_10_format_floor_f009_f013_open_active_directory_c_normal_wp04() {
             Some(json!("v1")),
             false,
         ),
-        // WP05: supported + 1 for object (1 -> 2) and checkpoint (2 -> 3).
+        // v3: supported + 1 for object (1 -> 2) and checkpoint (3 -> 4).
         (
             "cross_domain",
             "object_version",
@@ -1330,18 +1340,6 @@ fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
         ("f030", "followups", "null", Some(Value::Null)),
         ("f030", "followups", "wrong_type", Some(json!("none"))),
         ("f030", "followups", "bad_element", Some(json!([123]))),
-        (
-            "f030",
-            "followups",
-            "cross_domain_member",
-            Some(json!([other_r.source_id])),
-        ),
-        (
-            "f030",
-            "followups",
-            "dangling_member",
-            Some(json!([flip_last(&r.source_id.0)])),
-        ),
     ] {
         assert!(rejects::<Receipt>(&base, field, val), "{row}:{variant}");
     }
@@ -1349,6 +1347,50 @@ fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
         rejects_u64_overflow::<Receipt>(&base, "tx_seq"),
         "f026:overflow"
     );
+
+    // f030 members. `followups` is `Vec<SourceId>`, so a member with a valid
+    // UUID shape decodes; the element type no longer refuses it. WP04-fields
+    // freezes `cross_domain_member` as `no_elevation` and `dangling_member` as
+    // `binding`: the decoded receipt must not verify against the stored one,
+    // and the foreign domain must observe no change.
+    let uuid_shape = |s: &str| {
+        s.len() == 36
+            && s.char_indices().all(|(i, c)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    c == '-'
+                } else {
+                    c.is_ascii_hexdigit()
+                }
+            })
+    };
+    let other_before = other_store.status().unwrap();
+    for (variant, member) in [
+        ("cross_domain_member", other_r.source_id.0.clone()),
+        ("dangling_member", flip_last(&r.source_id.0)),
+    ] {
+        assert!(uuid_shape(&member), "f030:{variant} member shape");
+        assert_ne!(
+            member, r.source_id.0,
+            "f030:{variant} differs from own source"
+        );
+        let dec: Receipt = decoded(&base, "followups", json!([&member]));
+        assert_eq!(
+            dec.followups,
+            vec![SourceId(member.clone())],
+            "f030:{variant} decodes"
+        );
+        assert_eq!(
+            p.verify_receipt("rc1", &dec).err(),
+            Some(Error::Conflict),
+            "f030:{variant} binding"
+        );
+    }
+    assert_eq!(
+        other_store.status().unwrap(),
+        other_before,
+        "f030:cross_domain_member must not touch the foreign domain"
+    );
+    p.verify_receipt("rc1", &r).unwrap();
 
     // Well-formed but tampered receipts are refused with Conflict.
     type Tampered<'a> = (&'a str, Box<dyn Fn(&mut Receipt) + 'a>);
@@ -1428,15 +1470,21 @@ fn t01_05_commit_unknown_f024_f030_receipt_c_normal_wp04() {
     g.set_read(&r.subjects[1], true).unwrap();
     p.verify_receipt("rc1", &r).unwrap();
 
-    // f029 result: no result object in WP04. The decoded control verifies,
-    // and an injected "result" key (object, null or number) fails decoding.
+    // f029 result: `Option<SourceId>`, absent on a WP04 append. The receipt
+    // serializes without the key (`missing` is valid) and the decoded control
+    // verifies. An explicit null, an object or a number fails decoding.
+    assert_eq!(r.result, None, "f029:missing on a synchronous append");
+    assert!(
+        base.get("result").is_none(),
+        "f029:absent key is not serialized"
+    );
     let dec_base: Receipt = serde_json::from_value(base.clone()).unwrap();
     p.verify_receipt("rc1", &dec_base).unwrap();
     for bad_res in [json!({"digest": sha(b"m1")}), Value::Null, json!(123)] {
         assert!(rejects::<Receipt>(&base, "result", Some(bad_res)));
     }
 
-    // f030 followups: always empty in WP04.
+    // f030 followups: always empty for a WP04 append (synchronous).
     assert!(r.followups.is_empty());
 }
 
@@ -1784,9 +1832,13 @@ fn t01_07_concurrent_manifest_f036_f047_backup_c_normal_wp04() {
         );
         assert_eq!(res.is_ok(), n == 0, "f038:{variant}");
     }
+    // v3: supported carries the writable backup schema, the only value that
+    // opens; min (1), min_plus_one (2, former v2), and interior (42) decode
+    // but are refused.
     for (variant, v) in [
         ("min", 1u32),
         ("min_plus_one", 2u32),
+        ("supported", BK_SCHEMA),
         ("interior", 42u32),
         ("max_minus_one", u32::MAX - 1),
         ("max", u32::MAX),

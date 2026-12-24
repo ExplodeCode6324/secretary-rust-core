@@ -43,6 +43,8 @@ pub struct CallRef {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Origin {
+    Accept(SourceId),
+    Turn(Box<crate::main_turn::Command>),
     Input,
     Call(Box<InputRef>),
 }

@@ -74,6 +74,8 @@ struct Preparation {
     backoff_ms: u64,
     input: crate::log::InputRef,
     history: Vec<Span>,
+    step: Option<u64>,
+    pages: Vec<Span>,
     timeout_ms: u64,
     retry_limit: u32,
     grant_rev: u64,
@@ -92,6 +94,7 @@ impl Preparation {
         let s = &previous.snapshot;
         let old = &previous.first;
         if self.predecessor.as_deref() != Some(s)
+            || self.step != old.step
             || self.input != old.input
             || self.grant_rev < old.grant_rev
             || self.settings_rev < old.settings_rev
@@ -116,7 +119,7 @@ impl Preparation {
                 && self.wire == old.wire
                 && self.history == old.history
                 && self.tools == old.tools
-                && self.tools == Pin::from(b"[]");
+                && (self.step.is_some() || self.tools == Pin::from(b"[]"));
         }
         let eligible = s.state == CallState::Prepared
             || (s.state == CallState::Closed
@@ -149,12 +152,16 @@ impl Preparation {
     }
 
     fn spans(&self) -> impl Iterator<Item = Span> + '_ {
-        self.history.iter().cloned().chain(std::iter::once(Span {
-            source: self.input.receipt.source_id.clone(),
-            rev: 1,
-            start: 0,
-            end: self.input.length,
-        }))
+        self.history
+            .iter()
+            .chain(&self.pages)
+            .cloned()
+            .chain(std::iter::once(Span {
+                source: self.input.receipt.source_id.clone(),
+                rev: 1,
+                start: 0,
+                end: self.input.length,
+            }))
     }
 
     fn verify_frozen(&self, local: &Local, plan: &RequestPlan, frozen: &Frozen) -> Result<Vec<u8>> {
@@ -324,7 +331,7 @@ impl Chain {
         match change {
             Change::Prepare(first) => {
                 if first.input.receipt.source_id != slot.owner
-                    || slot.ordinal != 0
+                    || first.step.unwrap_or(0) != slot.ordinal
                     || first.settings_rev == 0
                     || first.context_rev == 0
                     || first.credit > i64::MAX as u64
@@ -542,8 +549,8 @@ fn history_metadata(db: &Connection, input: &crate::log::InputRef, history: &[Sp
 
 fn latest_slot(db: &Connection, slot: &CallSlot) -> Result<CallSlot> {
     let generation = db.query_row(
-        "SELECT coalesce(max(generation),0) FROM call_receipts WHERE source_id=?1",
-        [&slot.owner.0],
+        "SELECT coalesce(max(generation),0) FROM call_receipts WHERE source_id=?1 AND ordinal=?2",
+        params![slot.owner.0, slot.ordinal],
         |row| row.get(0),
     )?;
     Ok(CallSlot {
@@ -558,7 +565,17 @@ fn load_chain(
     actor: &str,
     slot: &CallSlot,
 ) -> Result<Option<Chain>> {
-    if slot.ordinal != 0 || slot.generation > i64::MAX as u64 || !issued_id(&slot.owner.0) {
+    if slot.ordinal > i64::MAX as u64
+        || slot.generation > i64::MAX as u64
+        || !issued_id(&slot.owner.0)
+    {
+        return Err(Error::Invalid);
+    }
+    if slot.ordinal != 0
+        && !db
+            .prepare_cached("SELECT 1 FROM turn_events WHERE owner=?1 AND revision=1")?
+            .exists([&slot.owner.0])?
+    {
         return Err(Error::Invalid);
     }
     // A Begin is both the intent and the debit. Check its independent
@@ -580,9 +597,9 @@ fn load_chain(
     }
     let mut stmt = db.prepare_cached(
         "SELECT c.tx_seq,c.event_seq,c.principal,c.command_id,c.body,c.proof,c.action,c.subject,c.generation
-           FROM call_receipts c WHERE c.source_id=?1 AND c.generation<=?2 ORDER BY c.tx_seq",
+           FROM call_receipts c WHERE c.source_id=?1 AND c.generation<=?2 AND c.ordinal=?3 ORDER BY c.tx_seq",
     )?;
-    let mut rows = stmt.query(params![slot.owner.0, slot.generation])?;
+    let mut rows = stmt.query(params![slot.owner.0, slot.generation, slot.ordinal])?;
     let mut chain = None;
     while let Some(row) = rows.next()? {
         let tx: u64 = row.get(0)?;
@@ -606,6 +623,24 @@ fn load_chain(
         if let Change::Prepare(prep) = &record.change {
             verify_input(db, actor, &prep.input).map_err(|_| Error::Domain)?;
             history_metadata(db, &prep.input, &prep.history).map_err(|_| Error::Domain)?;
+            let owned = db
+                .prepare_cached(
+                    "SELECT 1 FROM turn_events WHERE owner=?1 AND revision=1 AND tx_seq<?2",
+                )?
+                .exists(params![slot.owner.0, tx])?;
+            if owned != prep.step.is_some() || (!owned && !prep.pages.is_empty()) {
+                return Err(Error::Domain);
+            }
+            for page in &prep.pages {
+                if page.start >= page.end
+                    || page.rev != 1
+                    || !db.prepare_cached(
+                        "SELECT 1 FROM object_refs WHERE source_id=?1 AND role='text' AND length>=?2",
+                    )?.exists(params![page.source.0, page.end])?
+                {
+                    return Err(Error::Domain);
+                }
+            }
         }
         verify_edges(db, tx, &record.change)?;
         chain = Some(Chain::apply(chain, tx, record)?);
@@ -642,13 +677,13 @@ pub(crate) fn verify_calls(db: &Connection, id: &Identity) -> Result<()> {
             OR EXISTS(SELECT 1 FROM receipts r WHERE r.principal=c.principal AND r.command_id=c.command_id)")?
         .exists([])? {return Err(Error::Domain);}
     let mut stmt =
-        db.prepare("SELECT source_id,principal,max(generation) FROM call_receipts GROUP BY source_id,principal")?;
+        db.prepare("SELECT source_id,principal,max(generation),ordinal FROM call_receipts GROUP BY source_id,principal,ordinal")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let slot = CallSlot {
             role: CallRole::Main,
             owner: SourceId(row.get(0)?),
-            ordinal: 0,
+            ordinal: row.get(3)?,
             generation: row.get(2)?,
         };
         let actor: String = row.get(1)?;
@@ -678,12 +713,14 @@ impl Local {
         {
             return Err(Error::Conflict);
         }
-        let hit:Option<(String,u64,String)>=self.db.query_row(
-            "SELECT source_id,generation,action FROM call_receipts WHERE principal=?1 AND command_id=?2",
-            params![actor.0,key.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let hit:Option<(String,u64,String,u64)>=self.db.query_row(
+            "SELECT source_id,generation,action,ordinal FROM call_receipts WHERE principal=?1 AND command_id=?2",
+            params![actor.0,key.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
         match hit {
-            Some((owner, generation, action))
-                if owner == slot.owner.0 && generation == slot.generation && slot.ordinal == 0 =>
+            Some((owner, generation, action, ordinal))
+                if owner == slot.owner.0
+                    && generation == slot.generation
+                    && slot.ordinal == ordinal =>
             {
                 Ok(Some(action))
             }
@@ -716,6 +753,7 @@ impl Local {
 
     fn call_authorized(&self, actor: &Principal, plan: &RequestPlan) -> Result<()> {
         self.call_sources(actor, &plan.input, &plan.history)?;
+        self.check_step_plan(actor, plan)?;
         let revision: u64 = self.db.query_row(
             "SELECT grant_revision FROM domain WHERE singleton=1",
             [],
@@ -731,7 +769,14 @@ impl Local {
         self.require(actor, "owner")?;
         let loaded = load_chain(&self.db, &self.identity, &actor.0, slot)?;
         if let Some(chain) = &loaded {
+            if chain.first.step.is_some() {
+                crate::main_turn::TurnPort::load_turn(self, actor, &slot.owner)?;
+            }
             self.call_sources(actor, &chain.first.input, &chain.first.history)?;
+            for page in &chain.first.pages {
+                self.check_scope(actor, &page.source, true, None)?;
+                crate::trace::dependency(&page.source, page.rev);
+            }
             chain.observe_history();
         }
         Ok(loaded)
@@ -779,9 +824,9 @@ impl Local {
         let body = canonical(record)?;
         let proof = stamp(&self.identity, &actor.0, key.as_str(), seq, event, &body)?;
         let (action, subject) = record.change.index();
-        tx.execute("INSERT INTO call_receipts(tx_seq,event_seq,source_id,generation,principal,command_id,action,subject,body,proof)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![seq,event,owner,record.slot.generation,actor.0,key.as_str(),action,subject,body,proof])?;
+        tx.execute("INSERT INTO call_receipts(tx_seq,event_seq,source_id,generation,principal,command_id,action,subject,body,proof,ordinal)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![seq,event,owner,record.slot.generation,actor.0,key.as_str(),action,subject,body,proof,record.slot.ordinal])?;
         for (name, format, pin) in record.change.pins() {
             tx.execute("INSERT INTO call_refs(tx_seq,role,digest,length,format,version) VALUES(?1,?2,?3,?4,?5,1)",
                 params![seq,name,pin.digest,pin.length,format])?;
@@ -948,9 +993,39 @@ impl Local {
 }
 
 impl CallPort for Local {
+    fn step_sendable(&self, actor: &Principal, slot: &CallSlot) -> Result<bool> {
+        let chain = self.call_chain(actor, slot)?.ok_or(Error::Denied)?;
+        if chain.first.step.is_none() {
+            return Ok(true);
+        }
+        let plan: RequestPlan = serde_json::from_slice(&chain.first.checkpoint.read(self)?)
+            .map_err(|_| Error::CorruptObject)?;
+        self.check_active_step(actor, &plan, false)?;
+        Ok(true)
+    }
+
+    fn native_originals(
+        &self,
+        actor: &Principal,
+        snapshot: &Snapshot,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let chain = self
+            .call_chain(actor, &snapshot.slot)?
+            .ok_or(Error::Denied)?;
+        if chain.snapshot != *snapshot || chain.first.step.is_none() {
+            return Err(Error::Conflict);
+        }
+        let (frames, _) = chain.result.ok_or(Error::Denied)?;
+        let wire = chain.first.wire.read(self)?;
+        let original = frames.read(self)?;
+        self.call_chain(actor, &snapshot.slot)?
+            .ok_or(Error::Denied)?;
+        Ok((wire, original))
+    }
+
     fn reopen_calls(&self) -> Result<()> {
         let mut statement = self.db.prepare(
-            "SELECT principal,source_id,max(generation) FROM call_receipts GROUP BY principal,source_id"
+            "SELECT principal,source_id,max(generation),ordinal FROM call_receipts GROUP BY principal,source_id,ordinal"
         )?;
         let slots = statement
             .query_map([], |row| {
@@ -958,7 +1033,7 @@ impl CallPort for Local {
                 let slot = CallSlot {
                     role: CallRole::Main,
                     owner: SourceId(row.get(1)?),
-                    ordinal: 0,
+                    ordinal: row.get(3)?,
                     generation: row.get(2)?,
                 };
                 Ok((actor, slot))
@@ -1122,6 +1197,18 @@ impl CallPort for Local {
         {
             return Err(Error::Invalid);
         }
+        // Revalidate each retained page against the authorized original, just
+        // as for ordinary history. A receipt alone cannot replace the source.
+        if let Some(step) = &plan.step {
+            for result in step.groups.iter().flat_map(|group| &group.results) {
+                if let Some(span) = &result.source {
+                    let (_, bytes) = self.read_object(actor, &span.source, Role::Text)?;
+                    if bytes.get(span.start..span.end) != Some(result.content.as_bytes()) {
+                        return Err(Error::CorruptObject);
+                    }
+                }
+            }
+        }
         let mut history = Vec::with_capacity(plan.history.len());
         for span in &plan.history {
             let (_, bytes) = self.read_object(actor, &span.source, Role::Text)?;
@@ -1211,12 +1298,14 @@ impl CallPort for Local {
                 if original.limits.endpoint != plan.limits.endpoint
                     || original.limits.model != plan.limits.model
                     || original.limits.adapter_rev != plan.limits.adapter_rev
-                    || !original.tools.is_empty()
+                    || original.step != plan.step
+                    || (plan.step.is_none() && !original.tools.is_empty())
+                    || original.tools != plan.tools
                 {
                     return Err(Error::Conflict);
                 }
                 prior.first.inspection.read(self)?;
-                prior.first.tools.verify(self, b"[]")?;
+                prior.first.tools.verify(self, &canonical(&plan.tools)?)?;
                 prior.first.wire.verify(self, &frozen.wire)?;
             } else if prior.recovery.disposition == Some(Disposition::Capacity) {
                 let original: RequestPlan =
@@ -1246,6 +1335,14 @@ impl CallPort for Local {
             backoff_ms: plan.backoff_ms,
             input: plan.input.clone(),
             history: plan.history.clone(),
+            step: plan.step.as_ref().map(|s| s.ordinal),
+            pages: plan
+                .step
+                .iter()
+                .flat_map(|s| s.groups.iter())
+                .flat_map(|g| g.results.iter())
+                .filter_map(|r| r.source.clone())
+                .collect(),
             timeout_ms: plan.timeout_ms,
             retry_limit: plan.retry_limit,
             grant_rev: plan.grant_rev,
@@ -1387,7 +1484,7 @@ impl CallPort for Local {
             },
         };
         let snapshot = self.advance_call(actor, key, record, Some(chain.tail), None, false)?;
-        self.call_sources(actor, &chain.first.input, &chain.first.history)?;
+        self.call_chain(actor, slot)?.ok_or(Error::Denied)?;
         crate::trace::call_finish(&snapshot, result);
         Ok(snapshot)
     }

@@ -77,10 +77,10 @@ impl Marker {
     }
 
     fn inspection(&self) -> Result<Inspection> {
-        let supported = self.schema_version == 2
+        let supported = self.schema_version == 3
             && self.object_version == 1
-            && self.checkpoint_version == 2
-            && self.writer_floor == 2;
+            && self.checkpoint_version == 3
+            && self.writer_floor == 3;
         if supported && self.proof()? != self.completion {
             return Err(Error::Domain);
         }
@@ -121,10 +121,10 @@ pub(crate) fn publish(root: &Path, id: &Identity) -> Result<()> {
         takeover_id: id.takeover_id.clone(),
         restore_epoch: id.restore_epoch,
         profile: "normal".into(),
-        schema_version: 2,
-        writer_floor: 2,
+        schema_version: 3,
+        writer_floor: 3,
         object_version: 1,
-        checkpoint_version: 2,
+        checkpoint_version: 3,
         completion: String::new(),
     };
     m.completion = m.proof()?;

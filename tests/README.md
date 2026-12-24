@@ -8,6 +8,8 @@ Run from the repository root. Tests use disposable domains. Fault tests can kill
 
 [WP05 验收清单](../docs/architecture/acceptance/decisions/WP05.zh-CN.md) · [WP05 acceptance](../docs/architecture/acceptance/decisions/WP05.en.md)
 
+[WP06 冻结预期](../docs/fix/2026-12-24-issue16-wp06/cases.zh-CN.md) · [WP06 test expectations](../docs/fix/2026-12-24-issue16-wp06/cases.en.md)
+
 先读[分层测试](../workflows/testing.md)并冻结预期。改名或合并时核对下方分组、CI 与子进程精确名称。
 
 Read [Risk-based testing](../workflows/testing.md) and freeze expectations first. Check the groups below, CI and exact child process names when renaming or consolidating.
@@ -32,36 +34,47 @@ Read [Risk-based testing](../workflows/testing.md) and freeze expectations first
 | 队列、诊断与观测 / Queue, diagnostics and observation | [queue](unit/tests_queue.rs) · [diag](unit/tests_diag.rs) · [trace](unit/tests_trace.rs) · [rotation](unit/tests_rotation.rs) · [分卷与收尾时序 / Rotation and shutdown](unit/rotation_windows.rs) |
 | 模型调用与恢复 / Provider calls and recovery | [受控对端与故障 / Controlled receiver and faults](unit/tests_call.rs) · [编码与预算 / Encoding and budget](unit/tests_call_wire.rs) · [能力查询 / Capability lookup](unit/tests_call_catalog.rs) · [流与计量 / Streaming and usage](unit/tests_call_stream.rs) · [首演 / Live trial](unit/tests_call_live.rs) |
 | 调用状态与原件 / Call state and originals | [核查、重试与续办 / Verification, retry and renewal](unit/call_controlled/recovery.rs) · [观测故障与历史回归 / Observation faults and incident regressions](unit/call_controlled/system.rs) · [上限、预算与工具配对 / Limits, budgets and tool pairing](unit/tests_call_budget.rs) · [输出采集与撤权 / Output capture and revocation](unit/tests_call_output.rs) · [备份与修复 / Backup and repair](unit/tests_call_backup.rs) |
+| 独立 Runtime 与工具 / Runtime and tools | [登记 / Registration](unit/tests_wp06.rs) · [受控回放 / Controlled replay](unit/wp06/control.rs) · [恢复 / Recovery](unit/wp06/recovery.rs) · [字段 / Fields](unit/wp06/fields.rs) · [准入 / Admission](unit/wp06/admission.rs) · [首演 / Trial](unit/wp06/live.rs) |
+| 存储格式与回执 / Storage format and receipts | [旧域 / Legacy domains](unit/wp06/versions.rs) · [新域 / New domains](unit/wp06/storage.rs) |
 | 字段与架构约束 / Fields and architecture | [A](unit/tests_field_a.rs) · [B](unit/tests_field_b.rs) · [C](unit/tests_field_c.rs) · [D](unit/tests_field_d.rs) · [static](unit/tests_static.rs) |
 | 串行故障组 / Serialized fault groups | [pressure](unit/tests_pressure.rs) · [lockloss](unit/tests_lockloss.rs) · [调用写锁丢失 / Call writer lock loss](unit/tests_call_output.rs) |
 | 公开接口回归 / Public API regressions | [correlation](correlation.rs) · [pagination](pagination.rs) · [reader_health](reader_health.rs) |
 
 ## 登记与运行 / Registration and execution
 
-WP05 受控测试与首演预演仅使用本机回环。默认测试和 CI 运行预演。CI 核对整个库的忽略名册，只允许下列两个手动入口。不要批量运行被忽略的测试。
+WP05 K1 和 WP06 a51 的受控预演仅用本机回环，默认测试和 CI 都运行。CI 核对整个库的忽略名册，只允许下列四个手动入口。不要批量运行被忽略的测试。
 
-WP05 controlled tests and the rehearsal use loopback only. The default suite and CI run the rehearsal. CI checks that the entire library's ignored list contains exactly the two manual entry points below. Do not run ignored tests in bulk.
+The default suite and CI run the WP05 K1 and WP06 a51 rehearsals on loopback only. CI checks that the library ignores exactly the four manual entries below. Do not run ignored tests in bulk.
 
 | 手动入口 / Manual entry point | 条件 / Conditions |
 |---|---|
 | `tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05` | K1 真实首演需要单独授权。The K1 live trial requires separate authorization. |
 | `tests_call_live::t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05` | K1 步骤 9–13 仅离线使用私有副本，禁用供应商凭据。不可逆撤回另用全新副本。K1 steps 9–13 run offline on a private copy without provider credentials. Use a separate fresh copy for irreversible withdrawal. |
+| `tests_wp06::versions::v1_storage_v2_fixture_refused_zero_change_c_normal_wp06` | V1 离线核验真实 v2 域与备份。用 [生成器](unit/wp06/make_v2.rs)在独立 `b9b061b` 快照制备，`SECRETARY_WP06_V2_FIXTURE` 指向其输出目录。V1 checks a v2 domain and backup offline. Use the [generator](unit/wp06/make_v2.rs) on a separate `b9b061b` snapshot. Point `SECRETARY_WP06_V2_FIXTURE` to the generated directory. |
+| `tests_wp06::live::t02_05_tool_group_order_a51_advance_live_read_none_l_normal_wp06` | a51 L7 仅限获批的真实试用，先过 S0、S1 受控检查与回放。Live a51 L7 requires authorization and passing the S0 and S1 controls and replay first. |
 
-先查名册。筛选结果为空也可能成功退出。CI 检查每个顶层库内测试模块和集成目标至少有一项测试，并单独检查嵌套模块 `tests_rotation::rotation_windows`、`tests_call::recover`、`tests_call::recovery`、`tests_call::system` 和 `tests_call_output::tests_lockloss` 非空，避免父模块仍有用例时漏掉整组时序测试。按下列顺序分四阶段执行，同盘压力与失锁各自单线程运行，避免故障互相干扰。
+**手动运行。** 仅按单个完整名称运行 `cargo test --locked --lib -- --ignored --exact "$name" --test-threads=1`，确认实际命中一项。a51 用 [L7](unit/wp06/live.rs) 的显式开关 `SECRETARY_WP06_LIVE=a51-live-read`，`SECRETARY_WP06_LIVE_DIR` 指向全新空目录（0700），`SECRETARY_WP06_KEY_FILE` 指向目录外的私有凭据文件（0600）。两者均用绝对路径。用 `SECRETARY_WP06_CANDIDATE` 记录冻结 SHA。复核原尝试后再决定如何恢复，已发未明不得重投。仅保留回环预演证据时使用 `SECRETARY_WP06_REHEARSAL_ROOT`，不传实试变量。
 
-Check registration first. A filter matching zero tests can still exit successfully. CI checks each top-level library test module and integration target for at least one case. It also checks that `tests_rotation::rotation_windows`, `tests_call::recover`, `tests_call::recovery`, `tests_call::system` and `tests_call_output::tests_lockloss` are nonempty so other tests in their parents cannot mask the loss of a timing suite. Run the four stages in order. Run disk pressure and lock loss separately, each on one thread, to keep faults isolated.
+**Manual runs.** Select one fully qualified name with `cargo test --locked --lib -- --ignored --exact "$name" --test-threads=1` and verify exactly one test ran. For a51, [L7](unit/wp06/live.rs) uses the explicit switch `SECRETARY_WP06_LIVE=a51-live-read`. Set `SECRETARY_WP06_LIVE_DIR` to a fresh empty directory (0700) and `SECRETARY_WP06_KEY_FILE` to a private credential file outside that directory (0600). Use absolute paths for both. Record the frozen SHA in `SECRETARY_WP06_CANDIDATE`. Check the original attempt before recovery. Never resend an uncertain attempt. To retain loopback evidence alone, set `SECRETARY_WP06_REHEARSAL_ROOT` without live variables.
+
+**分组。** 先查名册，空筛选也可能成功退出。CI 检查顶层测试模块、集成目标和指定子模块，包括 `tests_rotation::rotation_windows`、`tests_call::recover`、`tests_call::recovery`、`tests_call::system`、`tests_call_output::tests_lockloss`，以及 `tests_wp06` 的 control、versions、storage、recovery、admission、live 和 fields。另核对 `tests_static` 下的 a51 独立依赖检查。第一组以 WP04 模块及用例前缀选取重开测试，避免跨包编号重名。核对分组时在每条库内命令的 `--` 后加 `--list`，仅取 `: test` 行，四份名册拼接排序后须与全库名册一致，WP06 当前均在第二组。第三、四组分开单线程运行。
+
+**Groups.** Check discovery first. Empty filters can exit successfully. CI checks top-level modules, integration targets and the nested suites `tests_rotation::rotation_windows`, `tests_call::recover`, `tests_call::recovery`, `tests_call::system`, `tests_call_output::tests_lockloss` and control, versions, storage, recovery, admission, live and fields under `tests_wp06`. CI also checks the a51 dependency boundary case under `tests_static`. Stage 1 selects WP04 reopen cases by module and test prefix to avoid case ID collisions across packages. To check the groups, add `--list` after `--` in each library command. The sorted concatenation of all four rosters (only `: test` rows) must match the full sorted library roster. WP06 currently belongs to stage 2. Run stages 3 and 4 separately on a single thread each.
 
 ```sh
 cargo build --locked
 cargo test --locked --lib -- --list
+cargo test --locked --lib -- --ignored --list
 cargo test --locked --test '*' -- --list
 
 # 1. 重开 / Reopen
-cargo test --locked --lib -- tests:: _a22_ _a20_ _a14_ _b01_ \
+cargo test --locked --lib -- tests:: tests_store::t01_05_commit_unknown_a20_ \
+  tests_withdraw::t01_02_intent_route_target_rev_a14_ tests_log::t06_01_utf8_offsets_b01_ \
   --skip tests_pressure:: --skip tests_lockloss::
 
 # 2. 其余库内用例、公开接口和文档 / Remaining library, integration and doc tests
-cargo test --locked --lib -- --skip tests:: --skip _a22_ --skip _a20_ --skip _a14_ --skip _b01_ \
+cargo test --locked --lib -- --skip tests:: --skip tests_store::t01_05_commit_unknown_a20_ \
+  --skip tests_withdraw::t01_02_intent_route_target_rev_a14_ --skip tests_log::t06_01_utf8_offsets_b01_ \
   --skip tests_pressure:: --skip tests_lockloss::
 cargo test --locked --test '*'
 cargo test --locked --doc

@@ -220,6 +220,9 @@ impl<'a> Batch<'a> {
             _ => None,
         }
     }
+    pub(crate) fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
+    }
     pub(crate) fn canonical(&self) -> &[u8] {
         &self.encoded
     }
@@ -309,7 +312,7 @@ impl Store {
         self.record_batch(token, key, entries, None, None)
     }
 
-    fn record_batch(
+    pub(crate) fn record_batch(
         &self,
         token: &str,
         key: &str,

@@ -327,6 +327,7 @@ fn make_plan(
         timeout_ms: 10_000,
         retry_limit: 1,
         backoff_ms: 10,
+        step: None,
     }
 }
 
@@ -512,8 +513,9 @@ fn call_backup_manifest_closure_dedup_and_isolation_t01_12_wp05() {
     let repo = fx.ws.path().join("repo");
     let bk = store.backup(&repo).expect("backup call-bearing domain");
     let m = bk.manifest();
-    assert_eq!((m.schema_version, m.decoder_version), (2, 2));
-    assert_eq!(m.format, "whole-v2");
+    // Storage v3 (WP06 S1, cases E17), formerly whole-v2.
+    assert_eq!((m.schema_version, m.decoder_version), (3, 3));
+    assert_eq!(m.format, "whole-v3");
     assert_eq!(m.settings, "normal/WAL/FULL/FK");
     assert!(m.complete && m.missing.is_empty());
 

@@ -57,10 +57,12 @@ impl Handle<'_> {
         {
             return Err(Error::Unsupported);
         }
-        // The live owner approves only a single, tool-free first step.
-        // Neither a model response nor a caller's quota value can widen it.
+        // The legacy live owner approves only a tool-free first step.
+        // Only a role-owned StepContext can reach adapter revision two.
         if plan.limits.endpoint == Endpoint::OpenCode
-            && (plan.retry_limit != 0 || plan.credit != 1 || !plan.tools.is_empty())
+            && (plan.retry_limit != 0
+                || plan.credit != 1
+                || (plan.step.is_none() && !plan.tools.is_empty()))
         {
             return Err(Error::Denied);
         }
@@ -145,20 +147,10 @@ fn read<T: Send + 'static>(
 
 impl Calls for Queue {
     fn prepare_call(&self, token: &str, key: &str, plan: RequestPlan) -> Result<Snapshot> {
-        submit(
-            self,
-            CallJob::Prepare,
-            token,
-            key,
-            encoded_size(&plan)?,
-            move |host, id| {
-                let (resolved, frozen) = host.assemble(plan)?;
-                host.store
-                    .io
-                    .prepare_call_tx(&host.actor, id, &resolved, &frozen, None, None)
-                    .inspect(trace::call_state)
-            },
-        )
+        if plan.step.is_some() {
+            return Err(Error::Denied);
+        }
+        self.prepare_step_inner(token, key, plan)
     }
 
     fn replan_call(
@@ -168,9 +160,13 @@ impl Calls for Queue {
         expected: &Snapshot,
         replacement: RequestPlan,
     ) -> Result<Snapshot> {
+        if replacement.step.is_some() {
+            return Err(Error::Denied);
+        }
         if !matches!(expected.state, CallState::Prepared | CallState::Closed)
             || expected.saved.is_some()
             || expected.slot.owner != replacement.slot().owner
+            || expected.slot.ordinal != replacement.slot().ordinal
         {
             return Err(Error::Conflict);
         }
@@ -205,43 +201,10 @@ impl Calls for Queue {
         basis: &str,
         plan: RequestPlan,
     ) -> Result<Snapshot> {
-        if basis.trim().is_empty()
-            || key.trim().is_empty()
-            || !plan.tools.is_empty()
-            || expected.snapshot.slot.owner != plan.slot().owner
-            || expected.revision == 0
-        {
-            return Err(Error::Invalid);
+        if plan.step.is_some() {
+            return Err(Error::Denied);
         }
-        let expected = expected.clone();
-        let size = encoded_size(&plan)?
-            .checked_add(encoded_size(&expected)?)
-            .and_then(|n| n.checked_add(basis.len()))
-            .ok_or(Error::Busy)?;
-        let basis = crate::types::digest(basis.as_bytes());
-        submit(self, CallJob::Renew, token, key, size, move |host, id| {
-            trace::expected_revision(expected.revision);
-            if let Some(original) =
-                host.store
-                    .io
-                    .renew_replay(&host.actor, id, &expected, &basis, &plan)?
-            {
-                trace::call_state(&original);
-                return Ok(original);
-            }
-            let (resolved, frozen) = host.assemble(plan)?;
-            host.store
-                .io
-                .prepare_call_tx(
-                    &host.actor,
-                    id,
-                    &resolved,
-                    &frozen,
-                    Some(&expected.snapshot),
-                    Some((&expected, &basis)),
-                )
-                .inspect(trace::call_state)
-        })
+        self.renew_step_inner(token, key, expected, basis, plan)
     }
 
     fn control_call(
@@ -296,49 +259,10 @@ impl Calls for Queue {
         current: RequestPlan,
         credential: String,
     ) -> Result<SendPermit> {
-        // A missing or malformed transport credential must not cost an intent.
-        if credential.is_empty() || !credential.bytes().all(|b| b.is_ascii_graphic()) {
+        if current.step.is_some() {
             return Err(Error::Denied);
         }
-        #[cfg(test)]
-        if matches!(current.limits.endpoint, Endpoint::Loopback(_))
-            && credential != "controlled-key"
-        {
-            return Err(Error::Denied);
-        }
-        provider::verify_credential(&current.limits, &credential)?;
-        let grant = current.grant_rev;
-        let (actor, dispatch) = submit(
-            self,
-            CallJob::Begin,
-            token,
-            key,
-            encoded_size(&current)?,
-            move |host, id| {
-                host.store.io.check_deadline(&host.actor, &current.slot())?;
-                let (resolved, frozen) = host.assemble(current)?;
-                let dispatch = host
-                    .store
-                    .io
-                    .begin_send_tx(&host.actor, id, &resolved, &frozen)?;
-                Ok((host.actor.clone(), dispatch))
-            },
-        )?;
-
-        let slot = dispatch.slot.clone();
-        let attempt = dispatch.attempt_id.clone();
-        let active = self.call_guard(move |store| {
-            store.io.authorize_append(&actor)?;
-            Ok(store.status()?.grant_revision == grant
-                && store.io.call_snapshot(&actor, &slot)?.is_some_and(|s| {
-                    s.state == CallState::Sending && s.current_attempt.as_ref() == Some(&attempt)
-                }))
-        });
-        Ok(SendPermit {
-            dispatch,
-            credential,
-            active,
-        })
+        self.begin_step_inner(token, key, current, credential)
     }
 
     fn finish_call(&self, token: &str, key: &str, result: Transmission) -> Result<Snapshot> {
@@ -374,6 +298,165 @@ impl Calls for Queue {
 }
 
 impl Queue {
+    // These paths still require a fresh owner and slot check at commit.
+    // The public Calls API never upgrades a caller-supplied step.
+    pub(crate) fn prepare_step(
+        &self,
+        token: &str,
+        key: &str,
+        plan: RequestPlan,
+    ) -> Result<Snapshot> {
+        if plan.step.is_none() {
+            return Err(Error::Denied);
+        }
+        self.prepare_step_inner(token, key, plan)
+    }
+
+    fn prepare_step_inner(&self, token: &str, key: &str, plan: RequestPlan) -> Result<Snapshot> {
+        submit(
+            self,
+            CallJob::Prepare,
+            token,
+            key,
+            encoded_size(&plan)?,
+            move |host, id| {
+                let (resolved, frozen) = host.assemble(plan)?;
+                host.store
+                    .io
+                    .prepare_call_tx(&host.actor, id, &resolved, &frozen, None, None)
+                    .inspect(trace::call_state)
+            },
+        )
+    }
+
+    pub(crate) fn begin_step(
+        &self,
+        token: &str,
+        key: &str,
+        current: RequestPlan,
+        credential: String,
+    ) -> Result<SendPermit> {
+        if current.step.is_none() {
+            return Err(Error::Denied);
+        }
+        self.begin_step_inner(token, key, current, credential)
+    }
+
+    fn begin_step_inner(
+        &self,
+        token: &str,
+        key: &str,
+        current: RequestPlan,
+        credential: String,
+    ) -> Result<SendPermit> {
+        // A missing or malformed transport credential must not cost an intent.
+        if credential.is_empty() || !credential.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::Denied);
+        }
+        #[cfg(test)]
+        if matches!(current.limits.endpoint, Endpoint::Loopback(_))
+            && credential != "controlled-key"
+        {
+            return Err(Error::Denied);
+        }
+        provider::verify_credential(&current.limits, &credential)?;
+        let grant = current.grant_rev;
+        let (actor, dispatch) = submit(
+            self,
+            CallJob::Begin,
+            token,
+            key,
+            encoded_size(&current)?,
+            move |host, id| {
+                host.store.io.check_deadline(&host.actor, &current.slot())?;
+                let (resolved, frozen) = host.assemble(current)?;
+                let dispatch = host
+                    .store
+                    .io
+                    .begin_send_tx(&host.actor, id, &resolved, &frozen)?;
+                Ok((host.actor.clone(), dispatch))
+            },
+        )?;
+
+        let slot = dispatch.slot.clone();
+        let attempt = dispatch.attempt_id.clone();
+        let active = self.call_guard(move |store| {
+            store.io.authorize_append(&actor)?;
+            Ok(store.status()?.grant_revision == grant
+                && store.io.step_sendable(&actor, &slot)?
+                && store.io.call_snapshot(&actor, &slot)?.is_some_and(|s| {
+                    s.state == CallState::Sending && s.current_attempt.as_ref() == Some(&attempt)
+                }))
+        });
+        Ok(SendPermit {
+            dispatch,
+            credential,
+            active,
+        })
+    }
+
+    pub(crate) fn renew_step(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        basis: &str,
+        plan: RequestPlan,
+    ) -> Result<Snapshot> {
+        if plan.step.is_none() {
+            return Err(Error::Denied);
+        }
+        self.renew_step_inner(token, key, expected, basis, plan)
+    }
+
+    fn renew_step_inner(
+        &self,
+        token: &str,
+        key: &str,
+        expected: &CallStatus,
+        basis: &str,
+        plan: RequestPlan,
+    ) -> Result<Snapshot> {
+        if basis.trim().is_empty()
+            || key.trim().is_empty()
+            || (plan.step.is_none() && !plan.tools.is_empty())
+            || expected.snapshot.slot.owner != plan.slot().owner
+            || expected.snapshot.slot.ordinal != plan.slot().ordinal
+            || expected.revision == 0
+        {
+            return Err(Error::Invalid);
+        }
+        let expected = expected.clone();
+        let size = encoded_size(&plan)?
+            .checked_add(encoded_size(&expected)?)
+            .and_then(|n| n.checked_add(basis.len()))
+            .ok_or(Error::Busy)?;
+        let basis = crate::types::digest(basis.as_bytes());
+        submit(self, CallJob::Renew, token, key, size, move |host, id| {
+            trace::expected_revision(expected.revision);
+            if let Some(original) =
+                host.store
+                    .io
+                    .renew_replay(&host.actor, id, &expected, &basis, &plan)?
+            {
+                trace::call_state(&original);
+                return Ok(original);
+            }
+            let (resolved, frozen) = host.assemble(plan)?;
+            host.store
+                .io
+                .prepare_call_tx(
+                    &host.actor,
+                    id,
+                    &resolved,
+                    &frozen,
+                    Some(&expected.snapshot),
+                    Some((&expected, &basis)),
+                )
+                .inspect(trace::call_state)
+        })
+    }
+
     /// Never invoke a provider inside the writer. A second authorization and
     /// version check protects the commit if other work progressed meanwhile.
     pub(crate) fn check_attempt(

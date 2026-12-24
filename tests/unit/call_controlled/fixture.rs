@@ -234,6 +234,7 @@ fn plan(input: InputRef, history: Vec<Span>, grant_rev: u64, port: u16) -> Reque
         timeout_ms: 1_000,
         retry_limit: 1,
         backoff_ms: 10,
+        step: None,
     }
 }
 

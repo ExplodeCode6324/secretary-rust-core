@@ -19,14 +19,18 @@
 //!   exposes no write, timer, or dispatch API (static absence), paired with
 //!   runtime proof that `Store::open` refuses the backup directory.
 //!
-//! WP05 T01-10 / cases E15: only v2 backups open (`Manifest.schema_version`,
-//! `decoder_version`, `format`, inner SQLite user_version = the v2 constants).
+//! WP06 S1 / cases E17 retargets the backup constants to v3 (`whole-v3`,
+//! schema and decoder 3, user_version 3); refusing a real v2 backup is owned by
+//! the WP06 tests (V1), not here.
+//!
+//! WP05 T01-10 / cases E15: only current backups open (`Manifest.schema_version`,
+//! `decoder_version`, `format`, inner SQLite user_version = the constants below).
 //! Former v1 controls use those constants; former `2`/`whole-v2`
 //! counterexamples use `supported + 1`. `e15` rows refuse v1, mixed and
 //! supported+1 packages on disposable copies, keep the refused copy byte-for-
 //! byte, and reverify the pristine repository. Every domain here has no Call
 //! records; Call-bearing transition backups are owned by another package.
-//! v2 `decoder.sql` and `FORMAT.txt` bytes are product-owned, so only their
+//! Current `decoder.sql` and `FORMAT.txt` bytes are product-owned, so only their
 //! exact-match refusal and the WP04 v1 bytes are pinned here. A package
 //! written by the WP04 binary itself is not available (joint verification).
 
@@ -56,12 +60,14 @@ const DB: &str = "core.sqlite3";
 const ACTIVE: &str = "active";
 const T_LEN: usize = 600;
 const ONE_TEXT: [i128; 6] = [1, 1, 1, 1, 1, 1];
-/// WP05 single readable backup format (plan, cases E15).
-const BK_SCHEMA: u32 = 2;
-const BK_DECODER: u32 = 2;
-const BK_FORMAT: &str = "whole-v2";
-const BK_FORMAT_NEXT: &str = "whole-v3";
-const USER_VERSION: u32 = 2;
+/// WP06 single readable backup format v3 (plan S1, cases E17), replacing the
+/// WP05 v2 values (cases E15). `BK_FORMAT_NEXT` is the deliberately invalid
+/// next whole format, so it moves from "whole-v3" (now valid) to "whole-v4".
+const BK_SCHEMA: u32 = 3;
+const BK_DECODER: u32 = 3;
+const BK_FORMAT: &str = "whole-v3";
+const BK_FORMAT_NEXT: &str = "whole-v4";
+const USER_VERSION: u32 = 3;
 /// Exact WP04 v1 package artifacts (`src/backup.rs` at be9e327).
 const V1_DECODER:&[u8]=b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length FROM events e JOIN object_refs r USING(source_id) ORDER BY e.event_seq,r.role;";
 const V1_FORMAT:&[u8]=b"WP04 v1. Open core.sqlite3 read-only. decoder.sql lists historical references. Each objects/<sha256> is one immutable binary or UTF-8 object. No activation, clock or network authority. Read content only with live authorization. Continuation signing keys are rotated in this copy.";
@@ -1466,7 +1472,7 @@ fn e15_refused(n: &str, want: Error, edit: impl FnOnce(&Path)) {
             pristine.format.as_str()
         ),
         (BK_SCHEMA, BK_DECODER, BK_FORMAT),
-        "{n}: v2 control"
+        "{n}: v3 control"
     );
     let pristine_files = tree_digests(&repo.join(&pristine.snapshot_id));
     let detached = fx.ws.path().join("detached_e15");
@@ -1882,13 +1888,13 @@ row! {
         // High writer_floor check on restored DB.
         fs::rename(&db_saved, fx.path(DB)).unwrap();
         let orig_active = fs::read(fx.path(ACTIVE)).unwrap();
-        // WP05: the v2 writer floor is 2; `supported + 1` stays incompatible.
+        // v3: the writer floor is 3 (formerly 2 in WP05); `supported + 1` stays incompatible.
         let mut am: Map<String, Value> = serde_json::from_slice(&orig_active).unwrap();
-        assert_eq!(am["writer_floor"], json!(2), "{n}: v2 writer_floor control");
-        am.insert("writer_floor".into(), json!(3));
+        assert_eq!(am["writer_floor"], json!(3), "{n}: v3 writer_floor control");
+        am.insert("writer_floor".into(), json!(4));
         rewrite_keep_mode(&fx.path(ACTIVE), &serde_json::to_vec(&am).unwrap());
         let insp = Store::inspect(&fx.dir).unwrap();
-        assert!(!insp.writable_format && insp.writer_floor == 3, "{n}: high floor decodable read-only");
+        assert!(!insp.writable_format && insp.writer_floor == 4, "{n}: high floor decodable read-only");
         assert_eq!(Store::open(&fx.dir).err(), Some(Error::Domain), "{n}: high floor refused");
         // Unrelated healthy domain e continues writing and reading specifically during writer-floor refusal.
         const E_FLOOR_KEY: &str = "c_e_during_high_floor";
@@ -2114,7 +2120,7 @@ row! {
         assert_eq!(Backup::open(&detached).err(), Some(Error::Domain), "{n}: decoder_version != {BK_DECODER}");
         rewrite_keep_mode(&mp, &orig_m);
 
-        // Bad format string (WP05: the next whole format).
+        // Bad format string (the next whole format after the current v3).
         let mut m: Map<String, Value> = serde_json::from_slice(&orig_m).unwrap();
         m.insert("format".into(), json!(BK_FORMAT_NEXT));
         rewrite_keep_mode(&mp, &serde_json::to_vec(&m).unwrap());

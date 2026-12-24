@@ -65,12 +65,13 @@ pub(crate) fn verify_input(db: &rusqlite::Connection, actor: &str, input: &Input
         row.get(3)?,
         row.get(4)?,
     );
-    if actual != *input
-        || digest(&args) != r.intent_digest
-        || !matches!(
-            Origin::parse(&serde_json::from_slice(&args).map_err(|_| Error::Domain)?)?,
-            Some(Origin::Input)
-        )
+    let locators_valid =
+        match Origin::parse(&serde_json::from_slice(&args).map_err(|_| Error::Domain)?)? {
+            Some(Origin::Input) => r.followups.is_empty(),
+            Some(Origin::Accept(_)) => r.followups.as_slice() == std::slice::from_ref(&r.source_id),
+            _ => false,
+        };
+    if actual != *input || digest(&args) != r.intent_digest || r.result.is_some() || !locators_valid
     {
         return Err(Error::Denied);
     }
@@ -319,7 +320,8 @@ impl Local {
     ) -> Receipt {
         Receipt {
             subjects: vec![source.clone()],
-            followups: [],
+            followups: vec![],
+            result: None,
             outcome: ReceiptOutcome::Committed,
             command_id: key.as_str().to_owned(),
             principal: p.0.clone(),
@@ -434,7 +436,7 @@ impl LogPort for Local {
         let correlation = CorrelationId::new(correlation).map_err(|_| Error::Domain)?;
         let intent = serde_json::from_slice(&args).map_err(|_| Error::Domain)?;
         match Origin::parse(&intent)? {
-            Some(Origin::Input) => {
+            Some(Origin::Input | Origin::Accept(_)) => {
                 let object = self.reference(&receipt.source_id, Role::Text)?;
                 let input = InputRef::from_record(
                     receipt,
@@ -460,7 +462,7 @@ impl LogPort for Local {
                     CallRef::from_record(receipt, *input, scope, object.length, object.digest);
                 Ok(Some(Original::Call(Box::new(call))))
             }
-            None => Err(Error::Conflict),
+            Some(Origin::Turn(_)) | None => Err(Error::Conflict),
         }
     }
 
@@ -934,6 +936,10 @@ impl Local {
                 "UPDATE domain SET tx_head=tx_head+1,event_head=event_head+?1
                  WHERE singleton=1 AND tx_head<9223372036854775807 AND event_head<=9223372036854775807-?1
                  RETURNING tx_head,event_head",[count],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let accepting = matches!(batch.origin(), Some(Origin::Accept(_)));
+        if accepting {
+            crate::stage!("after_row");
+        }
         let mut subjects = Vec::new();
         for (idx, (entry, obj)) in batch.iter().enumerate() {
             let seq = upper + 1 + idx as u64;
@@ -949,7 +955,13 @@ impl Local {
             tx.execute("INSERT INTO events(event_seq,tx_seq,stream,task_id,execution_id,author,corrects,session_id,recorded_at,kind,correlation_id,source_id)
                      SELECT ?1,?2,?3,?4,?5,?6,?7,main_session,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'Append',?8,?9 FROM domain WHERE singleton=1",
                      params![seq,tx_seq,name,task,execution,entry.author.name(),entry.corrects,correlation.as_str(),id.0])?;
+            if accepting {
+                crate::stage!("after_event");
+            }
             tx.execute("INSERT INTO sources(source_id,origin,actor,content_revision,visibility) VALUES(?1,?2,?3,1,'Available')",params![id.0,seq,p.0])?;
+            if accepting {
+                crate::stage!("after_business_key");
+            }
             tx.execute("INSERT INTO object_refs(source_id,role,digest,length,format,version) VALUES(?1,'text',?2,?3,'utf8',1)",params![id.0,obj.digest,obj.length])?;
             if let Some(object) = batch.attachment() {
                 tx.execute(
@@ -985,8 +997,15 @@ impl Local {
             subjects.push(id);
             crate::stage!("log_event_installed");
         }
+        if accepting {
+            crate::stage!("after_edge");
+        }
         let source = subjects.first().cloned().ok_or(Error::Invalid)?;
         let intent = batch.intent();
+        debug_assert_eq!(upper + count as u64, last);
+        let mut receipt = self.receipt_for(p, key, source.clone(), &intent, tx_seq, upper + 1);
+        receipt.subjects = subjects;
+        self.install_turn(tx, p, batch, &mut receipt)?;
         tx.execute(
             "INSERT INTO receipts(principal,command_id,domain_id,restore_epoch,takeover_id,
                  op,args,intent_digest,tx_seq,event_seq,source_id,outcome)
@@ -1004,9 +1023,9 @@ impl Local {
                 source.0
             ],
         )?;
-        debug_assert_eq!(upper + count as u64, last);
-        let mut receipt = self.receipt_for(p, key, source, &intent, tx_seq, upper + 1);
-        receipt.subjects = subjects;
+        if accepting {
+            crate::stage!("after_receipt_write");
+        }
         Ok(receipt)
     }
 }

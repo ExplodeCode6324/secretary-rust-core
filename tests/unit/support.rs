@@ -5,7 +5,9 @@
 //! types appear here. This module has no #[test] of its own; every test lives
 //! in `tests/unit/tests.rs` and is a frozen case. WP05 cases (`wp05_*` paths,
 //! `_wp05` names) get `"wp": "WP05"` and the WP05 cases §2 expectations; the
-//! environment variable names and SIGKILL protocol stay shared.
+//! environment variable names and SIGKILL protocol stay shared. WP06 cases
+//! (`wp06_*` paths, `_wp06` names) get `"wp": "WP06"` and record their
+//! per-case expectations in `wp06_expectations.json`.
 //!
 //! Environment variables (all optional):
 //! - `WP04_TEST_ROOT`: an existing absolute directory for per-attempt
@@ -194,29 +196,36 @@ pub fn frozen_expectations() -> Value {
 
 /// The work package that owns an attempt. Read from `Meta::path`: WP05 cases
 /// use `wp05_*` paths (`tests_call.rs` `wp05_k0`, `call_controlled/recover.rs`
-/// `wp05_path2`). Every other path is a WP04 case, and its index and
+/// `wp05_path2`), WP06 cases use `wp06_*` paths (`wp06/recovery.rs`
+/// `wp06_l4`). Every other path is a WP04 case, and its index and
 /// expectations stay byte-for-byte as before.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Package {
     Wp04,
     Wp05,
+    Wp06,
 }
 
 impl Package {
-    /// Fails if the path and the `_wp05` test-name suffix disagree, so a
-    /// WP05 case can never be filed as WP04 (and the reverse).
+    /// Fails if the path and the `_wp05` / `_wp06` test-name suffix disagree,
+    /// so a WP05 or WP06 case can never be filed under another package (and
+    /// the reverse).
     fn of(meta: &Meta, test_name: &str) -> Package {
         let pkg = if meta.path.starts_with("wp05_") {
             Package::Wp05
+        } else if meta.path.starts_with("wp06_") {
+            Package::Wp06
         } else {
             Package::Wp04
         };
-        assert_eq!(
-            pkg == Package::Wp05,
-            test_name.ends_with("_wp05"),
-            "{test_name}: path {:?} and the _wp05 name suffix disagree on the work package",
-            meta.path
-        );
+        for (p, suffix) in [(Package::Wp05, "_wp05"), (Package::Wp06, "_wp06")] {
+            assert_eq!(
+                pkg == p,
+                test_name.ends_with(suffix),
+                "{test_name}: path {:?} and the {suffix} name suffix disagree on the work package",
+                meta.path
+            );
+        }
         pkg
     }
 
@@ -224,6 +233,7 @@ impl Package {
         match self {
             Package::Wp04 => "WP04",
             Package::Wp05 => "WP05",
+            Package::Wp06 => "WP06",
         }
     }
 
@@ -231,8 +241,23 @@ impl Package {
         match self {
             Package::Wp04 => frozen_expectations(),
             Package::Wp05 => wp05_expectations(),
+            Package::Wp06 => wp06_expectations(),
         }
     }
+}
+
+/// WP06 package-level frozen values. Sample S and the WP05 texts do not
+/// apply. Each WP06 case stores its own frozen per-case expectations in
+/// `wp06_expectations.json` before it runs; this file only names the source.
+pub fn wp06_expectations() -> Value {
+    json!({
+        "source": "docs/fix/2026-12-24-issue16-wp06/cases.zh-CN.md @ b9b061b",
+        "lane": "c",
+        "endpoint": "loopback",
+        "model": "deepseek-v4.1-flash",
+        "per_case": "wp06_expectations.json",
+        "credential": "excluded",
+    })
 }
 
 /// WP05 lane `c` frozen values (docs/fix/2026-12-23-issue14-wp05/cases.zh-CN.md

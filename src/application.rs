@@ -11,7 +11,9 @@ pub fn revision_next(rev: u64) -> Result<u64> {
 
 /// The port has no raw write primitive. Only a Log-approved ChangeSet can
 /// reach the transaction installer. Reads return owned data, never live rows.
-pub(crate) trait UnitOfWork: crate::log::LogPort + crate::call::CallPort {
+pub(crate) trait UnitOfWork:
+    crate::log::LogPort + crate::call::CallPort + crate::main_turn::TurnPort
+{
     fn repair_call(
         &self,
         actor: &Principal,

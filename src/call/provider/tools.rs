@@ -47,7 +47,7 @@ pub(super) fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -205,6 +205,19 @@ fn arguments(call: &ToolIntent) -> Result<Value> {
 /// Validate the *whole* response before returning any intent. Malformed
 /// arguments invalidate consumption while leaving saved evidence intact.
 pub fn tool_intents(snapshot: &Snapshot, wire: &[u8], original: &[u8]) -> Result<Vec<ToolIntent>> {
+    native_calls(snapshot, wire, original)?
+        .into_iter()
+        .map(|(call, valid)| valid.then_some(call).ok_or(Error::Invalid))
+        .collect()
+}
+
+/// Only a complete group with unambiguous pairing may be corrected in-band.
+/// The flag is schema validity, never an authorization or permission to run.
+pub(crate) fn native_calls(
+    snapshot: &Snapshot,
+    wire: &[u8],
+    original: &[u8],
+) -> Result<Vec<(ToolIntent, bool)>> {
     let saved = snapshot.saved.as_ref().ok_or(Error::Invalid)?;
     if snapshot.state != CallState::Saved
         || saved.stop != Stop::Tools
@@ -257,16 +270,19 @@ pub fn tool_intents(snapshot: &Snapshot, wire: &[u8], original: &[u8]) -> Result
         return Err(Error::Invalid);
     }
     let mut ids = BTreeSet::new();
-    for call in &calls {
-        let index = defs
-            .binary_search_by(|d| d["function"]["name"].as_str().cmp(&Some(&call.name)))
-            .map_err(|_| Error::Invalid)?;
-        let schema = &defs[index]["function"]["parameters"];
-        if !ids.insert(&call.call_id) || !conforms(schema, &arguments(call)?) {
-            return Err(Error::Invalid);
-        }
-    }
-    Ok(calls)
+    calls
+        .into_iter()
+        .map(|call| {
+            if !ids.insert(call.call_id.clone()) {
+                return Err(Error::Invalid);
+            }
+            let args = arguments(&call)?;
+            let valid = defs
+                .binary_search_by(|d| d["function"]["name"].as_str().cmp(&Some(&call.name)))
+                .is_ok_and(|i| conforms(&defs[i]["function"]["parameters"], &args));
+            Ok((call, valid))
+        })
+        .collect()
 }
 
 fn paired(calls: &[ToolIntent], results: &[ToolResult]) -> Result<()> {

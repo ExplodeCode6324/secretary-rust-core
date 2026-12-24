@@ -1,4 +1,4 @@
-//! OpenCode Chat Completions, revision 1. The adapter never authorizes a
+//! OpenCode Chat Completions, revisions 1 and 2. The adapter never authorizes a
 //! request. The owner resolves references and persists the exact inspected bytes.
 use super::*;
 use crate::types::digest;
@@ -8,7 +8,11 @@ use sha2::Sha256;
 use std::sync::LazyLock;
 
 pub(crate) mod json;
+mod step;
 mod tools;
+pub(crate) use step::verify_step_model;
+pub use step::{StepEstimate, step_estimate};
+pub(crate) use tools::native_calls;
 pub use tools::{ToolIntent, ToolResult, encode_tool_group, inspect_tool_group, tool_intents};
 
 const MODEL: &str = "deepseek-v4.1-flash";
@@ -212,7 +216,7 @@ fn positive(entry: &Value, path: &'static str) -> Checked<Limit> {
 }
 
 impl Evidence {
-    fn limits(&self) -> Checked<ModelLimits> {
+    fn limits(&self, revision: u64) -> Checked<ModelLimits> {
         let m = &self.entry;
         if required(m, "/type")? != "chat" {
             return Err(fault("/type", "expected_chat"));
@@ -290,19 +294,26 @@ impl Evidence {
             },
             output: positive(m, "/limit/output")?,
         };
+        let version = if revision == step::REV {
+            step::validate_catalog(m, api)?;
+            Some(step::VERSION.to_owned())
+        } else {
+            None
+        };
         Ok(ModelLimits {
             endpoint: Endpoint::OpenCode,
             model: MODEL.into(),
-            version: None,
-            adapter_rev: REV,
+            adapter_rev: revision,
             valid_until_ms: self.valid_until_ms,
             evidence: serde_json::to_string(self).map_err(|_| CatalogFault {
                 kind: Error::Invalid,
                 ..fault("evidence", "serialization")
             })?,
             layout: Layout::AfterHistory,
-            // Applies only to the bounded, no-tools shape checked in inspect.
-            no_truncation: true,
+            // For revision two, only the pinned template is supported.
+            // inspect must still prove each individual request fits.
+            no_truncation: revision == REV || version.as_deref() == Some(step::VERSION),
+            version,
             tools: cap("/tools/supported").and_then(Value::as_bool) == Some(true),
             native,
         })
@@ -319,10 +330,23 @@ fn expiry(observed_ms: u64) -> Result<u64> {
 
 /// Offline parser only. Calling this never arms a live request.
 pub fn capabilities(models: &[u8], valid_until_ms: u64) -> Result<ModelLimits> {
-    parse_catalog(models, now_ms()?, valid_until_ms).map_err(|err| err.kind)
+    parse_catalog(models, now_ms()?, valid_until_ms, REV).map_err(|err| err.kind)
 }
 
-fn parse_catalog(models: &[u8], observed_ms: u64, mut valid_until_ms: u64) -> Checked<ModelLimits> {
+/// Offline validation only. This does not bind an identity or permit a send.
+pub fn step_capabilities(models: &[u8], valid_until_ms: u64) -> Result<ModelLimits> {
+    parse_catalog(models, now_ms()?, valid_until_ms, step::REV).map_err(|err| match err.kind {
+        Error::Range => Error::Unsupported,
+        other => other,
+    })
+}
+
+fn parse_catalog(
+    models: &[u8],
+    observed_ms: u64,
+    mut valid_until_ms: u64,
+    revision: u64,
+) -> Checked<ModelLimits> {
     checked_number("valid_until_ms", valid_until_ms)?;
     if models.len() > MAX_WIRE {
         return Err(fault("body", "too_large"));
@@ -384,7 +408,7 @@ fn parse_catalog(models: &[u8], observed_ms: u64, mut valid_until_ms: u64) -> Ch
         valid_until_ms,
         entry: entry.clone(),
     }
-    .limits()
+    .limits(revision)
 }
 
 /// Private host evidence. Never include the catalog in logs.
@@ -454,9 +478,27 @@ pub fn fetch_capabilities_diagnosed(
     credential: &str,
     observe: impl FnOnce(&CatalogDiagnostic),
 ) -> std::result::Result<CatalogSnapshot, CatalogError> {
+    fetch_revision(endpoint, credential, REV, observe)
+}
+
+/// Obtain revision-two evidence directly. Never promote a revision-one
+/// ModelLimits or a saved response into a new permission.
+pub fn fetch_step_capabilities(
+    endpoint: Endpoint,
+    credential: &str,
+) -> std::result::Result<CatalogSnapshot, CatalogError> {
+    fetch_revision(endpoint, credential, step::REV, |_| {})
+}
+
+fn fetch_revision(
+    endpoint: Endpoint,
+    credential: &str,
+    revision: u64,
+    observe: impl FnOnce(&CatalogDiagnostic),
+) -> std::result::Result<CatalogSnapshot, CatalogError> {
     let (raw, observed_ms) = transport::catalog(endpoint, credential)?;
-    let limits =
-        bind_catalog(&raw, observed_ms, endpoint, credential).map_err(|(err, cause)| {
+    let limits = bind_catalog(&raw, observed_ms, endpoint, credential, revision).map_err(
+        |(err, cause)| {
             observe(&CatalogDiagnostic {
                 catalog_sha256: digest(&raw),
                 bytes: raw.len(),
@@ -468,7 +510,8 @@ pub fn fetch_capabilities_diagnosed(
                 column: cause.position.map(|p| p.1),
             });
             err
-        })?;
+        },
+    )?;
     Ok(CatalogSnapshot {
         raw,
         observed_ms,
@@ -481,10 +524,11 @@ fn bind_catalog(
     observed_ms: u64,
     endpoint: Endpoint,
     credential: &str,
+    revision: u64,
 ) -> std::result::Result<ModelLimits, (CatalogError, CatalogFault)> {
     let invalid = |field, reason| (CatalogError::Invalid, fault(field, reason));
     let deadline = expiry(observed_ms).map_err(|_| invalid("observed_ms", "out_of_range"))?;
-    let mut limits = parse_catalog(raw, observed_ms, deadline)
+    let mut limits = parse_catalog(raw, observed_ms, deadline, revision)
         .map_err(|cause| (CatalogError::Unsupported, cause))?;
     limits.endpoint = endpoint;
     let mut login = proof(&limits, "catalog-key").map_err(|_| invalid("evidence", "binding"))?;
@@ -535,13 +579,23 @@ fn authenticated(limits: &ModelLimits, credential: Option<&str>, now: u64) -> Re
     if evidence.observed_ms > now || now >= limits.valid_until_ms {
         return Err(Error::Unsupported);
     }
+    if limits.adapter_rev == step::REV {
+        let mut expected = evidence.limits(step::REV).map_err(|_| Error::Unsupported)?;
+        expected.endpoint = limits.endpoint;
+        if expected != unsigned {
+            return Err(Error::Unsupported);
+        }
+    }
     Ok(evidence)
 }
 
 #[cfg(test)]
 fn scripted(limits: &ModelLimits) -> bool {
     matches!(limits.endpoint, Endpoint::Loopback(port) if port > 0)
-        && limits.evidence == "controlled-v1"
+        && matches!(
+            (limits.adapter_rev, limits.evidence.as_str()),
+            (REV, "controlled-v1") | (step::REV, "controlled-v2")
+        )
 }
 
 /// Recheck the same authenticated capture at the intent commit boundary.
@@ -564,6 +618,9 @@ pub(crate) fn verify_credential(limits: &ModelLimits, credential: &str) -> Resul
 fn admit(plan: &RequestPlan, size: usize) -> Result<()> {
     let limits = &plan.limits;
     let now = now_ms()?;
+    if plan.step.is_some() {
+        return step::admit(plan, size, now);
+    }
     if limits.layout != Layout::AfterHistory
         || !limits.no_truncation
         || limits.adapter_rev != REV
@@ -639,7 +696,7 @@ struct Request<'a> {
     model: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<&'a Value>,
-    messages: Vec<Message<'a>>,
+    messages: Vec<WireMessage<'a>>,
     max_tokens: u64,
     stream: bool,
     stream_options: Value,
@@ -651,6 +708,13 @@ struct Request<'a> {
 struct Message<'a> {
     role: &'a str,
     content: std::borrow::Cow<'a, str>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireMessage<'a> {
+    Plain(Message<'a>),
+    Native(Value),
 }
 
 pub(crate) fn encode(resolved: &Resolved) -> Result<Frozen> {
@@ -676,7 +740,11 @@ pub(crate) fn encode(resolved: &Resolved) -> Result<Frozen> {
     let wire = serde_json::to_vec(&Request {
         model: &p.limits.model,
         tools: definitions(p)?,
-        messages,
+        messages: messages
+            .into_iter()
+            .map(WireMessage::Plain)
+            .chain(step::messages(p)?.into_iter().map(WireMessage::Native))
+            .collect(),
         max_tokens: p.budget.output,
         stream: true,
         stream_options: json!({"include_usage":true}),
@@ -737,7 +805,7 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
         || !decoded.stream
         || decoded.stream_options.get() != r#"{"include_usage":true}"#
         || decoded.thinking.get() != r#"{"type":"disabled"}"#
-        || decoded.messages.len() != resolved.history.len() + 3
+        || decoded.messages.len() < resolved.history.len() + 3
         || match decoded.tools {
             None => !defs.is_empty(),
             Some(raw) => {
@@ -758,7 +826,8 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
         return Err(Error::Invalid);
     }
     sources.insert(current);
-    for (i, raw) in decoded.messages.iter().enumerate() {
+    let (plain, native) = decoded.messages.split_at(last + 3);
+    for (i, raw) in plain.iter().enumerate() {
         // RawValue borrows the matching object directly from the input slice.
         let start = raw.get().as_ptr() as usize - wire.as_ptr() as usize;
         let end = start + raw.get().len();
@@ -809,6 +878,17 @@ pub(crate) fn inspect(resolved: &Resolved, wire: &[u8]) -> Result<Inspection> {
             role: message.role.to_owned(),
             source,
         });
+    }
+    if p.step.is_some() {
+        step::inspect_groups(p, native, wire, &mut spans)?;
+        return Ok(Inspection {
+            spans,
+            stable_end,
+            budget: step::budget(p, wire)?,
+        });
+    }
+    if !native.is_empty() {
+        return Err(Error::Invalid);
     }
     let usable = usable_with_reasoning(&p.limits.native, &p.budget, Reasoning::Disabled)?;
     // One token per UTF-8 byte is conservative for byte-level BPE. Include

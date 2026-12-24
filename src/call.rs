@@ -1,4 +1,4 @@
-//! One host-owned call slot, one move-only permit per committed attempt.
+//! Host-owned step slots, one move-only permit per committed attempt.
 //! These are typed boundaries. Deserializing a reference never grants access.
 use crate::log::{InputRef, Span};
 use crate::types::{CommandId, Principal, Result};
@@ -80,6 +80,10 @@ pub struct Budget {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestPlan {
+    /// Only role-owned slots may bind tool groups. Public Calls reject this
+    /// extension even if the plan was obtained from a genuine checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<crate::runtime::StepContext>,
     pub input: InputRef,
     pub history: Vec<Span>,
     pub instructions: String,
@@ -118,7 +122,7 @@ impl RequestPlan {
         CallSlot {
             role: CallRole::Main,
             owner: self.input.receipt.source_id.clone(),
-            ordinal: 0,
+            ordinal: self.step.as_ref().map_or(0, |s| s.ordinal),
             generation: 0,
         }
     }
@@ -378,6 +382,12 @@ pub trait Calls {
 /// All writes below include the event, bindings and receipt in the same
 /// transaction. Storage must recheck current authorization and source closure.
 pub(crate) trait CallPort {
+    fn step_sendable(&self, actor: &Principal, slot: &CallSlot) -> Result<bool>;
+    fn native_originals(
+        &self,
+        actor: &Principal,
+        snapshot: &Snapshot,
+    ) -> Result<(Vec<u8>, Vec<u8>)>;
     fn reopen_calls(&self) -> Result<()>;
     fn call_status(&self, actor: &Principal, slot: &CallSlot) -> Result<CallStatus>;
     fn renew_replay(
