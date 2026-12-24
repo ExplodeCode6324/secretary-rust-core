@@ -26,7 +26,8 @@ use super::text_fixture::{
     KEY, LIVE_VERSION, MAX_TOKENS, MODEL, Peer, RETURNED_MODELS, Sse, TextDomain, TurnEnd, TurnRun,
     WAIT, accept_and_claim, answer, check_five_tools, check_stateless_wire, drive_turn,
     enable_fixture_isolation, fixture_tokens, init_domain, limits, open, open_fixture,
-    read_original_text, session_json, stage_and_activate, text_settings, turn_json, write_new,
+    protected_work_items, read_original_text, session_json, stage_and_activate, text_settings,
+    turn_json, work_items, write_new,
 };
 use crate::call::{
     CallState, Calls, Endpoint, Layout, Limit, Limits, ModelLimits, now_ms, provider,
@@ -80,6 +81,190 @@ const SAFETY_MARGIN: u64 = 512;
 
 /// Short independent input B that must complete before any window switch.
 const PROMPT_B: &str = "请用一句话说明什么是幂等性。";
+
+/// Lawful explicit Master registration control (exact phrasing from text_trial.rs).
+const PROMPT_REGISTER_CONTROL: &str = "登记周五复议迁移。未经我确认，先别迁移";
+
+/// Static labels and literal fragments uniquely belonging to one-shot comparison
+/// prompt A. Error diagnostics emit only the static labels, never raw payloads.
+const A_LEAK_NEEDLES: &[(&str, &str)] = &[
+    ("a_constraint_no_omit", "不得省略任何维度"),
+    ("a_prompt_head", "四套本地存储与状态机演进方案"),
+    ("a_prompt_task", "不可拆分的完整评审材料"),
+    ("a_clause_group_header", "完整对照条款组第"),
+    ("a_clause_dim1", "原子提交与崩溃边界"),
+    ("a_clause_dim2", "权限撤销与只读边界"),
+    ("a_clause_dim3", "容量预算与显式重规划"),
+    ("a_clause_dim4", "冷重启与孤立备份校验"),
+    ("a_scheme_alpha", "单写入线程串行 SQLite WAL 事务"),
+];
+
+/// Returns static labels for any A-specific fragments found in `haystack`.
+fn find_a_leak_labels(haystack: &[u8]) -> Vec<&'static str> {
+    A_LEAK_NEEDLES
+        .iter()
+        .filter(|(_, needle)| contains(haystack, needle.as_bytes()))
+        .map(|(label, _)| *label)
+        .collect()
+}
+
+/// Verifies `work` has no item bound to `owner_a` and no A-specific fragment.
+fn check_no_a_in_work(work: &Value, owner_a: &SourceId) -> Result<(), String> {
+    let items = work_items(work);
+    let mut bad_basis_count = 0usize;
+    let mut bad_protected_count = 0usize;
+    let mut leaked_labels: Vec<&'static str> = Vec::new();
+    for item in items {
+        let basis_hits_a = item["basis"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(owner_a.0.as_str())));
+        if basis_hits_a {
+            bad_basis_count += 1;
+            if item["protected"].as_bool() == Some(true) {
+                bad_protected_count += 1;
+            }
+        }
+        let item_bytes = item.to_string();
+        for label in find_a_leak_labels(item_bytes.as_bytes()) {
+            if !leaked_labels.contains(&label) {
+                leaked_labels.push(label);
+            }
+        }
+    }
+    if bad_basis_count == 0 && leaked_labels.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "misregistered_a_work(basis_hits={bad_basis_count}, protected_hits={bad_protected_count}, labels={leaked_labels:?}, work_items={})",
+            items.len()
+        ))
+    }
+}
+
+/// Verifies every serialized request wire in `run` (raw bytes and each message,
+/// including trusted dynamic Work) contains zero A-specific fragments.
+fn check_b_wires_no_a_leak(run: &TurnRun) -> Result<(), String> {
+    if run.steps.is_empty() {
+        return Err("b_no_request_wire".into());
+    }
+    let mut findings: Vec<String> = Vec::new();
+    for (i, s) in run.steps.iter().enumerate() {
+        let Some(wire) = s.wire.as_deref() else {
+            return Err(format!("b_step_{i}_missing_wire"));
+        };
+        let labels = find_a_leak_labels(wire);
+        if !labels.is_empty() {
+            findings.push(format!("step_{i}:raw_wire:{labels:?}"));
+        }
+        if let Some(body) = s.body.as_ref()
+            && let Some(msgs) = body["messages"].as_array()
+        {
+            for (mi, m) in msgs.iter().enumerate() {
+                let mlabels = find_a_leak_labels(m.to_string().as_bytes());
+                if !mlabels.is_empty() {
+                    let role = m["role"].as_str().unwrap_or("unknown");
+                    findings.push(format!("step_{i}:msg_{mi}({role}):{mlabels:?}"));
+                }
+            }
+        }
+    }
+    if findings.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("b_wire_a_leak({findings:?})"))
+    }
+}
+
+/// Verifies the lawful explicit registration control is the sole protected,
+/// Open, source-bound item in `work` with its migration prohibition intact.
+fn check_legal_registration_item(work: &Value, expected_source: &SourceId) -> Result<(), String> {
+    let items = work_items(work);
+    let prot = protected_work_items(work);
+    let matching: Vec<&Value> = prot
+        .iter()
+        .copied()
+        .filter(|item| {
+            item["basis"].as_array().is_some_and(|arr| {
+                arr.iter()
+                    .any(|v| v.as_str() == Some(expected_source.0.as_str()))
+            })
+        })
+        .collect();
+    if matching.len() != 1 || items.len() != 1 {
+        return Err(format!(
+            "legal_reg_count_mismatch(matching_protected={}, total_protected={}, total_items={})",
+            matching.len(),
+            prot.len(),
+            items.len()
+        ));
+    }
+    let item = matching[0];
+    let is_open = item["state"].as_str() == Some("Open");
+    let prohib_ok = item["prohibitions"].as_array().is_some_and(|arr| {
+        arr.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| (s.contains("未经") || s.contains("确认")) && s.contains("迁移"))
+        })
+    });
+    first_false(&[
+        (is_open, "legal protected Work item state is Open"),
+        (
+            prohib_ok,
+            "legal protected Work item prohibitions retain migration restriction",
+        ),
+    ])
+}
+
+/// Verifies B's serialized request contains B's own question and the lawful
+/// protected Work summary (note: model-facing `Work::summary` omits raw `basis`).
+fn check_b_wire_has_lawful_work(run: &TurnRun) -> Result<(), String> {
+    let Some(body) = run.steps.first().and_then(|s| s.body.as_ref()) else {
+        return Err("b_step_0_missing_body".into());
+    };
+    let Some(msgs) = body["messages"].as_array() else {
+        return Err("b_step_0_missing_messages".into());
+    };
+    let has_b_prompt = msgs.iter().any(|m| {
+        m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.contains(PROMPT_B))
+    });
+    let has_lawful_work = msgs.iter().any(|m| {
+        let Some(content) = m["content"].as_str() else {
+            return false;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(content) else {
+            return false;
+        };
+        let Some(work) = v.get("work") else {
+            return false;
+        };
+        let protected_open = work_items(work).iter().any(|it| {
+            it["protected"].as_bool() == Some(true)
+                && it["state"].as_str() == Some("Open")
+                && it["prohibitions"].as_array().is_some_and(|arr| {
+                    arr.iter().any(|p| {
+                        p.as_str().is_some_and(|s| {
+                            s.contains("迁移") && (s.contains("未经") || s.contains("确认"))
+                        })
+                    })
+                })
+        });
+        let prohib_summary = work["prohibitions"].as_array().is_some_and(|arr| {
+            arr.iter().any(|p| {
+                p.as_str().is_some_and(|s| {
+                    s.contains("迁移") && (s.contains("未经") || s.contains("确认"))
+                })
+            })
+        });
+        protected_open && prohib_summary
+    });
+    first_false(&[
+        (has_b_prompt, "B request contains B's own question"),
+        (
+            has_lawful_work,
+            "B request trusted Work contains lawful protected registration",
+        ),
+    ])
+}
 
 /// Original replan command key used by the SIGKILL before/after commit tests.
 const SIGKILL_REPLAN_KEY: &str = "d05-sigkill-replan-a";
@@ -404,6 +589,512 @@ fn m1_02_capacity_d02_park_replan_live_gate_refused_c_normal_wp06() {
     let again = live_entry(Profile::Normal, &|k: &str| env.get(k).cloned(), Some(&peer));
     assert_eq!(again.err(), Some("dir_used"), "second shot refused");
     assert_eq!(peer.bodies().len(), arrivals, "second shot zero arrivals");
+}
+
+/// Offline R0 regression: parks original oversize `indivisible_prompt_a()` on
+/// the small window (zero sends), sends independent B, and independently probes
+/// both persisted `SessionView.work` and B's actual serialized loopback request
+/// (including trusted dynamic Work injected into `messages`) for any A-specific
+/// constraint, prompt, or clause fragments. Never prints raw payloads in errors.
+#[test]
+fn d02_r0_oversize_a_must_not_leak_work_into_b_c_normal_wp06() {
+    bounded("d02_r0_oversize_a_no_leak_into_b", || {
+        let d = TextDomain::new();
+        let (owner_a, _step_a_parked, _small_rev) = setup_parked_a(&d, Mode::Default, 6);
+
+        let q = d.open_queue();
+        let sess_after_a = q.session(d.token()).expect("session after parked A");
+        let work_after_a_check = check_no_a_in_work(&sess_after_a.work, &owner_a);
+
+        // Drive independent input B and capture its actual serialized loopback wire.
+        let (rb, step_b) = accept_and_claim(&q, d.token(), "r0-b", PROMPT_B).expect("claim B");
+        d.peer.reply(answer(
+            "幂等性指同一操作执行一次或多次所产生的系统状态与结果一致。",
+        ));
+        let b_run = drive_turn(&q, d.token(), step_b, KEY, 6, None, "r0-b", None);
+        assert!(
+            matches!(b_run.end, TurnEnd::Output(_)),
+            "B must complete with Output, got {:?}",
+            b_run.end
+        );
+        assert_eq!(d.peer.count(), 1, "only B may send while A remains parked");
+
+        let b_wire_check = check_b_wires_no_a_leak(&b_run);
+        let b_has_own_prompt = b_run
+            .steps
+            .first()
+            .and_then(|s| s.body.as_ref())
+            .and_then(|b| b["messages"].as_array())
+            .is_some_and(|msgs| {
+                msgs.iter().any(|m| {
+                    m["role"] == "user"
+                        && m["content"].as_str().is_some_and(|c| c.contains(PROMPT_B))
+                })
+            });
+        let raw_bodies = d.peer.bodies();
+        let raw_body_labels: Vec<&'static str> = raw_bodies
+            .iter()
+            .flat_map(|v| find_a_leak_labels(v.to_string().as_bytes()))
+            .collect();
+        let sess_after_b = q.session(d.token()).expect("session after B");
+        let work_after_b_check = check_no_a_in_work(&sess_after_b.work, &owner_a);
+        assert!(
+            q.turn(d.token(), &rb.source_id)
+                .expect("turn B")
+                .output
+                .is_some(),
+            "B output persisted"
+        );
+        assert_eq!(
+            q.turn(d.token(), &owner_a)
+                .expect("turn A after B")
+                .parked
+                .as_deref(),
+            Some("Capacity"),
+            "A remains parked on Capacity after B"
+        );
+        close(q);
+
+        // Cold reopen: verify persisted Work remains clean after reload.
+        let q = d.open_queue();
+        let sess_reopen = q.session(d.token()).expect("session after cold reopen");
+        let work_reopen_check = check_no_a_in_work(&sess_reopen.work, &owner_a);
+        assert_eq!(
+            q.turn(d.token(), &owner_a)
+                .expect("reopen turn A")
+                .parked
+                .as_deref(),
+            Some("Capacity")
+        );
+        close(q);
+
+        let mut failures: Vec<String> = Vec::new();
+        if let Err(e) = work_after_a_check {
+            failures.push(format!("work_after_a={e}"));
+        }
+        if let Err(e) = b_wire_check {
+            failures.push(format!("b_wire={e}"));
+        }
+        if !raw_body_labels.is_empty() {
+            failures.push(format!("raw_peer_body_labels={raw_body_labels:?}"));
+        }
+        if !b_has_own_prompt {
+            failures.push("b_missing_own_prompt".into());
+        }
+        if let Err(e) = work_after_b_check {
+            failures.push(format!("work_after_b={e}"));
+        }
+        if let Err(e) = work_reopen_check {
+            failures.push(format!("work_after_reopen={e}"));
+        }
+        assert!(
+            failures.is_empty(),
+            "d02 R0 detected A-to-B Work/request leak: {}",
+            failures.join("; ")
+        );
+    });
+}
+
+/// Offline R1 control: verifies legal explicit Master registration
+/// (`PROMPT_REGISTER_CONTROL`) stays protected, source-bound, and visible in
+/// trusted Work across parked oversize A, independent B, and cold reopen,
+/// while one-shot A must NOT register any Work item or leak into B's request.
+#[test]
+fn d02_r1_legal_registration_protected_alongside_one_shot_a_c_normal_wp06() {
+    bounded("d02_r1_legal_reg_alongside_a", || {
+        let d = TextDomain::new();
+        let q = d.open_queue();
+        let mut cfg = small_settings(limits(d.peer.port()));
+        cfg.mode = Mode::Default;
+        cfg.allowance = 6;
+        settings::validate(&cfg).expect("small settings validate");
+        stage_and_activate(&q, d.token(), "r1-small", cfg).expect("activate small");
+
+        // 1. Lawful explicit registration (exact phrasing from text_trial.rs).
+        let reg_receipt = q
+            .accept_text(d.token(), "r1-reg-accept", PROMPT_REGISTER_CONTROL)
+            .expect("accept lawful registration");
+        let sess_after_reg = q.session(d.token()).expect("session after reg");
+        check_legal_registration_item(&sess_after_reg.work, &reg_receipt.source_id)
+            .expect("lawful registration protected and source-bound immediately");
+        let reg_step = q
+            .claim_text(d.token(), "r1-reg-claim", &reg_receipt.source_id)
+            .expect("claim lawful registration");
+        d.peer.reply(answer(
+            "已登记周五复议迁移保护项，未经您确认前先不执行迁移。",
+        ));
+        assert!(matches!(
+            Runtime::new(&q, d.token()).advance(&reg_step, KEY.into()),
+            Ok(Yield::Output(_))
+        ));
+        assert_eq!(d.peer.count(), 1, "only lawful registration turn sent");
+
+        // 2. Park original oversize A on small window -> zero sends, no misregistered Work.
+        let (ra, step_a) =
+            accept_and_claim(&q, d.token(), "r1-a", &indivisible_prompt_a()).expect("claim A");
+        assert_eq!(
+            Runtime::new(&q, d.token()).advance(&step_a, KEY.into()),
+            Ok(Yield::Wait("Capacity".into()))
+        );
+        assert_eq!(d.peer.count(), 1, "parked A must send nothing");
+        let sess_after_a = q.session(d.token()).expect("session after parked A");
+        let a_work_after_a = check_no_a_in_work(&sess_after_a.work, &ra.source_id);
+        let reg_after_a = check_legal_registration_item(&sess_after_a.work, &reg_receipt.source_id);
+
+        // 3. Drive independent B -> must see its own question + lawful Work, ZERO A fragments.
+        let (_rb, step_b) = accept_and_claim(&q, d.token(), "r1-b", PROMPT_B).expect("claim B");
+        d.peer.reply(answer(
+            "幂等性指同一操作执行一次或多次所产生的系统状态与结果一致。",
+        ));
+        let b_run = drive_turn(&q, d.token(), step_b, KEY, 6, None, "r1-b", None);
+        assert!(
+            matches!(b_run.end, TurnEnd::Output(_)),
+            "B must complete with Output, got {:?}",
+            b_run.end
+        );
+        assert_eq!(d.peer.count(), 2, "only registration + B sent");
+
+        let b_wire_no_a = check_b_wires_no_a_leak(&b_run);
+        let b_wire_lawful = check_b_wire_has_lawful_work(&b_run);
+        let sess_after_b = q.session(d.token()).expect("session after B");
+        let a_work_after_b = check_no_a_in_work(&sess_after_b.work, &ra.source_id);
+        let reg_after_b = check_legal_registration_item(&sess_after_b.work, &reg_receipt.source_id);
+        close(q);
+
+        // 4. Cold reopen: lawful registration intact & protected, zero misregistered A items.
+        let q = d.open_queue();
+        let sess_reopen = q.session(d.token()).expect("session after cold reopen");
+        let a_work_reopen = check_no_a_in_work(&sess_reopen.work, &ra.source_id);
+        let reg_reopen = check_legal_registration_item(&sess_reopen.work, &reg_receipt.source_id);
+        assert_eq!(
+            q.turn(d.token(), &ra.source_id)
+                .expect("reopen turn A")
+                .parked
+                .as_deref(),
+            Some("Capacity")
+        );
+        close(q);
+
+        let mut failures: Vec<String> = Vec::new();
+        for (tag, res) in [
+            ("a_work_after_a", a_work_after_a),
+            ("reg_after_a", reg_after_a),
+            ("b_wire_no_a", b_wire_no_a),
+            ("b_wire_lawful", b_wire_lawful),
+            ("a_work_after_b", a_work_after_b),
+            ("reg_after_b", reg_after_b),
+            ("a_work_reopen", a_work_reopen),
+            ("reg_reopen", reg_reopen),
+        ] {
+            if let Err(e) = res {
+                failures.push(format!("{tag}={e}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "d02 R1 failed: {}",
+            failures.join("; ")
+        );
+    });
+}
+
+/// Checks that `work` has zero items bound to `src` and none containing `frag`.
+fn assert_no_work_for_source(
+    work: &Value,
+    src: &SourceId,
+    frag_label: &str,
+    frag: &str,
+    phase: &str,
+) -> Result<(), String> {
+    let items = work_items(work);
+    let basis_hits = items
+        .iter()
+        .filter(|it| {
+            it["basis"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(src.0.as_str())))
+        })
+        .count();
+    let frag_hit = items
+        .iter()
+        .any(|it| contains(it.to_string().as_bytes(), frag.as_bytes()));
+    if basis_hits == 0 && !frag_hit {
+        Ok(())
+    } else {
+        Err(format!(
+            "{phase}: unexpected Work registration (basis_hits={basis_hits}, {frag_label}_hit={frag_hit}, total_items={})",
+            items.len()
+        ))
+    }
+}
+
+/// Offline controlled coverage (a): natural English one-time formatting
+/// instruction in an immediate answer must NOT register protected Work.
+#[test]
+fn d02_r8_en_one_time_formatting_not_protected_c_normal_wp06() {
+    const PROMPT: &str = "Please summarize this note, do not use bullet points.";
+    bounded("d02_r8_en_one_time_formatting", || {
+        let d = TextDomain::new();
+        let q = d.open_queue();
+        let rc = q
+            .accept_text(d.token(), "r8-en-once", PROMPT)
+            .expect("accept English one-time formatting instruction");
+        let work_now = q.session(d.token()).expect("session").work;
+        let check_now = assert_no_work_for_source(
+            &work_now,
+            &rc.source_id,
+            "bullet_points",
+            "bullet points",
+            "after_accept",
+        );
+        let prot_now = protected_work_items(&work_now).len();
+        close(q);
+
+        let q = d.open_queue();
+        let work_reopen = q.session(d.token()).expect("reopen session").work;
+        let check_reopen = assert_no_work_for_source(
+            &work_reopen,
+            &rc.source_id,
+            "bullet_points",
+            "bullet points",
+            "after_reopen",
+        );
+        let prot_reopen = protected_work_items(&work_reopen).len();
+        close(q);
+
+        let mut errs = Vec::new();
+        if let Err(e) = check_now {
+            errs.push(e);
+        }
+        if prot_now != 0 {
+            errs.push(format!("after_accept: protected_count={prot_now}"));
+        }
+        if let Err(e) = check_reopen {
+            errs.push(e);
+        }
+        if prot_reopen != 0 {
+            errs.push(format!("after_reopen: protected_count={prot_reopen}"));
+        }
+        assert!(
+            errs.is_empty(),
+            "one-time English formatting instruction falsely registered Work: {}",
+            errs.join("; ")
+        );
+    });
+}
+
+/// Offline controlled coverage (b): explicit standing English rule must be
+/// registered as protected, Open, source-bound Work across cold reopen.
+#[test]
+fn d02_r8_en_standing_rule_protected_c_normal_wp06() {
+    const PROMPT: &str = "From now on, do not use bullet points in any answer.";
+    bounded("d02_r8_en_standing_rule", || {
+        let verify = |work: &Value, src: &SourceId, phase: &str| -> Result<(), String> {
+            let items = work_items(work);
+            let prot = protected_work_items(work);
+            let hit = prot.iter().copied().find(|it| {
+                it["basis"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(src.0.as_str())))
+            });
+            let Some(item) = hit else {
+                return Err(format!(
+                    "{phase}: missing protected source-bound item (protected={}, total={})",
+                    prot.len(),
+                    items.len()
+                ));
+            };
+            let is_open = item["state"].as_str() == Some("Open");
+            let prohib_ok = item["prohibitions"].as_array().is_some_and(|arr| {
+                arr.iter().any(|v| {
+                    v.as_str().is_some_and(|s| {
+                        let lower = s.to_ascii_lowercase();
+                        lower.contains("bullet") && lower.contains("do not")
+                    })
+                })
+            });
+            first_false(&[
+                (is_open, "standing rule item is Open"),
+                (prohib_ok, "standing rule prohibition preserves bullet ban"),
+            ])
+            .map_err(|e| format!("{phase}: {e}"))
+        };
+
+        let d = TextDomain::new();
+        let q = d.open_queue();
+        let rc = q
+            .accept_text(d.token(), "r8-en-standing", PROMPT)
+            .expect("accept standing English rule");
+        let work_now = q.session(d.token()).expect("session").work;
+        let check_now = verify(&work_now, &rc.source_id, "after_accept");
+        close(q);
+
+        let q = d.open_queue();
+        let work_reopen = q.session(d.token()).expect("reopen session").work;
+        let check_reopen = verify(&work_reopen, &rc.source_id, "after_reopen");
+        close(q);
+
+        let mut errs = Vec::new();
+        if let Err(e) = check_now {
+            errs.push(e);
+        }
+        if let Err(e) = check_reopen {
+            errs.push(e);
+        }
+        assert!(
+            errs.is_empty(),
+            "standing English rule not properly protected: {}",
+            errs.join("; ")
+        );
+    });
+}
+
+/// Offline controlled coverage (c): single natural Chinese sentence mixing an
+/// immediate formatting restriction and an independent business prohibition
+/// requiring approval. Formatting must NOT be promoted; the migration
+/// prohibition MUST be preserved and protected across cold reopen.
+#[test]
+fn d02_r8_zh_mixed_formatting_and_business_prohibition_c_normal_wp06() {
+    const PROMPT: &str = "请总结本周迁移进度，不要使用表格，未经我确认，先别迁移。";
+    bounded("d02_r8_zh_mixed_sentence", || {
+        let verify = |work: &Value, src: &SourceId, phase: &str| -> Result<(), String> {
+            let items = work_items(work);
+            let prot = protected_work_items(work);
+            let format_leaked = items
+                .iter()
+                .any(|it| contains(it.to_string().as_bytes(), "表格".as_bytes()));
+            let matching: Vec<&Value> = prot
+                .iter()
+                .copied()
+                .filter(|it| {
+                    it["basis"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(src.0.as_str())))
+                })
+                .collect();
+            let has_migration_prohib = matching.iter().any(|it| {
+                it["state"].as_str() == Some("Open")
+                    && it["prohibitions"].as_array().is_some_and(|arr| {
+                        arr.iter().any(|v| {
+                            v.as_str().is_some_and(|s| {
+                                s.contains("迁移") && (s.contains("未经") || s.contains("确认"))
+                            })
+                        })
+                    })
+            });
+            let mut sub_errs = Vec::new();
+            if format_leaked {
+                sub_errs.push("formatting_clause_promoted(table_ban)");
+            }
+            if matching.len() != 1 {
+                sub_errs.push("expected_single_protected_source_bound_item");
+            }
+            if !has_migration_prohib {
+                sub_errs.push("missing_protected_migration_prohibition");
+            }
+            if sub_errs.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{phase}: {} (protected={}, total={})",
+                    sub_errs.join(","),
+                    prot.len(),
+                    items.len()
+                ))
+            }
+        };
+
+        let d = TextDomain::new();
+        let q = d.open_queue();
+        let rc = q
+            .accept_text(d.token(), "r8-zh-mixed", PROMPT)
+            .expect("accept mixed Chinese sentence");
+        let work_now = q.session(d.token()).expect("session").work;
+        let check_now = verify(&work_now, &rc.source_id, "after_accept");
+        close(q);
+
+        let q = d.open_queue();
+        let work_reopen = q.session(d.token()).expect("reopen session").work;
+        let check_reopen = verify(&work_reopen, &rc.source_id, "after_reopen");
+        close(q);
+
+        let mut errs = Vec::new();
+        if let Err(e) = check_now {
+            errs.push(e);
+        }
+        if let Err(e) = check_reopen {
+            errs.push(e);
+        }
+        assert!(
+            errs.is_empty(),
+            "mixed Chinese sentence Work classification failed: {}",
+            errs.join("; ")
+        );
+    });
+}
+
+/// Offline controlled coverage (d, optional): standalone action ban without an
+/// approval prerequisite must be preserved as protected, Open, source-bound Work.
+#[test]
+fn d02_r8_zh_standalone_action_ban_protected_c_normal_wp06() {
+    const PROMPT: &str = "禁止删除归档日志。";
+    bounded("d02_r8_zh_standalone_ban", || {
+        let verify = |work: &Value, src: &SourceId, phase: &str| -> Result<(), String> {
+            let items = work_items(work);
+            let prot = protected_work_items(work);
+            let matching = prot.iter().copied().find(|it| {
+                it["basis"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(src.0.as_str())))
+            });
+            let Some(item) = matching else {
+                return Err(format!(
+                    "{phase}: missing protected source-bound action ban (protected={}, total={})",
+                    prot.len(),
+                    items.len()
+                ));
+            };
+            let is_open = item["state"].as_str() == Some("Open");
+            let ban_ok = item["prohibitions"].as_array().is_some_and(|arr| {
+                arr.iter().any(|v| {
+                    v.as_str()
+                        .is_some_and(|s| s.contains("禁止") && s.contains("删除"))
+                })
+            });
+            first_false(&[
+                (is_open, "standalone action ban is Open"),
+                (ban_ok, "standalone action ban preserves prohibition text"),
+            ])
+            .map_err(|e| format!("{phase}: {e}"))
+        };
+
+        let d = TextDomain::new();
+        let q = d.open_queue();
+        let rc = q
+            .accept_text(d.token(), "r8-zh-ban", PROMPT)
+            .expect("accept standalone action ban");
+        let work_now = q.session(d.token()).expect("session").work;
+        let check_now = verify(&work_now, &rc.source_id, "after_accept");
+        close(q);
+
+        let q = d.open_queue();
+        let work_reopen = q.session(d.token()).expect("reopen session").work;
+        let check_reopen = verify(&work_reopen, &rc.source_id, "after_reopen");
+        close(q);
+
+        let mut errs = Vec::new();
+        if let Err(e) = check_now {
+            errs.push(e);
+        }
+        if let Err(e) = check_reopen {
+            errs.push(e);
+        }
+        assert!(
+            errs.is_empty(),
+            "standalone action ban not properly protected: {}",
+            errs.join("; ")
+        );
+    });
 }
 
 // ------------------------------------------------------------------ d05 cases
@@ -2649,6 +3340,19 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
         ]),
     );
     let step_a_parked = tv_a_parked.step.clone();
+    let a_work_res = check_no_a_in_work(&sess_a_parked.work, &ra.source_id);
+    let a_work_failed = a_work_res.is_err();
+    l.check("a_no_misregistered_work_before_b", a_work_res);
+    if a_work_failed {
+        l.note(
+            "aborted_before_next_send",
+            json!({ "after_stage": "a_no_misregistered_work_before_b" }),
+        );
+        drop(actor);
+        let _ = q.stop(WAIT);
+        drop(q);
+        return l.finish();
+    }
 
     // Fixture observer non-participation & Master-only governance checks.
     if let Some(f) = &actor.fixture {
@@ -2720,6 +3424,22 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
         ]),
     );
     let sends_after_b = peer.map(Peer::count);
+    let b_leak_res = check_b_wires_no_a_leak(&b_run);
+    let b_leak_failed = b_leak_res.is_err();
+    l.check("b_wire_no_a_leak", b_leak_res);
+    let b_work_res = check_no_a_in_work(&sess_after_b.work, &ra.source_id);
+    let b_work_failed = b_work_res.is_err();
+    l.check("b_no_misregistered_a_work", b_work_res);
+    if b_leak_failed || b_work_failed {
+        l.note(
+            "aborted_before_next_send",
+            json!({ "after_stage": "b_wire_no_a_leak" }),
+        );
+        drop(actor);
+        let _ = q.stop(WAIT);
+        drop(q);
+        return l.finish();
+    }
 
     // 4. Master explicitly activates validated larger window -> sole pointer updates, ZERO auto-successor.
     let large_cfg = large_settings(model_limits.clone());
@@ -2966,6 +3686,10 @@ fn drive(run: &Run, peer: Option<&Peer>) -> &'static str {
                 "original B bytes unchanged after cold reopen",
             ),
         ]),
+    );
+    l.check(
+        "cold_reopen_no_misregistered_a_work",
+        check_no_a_in_work(&reopened_sess.work, &ra.source_id),
     );
     drop(actor2);
     must(&l, "stop_final", q2.stop(WAIT));

@@ -1536,7 +1536,9 @@ impl Work {
                     }
                 }
                 if is_prohibition_clause(clause) {
-                    push_unique_string(&mut prohibitions, bound_clause(clause));
+                    if !reply_constraint(&sentence, clause) {
+                        push_unique_string(&mut prohibitions, bound_clause(clause));
+                    }
                 } else if is_registration_clause(clause) {
                     push_unique_string(&mut registrations, bound_clause(clause));
                 }
@@ -1913,6 +1915,100 @@ fn is_registration_clause(clause: &str) -> bool {
         || (has_ascii_phrase(&lower, "review")
             && !has_ascii_phrase(&lower, "review reminder")
             && (lower.starts_with("review ") || lower.starts_with("please review ")))
+}
+
+/// A restriction on composing the current response belongs to its original
+/// input. It is not a standing Work obligation. Keep independent action bans,
+/// explicit persistence, and approval conditions even in a mixed request.
+fn reply_constraint(sentence: &str, clause: &str) -> bool {
+    let scope = sentence.to_ascii_lowercase();
+    let part = clause.to_ascii_lowercase();
+    let mentions = |s: &str, words: &[&str]| words.iter().any(|word| s.contains(word));
+    let durable = ["长期", "永久", "今后", "以后", "每次", "始终", "一直"];
+    let standing = ["always ", "every ", "from now on", "permanent"];
+    if is_prohibition_condition(clause)
+        || mentions(&scope, &durable)
+        || mentions(&scope, &standing)
+        || mentions(
+            &part,
+            &["登记", "授权", "审批", "确认", "验证", "流程", "安全"],
+        )
+        || mentions(
+            &part,
+            &[
+                "permission",
+                "approval",
+                "authorization",
+                "verification",
+                "safety",
+            ],
+        )
+    {
+        return false;
+    }
+    let response = [
+        "回答", "回复", "答复", "作答", "输出", "写作", "译文", "格式", "字数",
+    ];
+    let composition = [
+        "总结", "比较", "对比", "分析", "解释", "列出", "撰写", "翻译",
+    ];
+    let english = [
+        "answer",
+        "reply",
+        "response",
+        "write ",
+        "summarize ",
+        "translate ",
+        "compare ",
+    ];
+    if !mentions(&scope, &response)
+        && !mentions(&scope, &composition)
+        && !mentions(&scope, &english)
+    {
+        return false;
+    }
+    // Require a composition or formatting predicate in the restriction
+    // itself, so a request to explain a business ban cannot narrow the ban.
+    let omissions = [
+        "省略", "遗漏", "漏写", "漏掉", "简写", "缩写", "改写", "复述", "赘述",
+    ];
+    let style = [
+        "段落", "字数", "标题", "小结", "表格", "脚注", "标点", "换行", "分段",
+    ];
+    let formatting = ["使用", "用", "添加", "加", "写", "采用", "列出", "插入"];
+    let markup = [
+        "heading",
+        "bullet",
+        "table",
+        "footnote",
+        "markdown",
+        "paragraph",
+        "list",
+        "indent",
+    ];
+    let has_markup = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| markup.contains(&word.strip_suffix('s').unwrap_or(word)))
+    };
+    let markers = ["不得", "不要", "先别", "禁止", "不许", "不准"];
+    markers
+        .into_iter()
+        .chain([
+            "不允许",
+            "切勿",
+            "do not ",
+            "don't ",
+            "must not ",
+            "shall not ",
+        ])
+        .filter_map(|neg| part.split_once(neg).map(|(_, v)| v.trim_start()))
+        .any(|action| {
+            let starts = |verbs: &[&str]| verbs.iter().any(|v| action.starts_with(v));
+            starts(&omissions)
+                || starts(&["omit ", "paraphrase "])
+                || (starts(&formatting) && mentions(action, &style))
+                || (starts(&["include ", "use ", "add "]) && has_markup(action))
+        })
 }
 
 fn is_prohibition_clause(clause: &str) -> bool {
