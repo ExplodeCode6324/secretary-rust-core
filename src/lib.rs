@@ -2,6 +2,7 @@
 //! adapters can be given an authenticated handle but never its write connection.
 mod application;
 mod backup;
+pub mod call;
 pub mod diagnostics;
 pub mod log;
 mod marker;
@@ -42,6 +43,30 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/unit/tests_backup.rs"]
 mod tests_backup;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call.rs"]
+mod tests_call;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_backup.rs"]
+mod tests_call_backup;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_budget.rs"]
+mod tests_call_budget;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_catalog.rs"]
+mod tests_call_catalog;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_live.rs"]
+mod tests_call_live;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_output.rs"]
+mod tests_call_output;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_stream.rs"]
+mod tests_call_stream;
+#[cfg(test)]
+#[path = "../tests/unit/tests_call_wire.rs"]
+mod tests_call_wire;
 #[cfg(test)]
 #[path = "../tests/unit/tests_cas.rs"]
 mod tests_cas;

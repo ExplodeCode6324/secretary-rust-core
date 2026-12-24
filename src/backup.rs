@@ -8,20 +8,41 @@ use crate::types::*;
 use rusqlite::{Connection, OpenFlags, backup::StepResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const DECODER:&[u8]=b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length FROM events e JOIN object_refs r USING(source_id) ORDER BY e.event_seq,r.role;";
-const FORMAT:&[u8]=b"WP04 v1. Open core.sqlite3 read-only. decoder.sql lists historical references. Each objects/<sha256> is one immutable binary or UTF-8 object. No activation, clock or network authority. Read content only with live authorization. Continuation signing keys are rotated in this copy.";
+const DECODER: &[u8] = b"SELECT e.event_seq,e.tx_seq,e.kind,r.source_id,r.role,r.digest,r.length,
+    r.format,r.version,NULL AS generation,NULL AS upstream,NULL AS ordinal,
+    NULL AS rev,NULL AS first_byte,NULL AS end_byte
+FROM events e JOIN object_refs r USING(source_id) WHERE e.kind!='Call'
+UNION ALL SELECT c.event_seq,c.tx_seq,'Call',c.source_id,r.role,r.digest,r.length,
+    r.format,r.version,c.generation,NULL,NULL,NULL,NULL,NULL
+FROM call_receipts c JOIN call_refs r USING(tx_seq)
+UNION ALL SELECT c.event_seq,c.tx_seq,'CallSource',c.source_id,r.role,r.digest,r.length,
+    r.format,r.version,c.generation,s.upstream,s.ordinal,s.rev,s.first_byte,s.end_byte
+FROM call_receipts c JOIN call_sources s USING(tx_seq)
+JOIN object_refs r ON r.source_id=s.upstream AND r.role='text'
+UNION ALL SELECT e.event_seq,e.tx_seq,'Dependency',e.source_id,r.role,r.digest,r.length,
+    r.format,r.version,NULL,s.upstream,s.ordinal,s.rev,s.first_byte,s.end_byte
+FROM events e JOIN source_dependencies s USING(source_id)
+JOIN object_refs r ON r.source_id=s.upstream AND r.role='text' WHERE e.kind='Append'
+ORDER BY 1,3,5,12;";
+const FORMAT: &[u8] = b"WP05 v2. Private snapshot. Open core.sqlite3 read-only. decoder.sql lists historical references. Follow CallSource and Dependency upstreams for the transitive source graph. Spans are half-open byte ranges. Each objects/<sha256> is one immutable whole object, possibly shared. No activation, clock or network authority. Only live grants authorize content. Call pins, including restricted protocol frames, cannot be read as log attachments or exported. Continuation signing keys are rotated in this copy.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupObject {
     pub source_id: SourceId,
+    /// A Call pin belongs to an immutable receipt, never to a Log role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_tx: Option<u64>,
+    /// Preparations relying on this Log text directly or transitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referring_calls: Vec<u64>,
     pub role: String,
     pub digest: String,
     pub length: u64,
@@ -30,12 +51,20 @@ pub struct BackupObject {
 }
 impl BackupObject {
     fn object(&self) -> Result<Object> {
-        let role = match self.role.as_str() {
-            "text" => Role::Text,
-            "attachment" => Role::Attachment,
+        // CAS operates on whole byte strings. Retain the logical format
+        // and role in the inventory even for shared physical objects.
+        let (role, format) = match (self.call_tx, self.role.as_str()) {
+            (None, "text") => (Role::Text, "utf8"),
+            (None, "attachment") => (Role::Attachment, "binary"),
+            (Some(_), "checkpoint" | "inspection" | "tools" | "wire") => (Role::Attachment, "json"),
+            (Some(_), "frames") => (Role::Attachment, "sse"),
+            (Some(_), "output") => (Role::Attachment, "utf8"),
             _ => return Err(Error::Domain),
         };
-        if self.format != role.format()
+        if self.format != format
+            || self
+                .call_tx
+                .is_some_and(|tx| tx == 0 || tx > i64::MAX as u64)
             || self.version != 1
             || !valid_digest(&self.digest)
             || self.length > i64::MAX as u64
@@ -75,12 +104,19 @@ pub struct Manifest {
 
 /// No write, activation or unguarded content methods. The current domain
 /// authorizes each object; possession of this handle confers no grant.
-#[derive(Debug)]
 pub struct Backup {
     snapshot: PathBuf,
     manifest: Manifest,
     grant_revision: u64,
     visibility_epoch: u64,
+}
+
+impl std::fmt::Debug for Backup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Backup")
+            .field("snapshot_id", &self.manifest.snapshot_id)
+            .finish_non_exhaustive()
+    }
 }
 
 fn file(path: &Path) -> Result<File> {
@@ -275,7 +311,7 @@ fn verify_metadata(db: &Connection, tx: u64, actor: &str, raw: &[u8]) -> Result<
 pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let integrity: String = db.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
-    if version != 1
+    if version != 2
         || integrity != "ok"
         || db.prepare("PRAGMA foreign_key_check")?.exists([])?
         || identity(db)? != *expected
@@ -287,26 +323,28 @@ pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
     if events != event_head || high != event_head || transactions != tx_head || last != tx_head {
         return Err(Error::Domain);
     }
-    let (count,unique):(u64,u64)=db.query_row("SELECT count(*),count(DISTINCT tx_seq) FROM (SELECT tx_seq FROM receipts UNION ALL SELECT tx_seq FROM withdraw_receipts)",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    if count != tx_head || unique != tx_head {
-        return Err(Error::Domain);
-    }
     let required:i64=db.query_row(
         "SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type='table' AND strict
          AND name IN ('domain','principals','events','sources','object_refs','read_grants','receipts',
-           'event_causes','source_dependencies','stream_grants','withdraw_grants','withdraw_receipts')",
+           'event_causes','source_dependencies','stream_grants','withdraw_grants','withdraw_receipts',
+           'call_receipts','call_refs','call_sources')",
         [], |r| r.get(0))?;
     #[cfg(test)]
-    if required != 12 {
+    if required != 15 {
         crate::probe::emit("missing_required_table");
     }
-    if required != 12
+    if required != 15
         || db
             .prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')")?
             .exists([])?
     {
         return Err(Error::Domain);
     }
+    let (count,unique):(u64,u64)=db.query_row("SELECT count(*),count(DISTINCT tx_seq) FROM (SELECT tx_seq FROM receipts UNION ALL SELECT tx_seq FROM withdraw_receipts UNION ALL SELECT tx_seq FROM call_receipts)",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if count != tx_head || unique != tx_head {
+        return Err(Error::Domain);
+    }
+    crate::sqlite::verify_calls(db, expected)?;
     crate::sqlite::verify_withdrawals(db)?;
     let session: String = db.query_row("SELECT main_session FROM domain", [], |r| r.get(0))?;
     if !issued_id(&expected.domain_id) || !issued_id(&expected.takeover_id) || !issued_id(&session)
@@ -394,6 +432,8 @@ pub(crate) fn validate(db: &Connection, expected: &Identity) -> Result<()> {
 fn backup_object(r: &rusqlite::Row<'_>) -> rusqlite::Result<BackupObject> {
     Ok(BackupObject {
         source_id: SourceId(r.get(0)?),
+        call_tx: None,
+        referring_calls: Vec::new(),
         role: r.get(1)?,
         digest: r.get(2)?,
         length: r.get(3)?,
@@ -401,11 +441,41 @@ fn backup_object(r: &rusqlite::Row<'_>) -> rusqlite::Result<BackupObject> {
         version: r.get(5)?,
     })
 }
+fn pin(r: &rusqlite::Row<'_>) -> rusqlite::Result<BackupObject> {
+    Ok(BackupObject {
+        call_tx: r.get(6)?,
+        ..backup_object(r)?
+    })
+}
 fn inventory(db: &Connection) -> Result<Vec<BackupObject>> {
-    let mut stmt=db.prepare("SELECT source_id,role,digest,length,format,version FROM object_refs ORDER BY source_id,role")?;
-    Ok(stmt
-        .query_map([], backup_object)?
-        .collect::<rusqlite::Result<_>>()?)
+    let mut stmt = db.prepare(
+        "SELECT source_id,role,digest,length,format,version,NULL AS call_tx FROM object_refs
+         UNION ALL SELECT c.source_id,r.role,r.digest,r.length,r.format,r.version,r.tx_seq
+         FROM call_receipts c JOIN call_refs r USING(tx_seq) ORDER BY 7,1,2",
+    )?;
+    let mut objects = stmt
+        .query_map([], pin)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut upstreams = db.prepare(
+        "WITH RECURSIVE uses(tx_seq,id) AS (
+             SELECT tx_seq,upstream FROM call_sources
+             UNION SELECT u.tx_seq,d.upstream FROM uses u JOIN source_dependencies d ON d.source_id=u.id
+         ) SELECT id,tx_seq FROM uses ORDER BY id,tx_seq",
+    )?;
+    let mut used_by = BTreeMap::<String, Vec<u64>>::new();
+    let mut rows = upstreams.query([])?;
+    while let Some(row) = rows.next()? {
+        used_by.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    for obj in &mut objects {
+        if obj.role == "text" {
+            obj.referring_calls = used_by.remove(&obj.source_id.0).unwrap_or_default();
+        }
+    }
+    if !used_by.is_empty() {
+        return Err(Error::Domain);
+    }
+    Ok(objects)
 }
 fn offline(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
@@ -435,9 +505,9 @@ impl Backup {
         let m: Manifest = serde_json::from_slice(&content(&snapshot.join("manifest.json"))?)
             .map_err(|_| Error::Domain)?;
         if snapshot.file_name() != Some(m.snapshot_id.as_ref())
-            || m.schema_version != 1
-            || m.decoder_version != 1
-            || m.format != "whole-v1"
+            || m.schema_version != 2
+            || m.decoder_version != 2
+            || m.format != "whole-v2"
             || m.settings != "normal/WAL/FULL/FK"
             || !valid_digest(&m.database_digest)
             || m.complete != m.missing.is_empty()
@@ -524,12 +594,7 @@ impl Backup {
         })
     }
 
-    pub(crate) fn verified_bytes(
-        &self,
-        live: &Status,
-        source: &SourceId,
-        obj: &Object,
-    ) -> Result<Vec<u8>> {
+    fn verified_manifest(&self, live: &Status) -> Result<Manifest> {
         let verified = Self::verify(&self.snapshot)?;
         let m = &verified.manifest;
         if m.database_digest != self.manifest.database_digest
@@ -543,10 +608,20 @@ impl Backup {
         {
             return Err(Error::Domain);
         }
+        Ok(verified.manifest)
+    }
+
+    pub(crate) fn verified_bytes(
+        &self,
+        live: &Status,
+        source: &SourceId,
+        obj: &Object,
+    ) -> Result<Vec<u8>> {
+        let m = self.verified_manifest(live)?;
         let entry = m
             .objects
             .iter()
-            .find(|e| e.source_id == *source && e.role == obj.role.name())
+            .find(|e| e.call_tx.is_none() && e.source_id == *source && e.role == obj.role.name())
             .ok_or(Error::MissingObject)?;
         if entry.digest != obj.digest
             || entry.length != obj.length as u64
@@ -574,6 +649,117 @@ impl Backup {
             }
         }
         snapshot_object(&self.snapshot, obj)
+    }
+
+    /// Only repair the original, validated generation. All matching and
+    /// authorization precedes publication. No bytes leave the storage adapter.
+    pub(crate) fn call_repair(
+        &self,
+        dir: &Directory,
+        db: &Connection,
+        live: &Status,
+        slot: &crate::call::CallSlot,
+    ) -> Result<CallRepair<'_>> {
+        let manifest = self.verified_manifest(live)?;
+        if !manifest.complete {
+            return Err(Error::MissingObject);
+        }
+        validate(db, &dir.identity()?)?;
+        let originals = call_originals(db, slot)?;
+        let copy = offline(&self.snapshot.join("core.sqlite3"))?;
+        if originals.is_empty() || originals != call_originals(&copy, slot)? {
+            return Err(Error::Conflict);
+        }
+        Ok(CallRepair {
+            snapshot: &self.snapshot,
+            originals: originals.into_iter().map(|(entry, _)| entry).collect(),
+        })
+    }
+}
+
+/// Constructed only by matching the verified original receipts. Separate
+/// this write phase so rejecting an unrelated backup never retires a writer.
+pub(crate) struct CallRepair<'a> {
+    snapshot: &'a Path,
+    originals: Vec<BackupObject>,
+}
+impl CallRepair<'_> {
+    pub(crate) fn restore(
+        &self,
+        dir: &Directory,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let mut repaired = BTreeSet::new();
+        for entry in &self.originals {
+            let obj = entry.object()?;
+            if !repaired.insert(&entry.digest) {
+                continue;
+            }
+            let damaged = match dir.read(&obj) {
+                Ok(_) => continue,
+                Err(Error::MissingObject) => false,
+                Err(Error::CorruptObject) => true,
+                Err(e) => return Err(e),
+            };
+            let bytes = snapshot_object(self.snapshot, &obj)?;
+            authorize()?;
+            if damaged {
+                dir.quarantine_corrupt(&obj)?;
+            }
+            dir.publish(&obj, &bytes)?;
+        }
+        for entry in &self.originals {
+            dir.read(&entry.object()?)?;
+        }
+        authorize()
+    }
+
+    pub(crate) fn sources(&self) -> impl Iterator<Item = &SourceId> {
+        self.originals
+            .iter()
+            .filter(|r| r.call_tx.is_none())
+            .map(|r| &r.source_id)
+    }
+}
+
+// Receipt proofs bind a pin to the exact preparation or attempt. Text
+// dependencies are resolved through the whole upstream graph in each image.
+// Finish the SQL read before doing any filesystem work.
+fn call_originals(
+    db: &Connection,
+    slot: &crate::call::CallSlot,
+) -> Result<Vec<(BackupObject, String)>> {
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE generation AS (
+             SELECT tx_seq,source_id,proof FROM call_receipts WHERE source_id=?1 AND generation=?2
+         ), chain(id) AS (
+             SELECT upstream FROM generation JOIN call_sources USING(tx_seq)
+             UNION SELECT d.upstream FROM source_dependencies d JOIN chain ON d.source_id=chain.id
+         )
+         SELECT g.source_id,r.role,r.digest,r.length,r.format,r.version,g.tx_seq,g.proof
+         FROM generation g JOIN call_refs r USING(tx_seq)
+         UNION ALL SELECT r.source_id,r.role,r.digest,r.length,r.format,r.version,NULL,a.intent_digest
+         FROM chain JOIN object_refs r ON r.source_id=chain.id AND r.role='text'
+         JOIN sources s ON s.source_id=chain.id JOIN events e ON s.origin=e.event_seq
+         JOIN receipts a ON e.tx_seq=a.tx_seq ORDER BY 7,1,2",
+    )?;
+    Ok(stmt
+        .query_map(rusqlite::params![slot.owner.0, slot.generation], |r| {
+            Ok((pin(r)?, r.get(7)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+impl crate::Handle<'_> {
+    /// Restore exact CAS bytes for a reconciled Call and its sources. Never
+    /// advances the Call, grants access, or creates a transmission permit.
+    pub fn repair_call(&self, backup: &Backup, expected: &crate::call::Snapshot) -> Result<()> {
+        let _scope = self
+            .store
+            .trace
+            .operation("repair", None, Some(&expected.slot.owner));
+        self.store.require_ready()?;
+        self.store.io.repair_call(&self.actor, backup, expected)
     }
 }
 
@@ -695,13 +881,13 @@ pub(crate) fn capture(dir: &Directory, repository: &Path) -> Result<Backup> {
         domain_id: id.domain_id,
         restore_epoch: id.restore_epoch,
         takeover_id: id.takeover_id,
-        schema_version: 1,
+        schema_version: 2,
         tx_head,
         event_head,
         database_digest: hash(&path)?,
         objects: refs,
-        format: "whole-v1".into(),
-        decoder_version: 1,
+        format: "whole-v2".into(),
+        decoder_version: 2,
         settings: "normal/WAL/FULL/FK".into(),
         missing: vec![],
         complete: true,
@@ -782,6 +968,24 @@ fn quarantine_proof(id: &Identity, name: &str, path: &Path) -> Result<String> {
 }
 
 impl Store {
+    /// Exclusive offline diagnostics. Preserve all logical reverse edges
+    /// for a damaged physical object, even if several Calls share it.
+    pub fn damaged_objects(path: &Path) -> Result<Vec<BackupObject>> {
+        let dir = Directory::acquire(path, false)?;
+        dir.no_hold()?;
+        let db = crate::sqlite::connect(&dir, false)?;
+        validate(&db, &dir.identity()?)?;
+        let mut damaged = Vec::new();
+        for entry in inventory(&db)? {
+            match dir.read(&entry.object()?) {
+                Ok(_) => (),
+                Err(Error::MissingObject | Error::CorruptObject) => damaged.push(entry),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(damaged)
+    }
+
     /// An exclusive, offline sweep. Every invocation rechecks SQLite, the
     /// full reference graph and referenced bytes before considering deletion.
     /// Temporary and damaged artifacts are left for explicit investigation.

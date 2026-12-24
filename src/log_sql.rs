@@ -191,7 +191,7 @@ impl Local {
     pub(super) fn check_dependencies(&self, p: &Principal, id: &SourceId) -> Result<()> {
         self.check_scope(p, id, false, None)
     }
-    fn check_scope(
+    pub(super) fn check_scope(
         &self,
         p: &Principal,
         id: &SourceId,

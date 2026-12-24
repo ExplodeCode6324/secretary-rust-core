@@ -22,7 +22,7 @@ impl Isolation {
             && self.revision > 0
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capability {
     Speak,
     Observe,
@@ -46,7 +46,8 @@ pub(super) struct Security {
     pub(super) activation: Option<String>,
     baseline: u64,
     interval: u64,
-    grants: HashMap<String, Grant>,
+    grants: HashMap<(String, Capability), Grant>,
+    capture: bool,
     confidential: std::collections::HashSet<String>,
     serial: u64,
 }
@@ -94,6 +95,7 @@ impl Trace {
     pub fn revoke(&self) {
         let mut sec = self.security.borrow_mut();
         sec.grants.clear();
+        sec.capture = false;
         sec.confidential.clear();
         sec.activation = None;
         self.attempts.borrow_mut().clear();
@@ -102,6 +104,11 @@ impl Trace {
     }
     pub fn ready(&self) -> Ready {
         let sec = self.security.borrow();
+        let output = sec.enabled() && sec.capture;
+        let mut modules = vec!["store".into(), "log".into(), "grant".into(), "call".into()];
+        if output {
+            modules.push("provider".into());
+        }
         Ready {
             fixture: sec.enabled(),
             boot: self.boot.clone(),
@@ -111,10 +118,14 @@ impl Trace {
             queue: MAX_QUEUE,
             volume: VOLUME_LIMIT,
             frame: FRAME_LIMIT,
-            output: false,
+            output,
             scope: "main".into(),
-            operations: OPERATIONS.iter().map(|s| s.to_string()).collect(),
-            modules: vec!["store".into(), "log".into(), "grant".into()],
+            operations: OPERATIONS
+                .iter()
+                .filter(|s| output || **s != "provider")
+                .map(|s| s.to_string())
+                .collect(),
+            modules,
         }
     }
     pub fn grant(
@@ -144,12 +155,56 @@ impl Trace {
         };
         security
             .grants
-            .insert(grant.connection.clone(), grant.clone());
+            .insert((grant.connection.clone(), capability), grant.clone());
         Ok(grant)
+    }
+    /// Independent entitlement on an existing observation connection. This
+    /// does not enable capture or add a capability to the original grant.
+    pub fn grant_output(&self, observer: &Grant) -> Result<Grant, Error> {
+        if !self.permits(observer, Capability::Observe) || observer.scope != "main" {
+            return Err(Error::Denied);
+        }
+        let mut sec = self.security.borrow_mut();
+        let key = (observer.connection.clone(), Capability::Output);
+        if let Some(grant) = sec.grants.get(&key) {
+            return Ok(grant.clone());
+        }
+        sec.serial = sec.serial.checked_add(1).ok_or(Error::Invalid)?;
+        let grant = Grant {
+            capability: Capability::Output,
+            revision: sec.serial,
+            ..observer.clone()
+        };
+        sec.grants.insert(key, grant.clone());
+        Ok(grant)
+    }
+    /// Stops future collection independently of access to material already
+    /// collected. Reconfigure/revoke to invalidate the whole isolation proof.
+    pub fn set_output_capture(&self, enabled: bool) -> Result<(), Error> {
+        let mut sec = self.security.borrow_mut();
+        if !sec.enabled() {
+            return Err(Error::Denied);
+        }
+        sec.capture = enabled;
+        Ok(())
+    }
+    pub(super) fn next_output_revision(&self) -> Result<u64, Error> {
+        let mut sec = self.security.borrow_mut();
+        sec.serial = sec.serial.checked_add(1).ok_or(Error::Invalid)?;
+        Ok(sec.serial)
+    }
+    pub(super) fn can_capture(&self) -> bool {
+        let sec = self.security.borrow();
+        sec.enabled() && sec.capture
+    }
+    pub(super) fn restricted(&self, g: &Grant) -> bool {
+        self.security.borrow().confidential.contains(&g.connection)
     }
     pub fn permits(&self, g: &Grant, cap: Capability) -> bool {
         let security = self.security.borrow();
-        security.enabled() && g.capability == cap && security.grants.get(&g.connection) == Some(g)
+        security.enabled()
+            && g.capability == cap
+            && security.grants.get(&(g.connection.clone(), cap)) == Some(g)
     }
     /// When even the fact of filtering is confidential, the entire class
     /// has restricted coverage, regardless of how many records were filtered.
@@ -162,25 +217,36 @@ impl Trace {
             .confidential
             .insert(g.connection.clone());
         self.views.borrow_mut().retain(|_, v| v.grant != *g);
+        self.drop_outputs(g);
         Ok(())
     }
     pub fn retract(&self, g: &Grant) {
         if !self.permits(g, g.capability) {
             return;
         }
+        if g.capability == Capability::Observe {
+            self.security
+                .borrow_mut()
+                .confidential
+                .remove(&g.connection);
+        }
         self.security
             .borrow_mut()
-            .confidential
-            .remove(&g.connection);
-        self.security.borrow_mut().grants.remove(&g.connection);
+            .grants
+            .remove(&(g.connection.clone(), g.capability));
         self.views.borrow_mut().retain(|_, v| v.grant != *g);
+        self.drop_outputs(g);
     }
     pub fn clear_views(&self) {
         self.views.borrow_mut().clear();
+        self.outputs.borrow_mut().clear();
     }
     /// Evict just the host's detail map. Retained positions and opaque
     /// continuations cannot be used to regenerate identities on a reconnect.
     pub fn clear_mapping(&self, view: &str) -> bool {
+        if self.outputs.borrow_mut().remove(view).is_some() {
+            return true;
+        }
         let mut views = self.views.borrow_mut();
         let Some(v) = views.get_mut(view) else {
             return false;
@@ -254,7 +320,29 @@ impl Coverage {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ProjectedCall {
+    pub state: crate::call::CallState,
+    pub request: Option<String>,
+    pub attempt: Option<String>,
+    pub attempts: Option<u32>,
+    pub debits: Option<u64>,
+    pub stop: Option<crate::call::Stop>,
+    pub usage: Option<crate::call::Usage>,
+    /// Local body handoff only, never an assertion of remote acceptance.
+    /// None means no transport observation accompanied this operation.
+    pub outbound: Option<bool>,
+    pub first_byte: Option<bool>,
+    pub first_frame: Option<bool>,
+    pub first_visible: Option<bool>,
+    pub terminal: Option<bool>,
+    pub retry_parent: Option<String>,
+    pub first_failure: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Projected {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<ProjectedCall>,
     pub id: String,
     pub operation: String,
     pub stage: String,
@@ -375,6 +463,18 @@ pub(super) struct View {
     dropped: u64,
 }
 const OPERATIONS: &[&str] = &[
+    "call_prepare",
+    "call_begin",
+    "call_finish",
+    "call_snapshot",
+    "call_output",
+    "call_reconcile",
+    "call_renew",
+    "call_control",
+    "call_meter",
+    "call_probe",
+    "call_status",
+    "provider",
     "append",
     "receipt",
     "read",
@@ -450,6 +550,18 @@ pub(super) fn stage_known(stage: &str) -> bool {
             | "before_publish"
             | "boundary"
             | "capacity"
+            | "call_prepare_before_commit"
+            | "call_prepare_after_commit"
+            | "call_begin_before_commit"
+            | "call_begin_after_commit"
+            | "call_save_before_commit"
+            | "call_save_after_commit"
+            | "call_renew_before_commit"
+            | "call_renew_after_commit"
+            | "call_control_before_commit"
+            | "call_control_after_commit"
+            | "fragment"
+            | "before_save"
             | "collector_not_paused"
             | "commit_unknown"
             | "committed"
@@ -529,10 +641,14 @@ impl Trace {
         // attempt identity, so a different well-formed UUID is still invalid.
         let correlation_ok = match e.operation.as_str() {
             "append" | "append_events" | "receipt" | "recover" | "withdraw"
-            | "withdraw_receipt" => valid_digest(&e.correlation_id),
+            | "withdraw_receipt" | "call_prepare" | "call_begin" | "call_finish"
+            | "call_reconcile" | "call_renew" | "call_control" | "call_meter" => {
+                valid_digest(&e.correlation_id)
+            }
             _ => e.correlation_id == e.attempt_id,
         };
         if !provenance
+            || !output::valid_reference(&e)
             || e.schema_version != 1
             || e.domain != self.identity
             || e.boot_id != self.boot
@@ -562,7 +678,7 @@ impl Trace {
     }
 }
 
-const MAX_VIEWS: usize = 16;
+pub(super) const MAX_VIEWS: usize = 16;
 const MAX_MEMBERS: usize = 16384;
 impl Store {
     // Used only after dependency evidence is established. This comparison
@@ -589,7 +705,8 @@ impl Store {
         let owner = self.trace_owner(&grant.principal);
         let mut coverage = Coverage {
             enabled: t.ready().fixture,
-            stages: filter.is_empty() || OPERATIONS.contains(&filter),
+            stages: filter.is_empty()
+                || (OPERATIONS.contains(&filter) && (filter != "provider" || t.can_capture())),
             permission: owner && !t.security.borrow().confidential.contains(&grant.connection),
             cutoff: true,
             tail: flushed && !h.impaired && h.queued == 0,
@@ -665,16 +782,37 @@ impl Store {
         }
         // Start and terminal records are both required to certify a full attempt.
         let mut stages = HashMap::<&str, (bool, bool)>::new();
+        // A queue gap may have removed just one dependency while leaving the
+        // terminal event and several other sources intact. Never authorize
+        // that subset or disqualify an unrelated complete operation.
+        let mut call_steps = HashMap::<&str, u64>::new();
+        let mut incomplete = std::collections::HashSet::new();
         for event in &events {
             if event.operation != "lifecycle" {
                 let marks = stages.entry(&event.attempt_id).or_default();
+                if matches!(event.module.as_str(), "call" | "provider") {
+                    let n = call_steps.entry(&event.attempt_id).or_default();
+                    *n += 1;
+                    if marks.1
+                        || (*n == 1) != (event.stage == "start")
+                        || event.call_step != Some(*n)
+                    {
+                        incomplete.insert(&event.attempt_id);
+                    }
+                }
                 marks.0 |= event.stage == "start";
                 marks.1 |= event.stage == "end";
             }
         }
-        coverage.stages &= stages.values().all(|(start, end)| *start && *end);
+        coverage.stages &=
+            incomplete.is_empty() && stages.values().all(|(start, end)| *start && *end);
         let mut allowed = std::collections::HashSet::new();
         for (id, deps) in &attempts {
+            if call_steps.contains_key(id.as_str())
+                && (incomplete.contains(id) || stages.get(id.as_str()) != Some(&(true, true)))
+            {
+                continue;
+            }
             if self.trace_dependencies_match(&grant.principal, deps) {
                 allowed.insert(id.clone());
                 dependencies.extend(deps.clone());
@@ -699,6 +837,22 @@ impl Store {
             let decision = e.decision;
             order.push(e.detail_seq);
             members.push(Projected {
+                call: e.call.map(|facts| ProjectedCall {
+                    state: facts.state,
+                    request: facts.request.map(|id| opaque(format!("request:{id}"))),
+                    attempt: facts.attempt.map(|id| opaque(format!("attempt:{id}"))),
+                    attempts: facts.attempts,
+                    debits: facts.debits,
+                    stop: facts.stop,
+                    usage: facts.usage,
+                    outbound: facts.transfer.map(|f| f.outbound),
+                    first_byte: facts.transfer.map(|f| f.first_byte),
+                    first_frame: facts.transfer.map(|f| f.first_frame),
+                    first_visible: facts.transfer.map(|f| f.first_visible),
+                    terminal: facts.transfer.map(|f| f.terminal),
+                    retry_parent: facts.retry_parent.map(|id| opaque(format!("attempt:{id}"))),
+                    first_failure: facts.first_failure.map(|error| error.label().to_owned()),
+                }),
                 id: random_id(),
                 operation: e.operation,
                 stage: e.stage,

@@ -13,11 +13,22 @@
 //! `two_events`, `current_rev_match`), a13, a14, a15, a17 (tests_withdraw.rs);
 //! a22 and the D3 a20 rows (tests.rs).
 //!
-//! Unreachable/deferred in WP04 (honest gaps): a04 `writer_floor_below` (writer=1,
-//! floor=0 rejected as invalid), a06 `stale_derived_cache` (no derived cache),
+//! Unreachable/deferred in WP04 (honest gaps): a06 `stale_derived_cache` (no derived cache),
 //! a12 `newer_current_rev`
 //! (withdrawal terminal, `set_read_if` has no command receipt), a18 `after_followup`
 //! (no followup consumer).
+//!
+//! WP05 T01-10 / cases E15 (storage v2). The single writable combination is
+//! (schema_version, writer_floor, object_version, checkpoint_version, SQLite
+//! user_version) = `V2`. Former literal `1` controls now use the v2 constants
+//! and former `2` counterexamples use `supported + 1`, one field at a time.
+//! `e15` rows add re-signed single-variable counterexamples, mixed v1/v2
+//! combinations and a v1 marker that only `Store::inspect` may decode. The
+//! SQLite user_version is changed as header bytes 60..64 of a closed disposable
+//! copy; no SQL is issued. A v2 domain missing only its Call tables uses the
+//! product fault `omit_call_tables`. Not covered here (joint verification
+//! owed): a real v1 domain written by the WP04 binary, and the WP04 binary
+//! refusing to write a v2 domain.
 
 use crate::diagnostics::{StartMode, inspect_start};
 use crate::log::{Entry, Filter, Span};
@@ -55,6 +66,24 @@ const OPENED: &str = "opened";
 const ACTIVE: &str = "active";
 const DB: &str = "core.sqlite3";
 const T_LEN: usize = 600;
+/// WP05 single writable storage format (plan, cases E15).
+const SCHEMA: u32 = 2;
+const FLOOR: u32 = 2;
+const OBJECT: u32 = 1;
+const CHECKPOINT: u32 = 2;
+const USER_VERSION: u32 = 2;
+const V2: [u32; 4] = [SCHEMA, FLOOR, OBJECT, CHECKPOINT];
+const MARKER_VERSIONS: [&str; 4] = [
+    "schema_version",
+    "writer_floor",
+    "object_version",
+    "checkpoint_version",
+];
+/// A floor one below the v2 writer with every other field at v2. E15 freezes a
+/// single writable combination, so it is refused. WP04-A a04 instead says only
+/// a floor above the writer refuses; this conflict is open with the coordinator.
+/// Keep in step with the same constant in tests_field_a.rs.
+const FLOOR_BELOW_WRITABLE: bool = false;
 /// Status deltas (tx_head, event_head, events, receipts, sources, references).
 const ONE_WITH_X: [i128; 6] = [1, 1, 1, 1, 1, 2];
 const ONE_TEXT: [i128; 6] = [1, 1, 1, 1, 1, 1];
@@ -625,10 +654,10 @@ row! {
             ("restore_epoch", json!(s.restore_epoch)),
             ("takeover_id", json!(s.takeover_id)),
             ("profile", json!("normal")),
-            ("schema_version", json!(1)),
-            ("writer_floor", json!(1)),
-            ("object_version", json!(1)),
-            ("checkpoint_version", json!(1)),
+            ("schema_version", json!(SCHEMA)),
+            ("writer_floor", json!(FLOOR)),
+            ("object_version", json!(OBJECT)),
+            ("checkpoint_version", json!(CHECKPOINT)),
         ];
         for (k, v) in want {
             assert_eq!(m.get(k), Some(&v), "{n}: pointer field {k}");
@@ -638,8 +667,10 @@ row! {
             "{n}: completion proof"
         );
         drop(store);
+        assert!(!fx.path("core.sqlite3-wal").exists(), "{n}: WAL left after clean close");
+        assert_eq!(header_user_version(&fs::read(fx.path(DB)).unwrap()), USER_VERSION, "{n}: SQLite user_version");
         let i = Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("{n}: inspect {e:?}"));
-        assert_eq!((i.writable_format, i.schema_version, i.writer_floor), (true, 1, 1), "{n}: inspection");
+        assert_eq!((i.writable_format, i.schema_version, i.writer_floor), (true, SCHEMA, FLOOR), "{n}: inspection");
         assert_eq!(Store::create(&fx.dir).err(), Some(Error::Domain), "{n}: second initialization");
         assert_eq!(fx.open().status().unwrap(), s, "{n}: Σ after refused reinit");
         // Creating fails before active publish -> domain is not openable.
@@ -828,6 +859,180 @@ fn decoded(schema: u32, floor: u32) -> impl FnOnce(&Result<Inspection, Error>) -
     move |i: &Result<Inspection, Error>| matches!(i, Ok(x) if !x.writable_format && x.schema_version == schema && x.writer_floor == floor)
 }
 
+/// The marker alone is the supported v2 format. Inspection is about format
+/// only, never database health or authority to write.
+fn marker_writable(i: &Result<Inspection, Error>) -> bool {
+    i.as_ref()
+        .is_ok_and(|x| x.writable_format && (x.schema_version, x.writer_floor) == (SCHEMA, FLOOR))
+}
+
+/// Replace all four marker versions and recompute `completion`, so the marker
+/// proof holds and only the version decision can refuse it.
+fn resigned_versions(v: [u32; 4]) -> impl FnOnce(&str) -> String {
+    edit(move |m| {
+        for (k, x) in MARKER_VERSIONS.iter().zip(v) {
+            m.insert((*k).to_owned(), json!(x));
+        }
+        let c = marker_proof(m);
+        m.insert("completion".into(), json!(c));
+    })
+}
+
+/// SQLite header field "user version": 4 bytes big-endian at offset 60.
+fn header_user_version(db: &[u8]) -> u32 {
+    u32::from_be_bytes(db[60..64].try_into().unwrap())
+}
+
+/// Exact v2 strict table set: the twelve WP04 tables plus three Call tables.
+const REQUIRED_TABLES: [&str; 15] = [
+    "call_receipts",
+    "call_refs",
+    "call_sources",
+    "domain",
+    "event_causes",
+    "events",
+    "object_refs",
+    "principals",
+    "read_grants",
+    "receipts",
+    "source_dependencies",
+    "sources",
+    "stream_grants",
+    "withdraw_grants",
+    "withdraw_receipts",
+];
+const CALL_TABLES: [&str; 3] = ["call_receipts", "call_refs", "call_sources"];
+
+fn table_set(names: &[&str]) -> std::collections::BTreeSet<String> {
+    names.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// Strict tables of a closed domain, read through a read-only, query-only,
+/// no-follow connection. Only the verified test-owned workspace is resolved.
+fn strict_tables(n: &str, ws: &Path, dir: &Path) -> std::collections::BTreeSet<String> {
+    use std::os::unix::fs::MetadataExt;
+    let name = dir
+        .file_name()
+        .unwrap_or_else(|| panic!("{n}: domain dir missing name: {}", dir.display()));
+    assert_eq!(
+        dir.parent(),
+        Some(ws),
+        "{n}: domain dir {} must be direct child of workspace {}",
+        dir.display(),
+        ws.display()
+    );
+    let ws_meta = fs::symlink_metadata(ws)
+        .unwrap_or_else(|e| panic!("{n}: stat workspace {}: {e}", ws.display()));
+    assert!(
+        !ws_meta.file_type().is_symlink() && ws_meta.is_dir(),
+        "{n}: workspace {} must be a real directory (not a symlink)",
+        ws.display()
+    );
+    // Resolve only the verified test-owned workspace ancestor so macOS
+    // system aliases such as /var -> /private/var do not trigger
+    // SQLITE_OPEN_NOFOLLOW; the final domain dir and DB file are not
+    // canonicalized and remain strictly checked against symlinks.
+    let phys_ws = fs::canonicalize(ws)
+        .unwrap_or_else(|e| panic!("{n}: canonicalize workspace {}: {e}", ws.display()));
+    let phys_ws_meta = fs::symlink_metadata(&phys_ws)
+        .unwrap_or_else(|e| panic!("{n}: stat physical workspace {}: {e}", phys_ws.display()));
+    assert!(
+        !phys_ws_meta.file_type().is_symlink()
+            && phys_ws_meta.is_dir()
+            && (phys_ws_meta.dev(), phys_ws_meta.ino()) == (ws_meta.dev(), ws_meta.ino()),
+        "{n}: physical workspace {} mismatch with {}",
+        phys_ws.display(),
+        ws.display()
+    );
+    let phys_dir = phys_ws.join(name);
+    let dir_meta = fs::symlink_metadata(&phys_dir)
+        .unwrap_or_else(|e| panic!("{n}: stat domain dir {}: {e}", phys_dir.display()));
+    assert!(
+        !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
+        "{n}: domain dir {} must be a real directory (not a symlink)",
+        phys_dir.display()
+    );
+    let phys_db = phys_dir.join(DB);
+    let db_meta = fs::symlink_metadata(&phys_db)
+        .unwrap_or_else(|e| panic!("{n}: stat db {}: {e}", phys_db.display()));
+    assert!(
+        !db_meta.file_type().is_symlink() && db_meta.is_file(),
+        "{n}: database {} must be a regular file (not a symlink)",
+        phys_db.display()
+    );
+    let ro = rusqlite::Connection::open_with_flags(
+        &phys_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .unwrap_or_else(|e| panic!("{n}: readonly sqlite open {}: {e}", phys_db.display()));
+    ro.pragma_update(None, "trusted_schema", false).unwrap();
+    ro.pragma_update(None, "query_only", true).unwrap();
+    let mut stmt = ro
+        .prepare(
+            "SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND strict ORDER BY name",
+        )
+        .unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()
+        .unwrap()
+}
+
+/// E15: on a closed, cleanly checkpointed copy publish a re-signed marker
+/// with `marker` versions and/or a database header with user_version `uv`.
+/// Inspection must satisfy `inspect`; open and initialization refuse without
+/// converting, creating tables or writing; the originals then reopen to the
+/// same receipt and Σ.
+fn version_refused(
+    n: &str,
+    marker: Option<[u32; 4]>,
+    uv: Option<u32>,
+    inspect: impl FnOnce(&Result<Inspection, Error>) -> bool,
+) {
+    let (fx, r, s) = closed_committed();
+    assert!(
+        !fx.path("core.sqlite3-wal").exists(),
+        "{n}: WAL left after clean close"
+    );
+    let orig_active = fs::read(fx.path(ACTIVE)).unwrap();
+    let orig_db = fs::read(fx.path(DB)).unwrap();
+    assert_eq!(
+        header_user_version(&orig_db),
+        USER_VERSION,
+        "{n}: control user_version"
+    );
+    assert!(
+        marker_writable(&Store::inspect(&fx.dir)),
+        "{n}: control inspection"
+    );
+    if let Some(v) = marker {
+        assert_ne!(v, V2, "{n}: a counterexample must differ from V2");
+        let raw = resigned_versions(v)(std::str::from_utf8(&orig_active).unwrap());
+        rewrite(&fx.path(ACTIVE), raw.as_bytes());
+    }
+    if let Some(v) = uv {
+        assert_ne!(
+            v, USER_VERSION,
+            "{n}: a counterexample must differ from user_version"
+        );
+        let mut db = orig_db.clone();
+        db[60..64].copy_from_slice(&v.to_be_bytes());
+        rewrite(&fx.path(DB), &db);
+    }
+    let before = snapshot(&fx);
+    let i = Store::inspect(&fx.dir);
+    assert!(inspect(&i), "{n}: unexpected inspection {i:?}");
+    assert_eq!(snapshot(&fx), before, "{n}: inspection wrote to the domain");
+    refused(n, &fx);
+    if let Some(v) = uv {
+        let now = header_user_version(&fs::read(fx.path(DB)).unwrap());
+        assert_eq!(now, v, "{n}: user_version converted");
+    }
+    rewrite(&fx.path(ACTIVE), &orig_active);
+    rewrite(&fx.path(DB), &orig_db);
+    reopen_same(n, &fx, &r, &s);
+}
+
 /// Open and initialization both refuse, writing nothing.
 fn refused(n: &str, fx: &Fx) {
     let before = snapshot(fx);
@@ -844,7 +1049,8 @@ fn refused(n: &str, fx: &Fx) {
     assert_eq!(snapshot(fx), before, "{n}: refusal wrote to the domain");
 }
 
-/// A pointer edit that must still open: inspection is writable at 1/1.
+/// A pointer edit that must still open: inspection is writable at the v2
+/// schema and floor.
 fn pointer_ok(n: &str, change: impl FnOnce(&str) -> String) {
     let (fx, r, s) = closed_committed();
     let raw = fs::read_to_string(fx.path(ACTIVE)).unwrap();
@@ -852,7 +1058,7 @@ fn pointer_ok(n: &str, change: impl FnOnce(&str) -> String) {
     let i = Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("{n}: inspect {e:?}"));
     assert_eq!(
         (i.writable_format, i.schema_version, i.writer_floor),
-        (true, 1, 1),
+        (true, SCHEMA, FLOOR),
         "{n}: inspection"
     );
     reopen_same(n, &fx, &r, &s);
@@ -925,37 +1131,44 @@ row! {
         |n| pointer_refused(n, set("checkpoint_version", json!("x")), undecodable);
     t01_10_format_floor_a04_open_writer_floor_unknown_none_c_normal_wp04 =>
         |n| pointer_refused(n, set("writer_floor", json!("x")), undecodable);
+    // WP05: incompatible means `supported + 1` for each field alone.
     t01_10_format_floor_a04_open_schema_incompatible_none_c_normal_wp04 =>
-        |n| pointer_refused(n, set("schema_version", json!(2)), decoded(2, 1));
+        |n| pointer_refused(n, set("schema_version", json!(SCHEMA + 1)), decoded(SCHEMA + 1, FLOOR));
     t01_10_format_floor_a04_open_object_incompatible_none_c_normal_wp04 =>
-        |n| pointer_refused(n, set("object_version", json!(2)), read_only);
+        |n| pointer_refused(n, set("object_version", json!(OBJECT + 1)), read_only);
     t01_10_format_floor_a04_open_checkpoint_incompatible_none_c_normal_wp04 =>
-        |n| pointer_refused(n, set("checkpoint_version", json!(2)), read_only);
+        |n| pointer_refused(n, set("checkpoint_version", json!(CHECKPOINT + 1)), read_only);
     t01_10_format_floor_a04_open_writer_floor_above_none_c_normal_wp04 => |n| {
         let (fx, r, s) = closed_committed();
         let orig = fs::read(fx.path(ACTIVE)).unwrap();
         fs::remove_file(fx.path("writer.lock")).unwrap();
-        rewrite(&fx.path(ACTIVE), set("writer_floor", json!(2))(std::str::from_utf8(&orig).unwrap()).as_bytes());
+        rewrite(&fx.path(ACTIVE), set("writer_floor", json!(FLOOR + 1))(std::str::from_utf8(&orig).unwrap()).as_bytes());
         let i = Store::inspect(&fx.dir);
-        assert!(decoded(1, 2)(&i), "{n}: unexpected inspection {i:?}");
+        assert!(decoded(SCHEMA, FLOOR + 1)(&i), "{n}: unexpected inspection {i:?}");
         refused(n, &fx);
         assert!(!fx.path("writer.lock").exists(), "{n}: incompatible pointer created writer.lock");
         rewrite(&fx.path(ACTIVE), &orig);
         reopen_same(n, &fx, &r, &s);
     };
     t01_10_format_floor_a04_open_writer_floor_equal_none_c_normal_wp04 =>
-        |n| pointer_ok(n, set("writer_floor", json!(1)));
-    // Writer version is 1; Marker::read rejects floor=0 as invalid, so no legal
-    // floor below 1 is reachable in WP04. Record the gap honestly while verifying 0 is rejected.
+        |n| pointer_ok(n, set("writer_floor", json!(FLOOR)));
+    // WP05: the v2 writer makes floor 1 a legal, decodable value. Re-signed so
+    // only the version decision can refuse (see FLOOR_BELOW_WRITABLE). Floor 0
+    // stays invalid and undecodable.
     t01_10_format_floor_a04_open_writer_floor_below_none_c_normal_wp04 => |n| {
+        let below = [SCHEMA, FLOOR - 1, OBJECT, CHECKPOINT];
+        if FLOOR_BELOW_WRITABLE {
+            pointer_ok(n, resigned_versions(below));
+        } else {
+            version_refused(n, Some(below), None, decoded(SCHEMA, FLOOR - 1));
+        }
         pointer_refused(n, set("writer_floor", json!(0)), undecodable);
-        emit_fx(n, "gap", json!({ "status": "NOT_REACHABLE", "reason": "writer version 1 has no legal floor below 1; floor=0 is invalid" }));
     };
 
     t01_10_format_floor_a05_open_diagnostics_supported_none_c_normal_wp04 =>
-        |n| pointer_refused(n, set("writer_floor", json!(2)), decoded(1, 2));
+        |n| pointer_refused(n, set("writer_floor", json!(FLOOR + 1)), decoded(SCHEMA, FLOOR + 1));
     t01_10_format_floor_a05_open_diagnostics_unsupported_none_c_normal_wp04 =>
-        |n| pointer_refused(n, |_| "writer_floor=2\n".to_owned(), undecodable);
+        |n| pointer_refused(n, |_| format!("writer_floor={}\n", FLOOR + 1), undecodable);
 
     t01_10_format_floor_a06_open_validated_none_c_normal_wp04 => |n| {
         let (fx, r, s) = closed_committed();
@@ -983,7 +1196,7 @@ row! {
         })(std::str::from_utf8(&orig).unwrap());
         rewrite(&fx.path(ACTIVE), signed.as_bytes());
         let i = Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("{n}: valid pointer inspect {e:?}"));
-        assert_eq!((i.writable_format, i.schema_version, i.writer_floor), (true, 1, 1), "{n}: pointer itself valid");
+        assert_eq!((i.writable_format, i.schema_version, i.writer_floor), (true, SCHEMA, FLOOR), "{n}: pointer itself valid");
         refused(n, &fx);
         rewrite(&fx.path(ACTIVE), &orig);
         reopen_same(n, &fx, &r, &s);
@@ -1003,7 +1216,7 @@ row! {
         })(std::str::from_utf8(&orig).unwrap());
         rewrite(&fx.path(ACTIVE), signed.as_bytes());
         let i = Store::inspect(&fx.dir).unwrap_or_else(|e| panic!("{n}: valid pointer inspect {e:?}"));
-        assert_eq!((i.writable_format, i.schema_version, i.writer_floor), (true, 1, 1), "{n}: pointer itself valid");
+        assert_eq!((i.writable_format, i.schema_version, i.writer_floor), (true, SCHEMA, FLOOR), "{n}: pointer itself valid");
         refused(n, &fx);
         rewrite(&fx.path(ACTIVE), &orig);
         reopen_same(n, &fx, &r, &s);
@@ -1062,89 +1275,8 @@ row! {
     // `backup::validate` reaches `missing_required_table` (after integrity, FK,
     // identity, event heads, and receipt checks pass) and returns Error::Domain.
     t01_10_format_floor_a06_open_missing_key_table_none_c_normal_wp04 => |n| {
-        let read_strict_tables = |ws: &Path, dir: &Path| -> std::collections::BTreeSet<String> {
-            use std::os::unix::fs::MetadataExt;
-            let name = dir
-                .file_name()
-                .unwrap_or_else(|| panic!("{n}: domain dir missing name: {}", dir.display()));
-            assert_eq!(
-                dir.parent(),
-                Some(ws),
-                "{n}: domain dir {} must be direct child of workspace {}",
-                dir.display(),
-                ws.display()
-            );
-            let ws_meta = fs::symlink_metadata(ws)
-                .unwrap_or_else(|e| panic!("{n}: stat workspace {}: {e}", ws.display()));
-            assert!(
-                !ws_meta.file_type().is_symlink() && ws_meta.is_dir(),
-                "{n}: workspace {} must be a real directory (not a symlink)",
-                ws.display()
-            );
-            // Resolve only the verified test-owned workspace ancestor so macOS
-            // system aliases such as /var -> /private/var do not trigger
-            // SQLITE_OPEN_NOFOLLOW; the final domain dir and DB file are not
-            // canonicalized and remain strictly checked against symlinks.
-            let phys_ws = fs::canonicalize(ws)
-                .unwrap_or_else(|e| panic!("{n}: canonicalize workspace {}: {e}", ws.display()));
-            let phys_ws_meta = fs::symlink_metadata(&phys_ws)
-                .unwrap_or_else(|e| panic!("{n}: stat physical workspace {}: {e}", phys_ws.display()));
-            assert!(
-                !phys_ws_meta.file_type().is_symlink()
-                    && phys_ws_meta.is_dir()
-                    && (phys_ws_meta.dev(), phys_ws_meta.ino()) == (ws_meta.dev(), ws_meta.ino()),
-                "{n}: physical workspace {} mismatch with {}",
-                phys_ws.display(),
-                ws.display()
-            );
-            let phys_dir = phys_ws.join(name);
-            let dir_meta = fs::symlink_metadata(&phys_dir)
-                .unwrap_or_else(|e| panic!("{n}: stat domain dir {}: {e}", phys_dir.display()));
-            assert!(
-                !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
-                "{n}: domain dir {} must be a real directory (not a symlink)",
-                phys_dir.display()
-            );
-            let phys_db = phys_dir.join(DB);
-            let db_meta = fs::symlink_metadata(&phys_db)
-                .unwrap_or_else(|e| panic!("{n}: stat db {}: {e}", phys_db.display()));
-            assert!(
-                !db_meta.file_type().is_symlink() && db_meta.is_file(),
-                "{n}: database {} must be a regular file (not a symlink)",
-                phys_db.display()
-            );
-            let ro = rusqlite::Connection::open_with_flags(
-                &phys_db,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .unwrap_or_else(|e| panic!("{n}: readonly sqlite open {}: {e}", phys_db.display()));
-            ro.pragma_update(None, "trusted_schema", false).unwrap();
-            ro.pragma_update(None, "query_only", true).unwrap();
-            let mut stmt = ro
-                .prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND strict ORDER BY name")
-                .unwrap();
-            stmt.query_map([], |r| r.get::<_, String>(0))
-                .unwrap()
-                .collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()
-                .unwrap()
-        };
-        let expected_required: std::collections::BTreeSet<String> = [
-            "domain",
-            "event_causes",
-            "events",
-            "object_refs",
-            "principals",
-            "read_grants",
-            "receipts",
-            "source_dependencies",
-            "sources",
-            "stream_grants",
-            "withdraw_grants",
-            "withdraw_receipts",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+        let read_strict_tables = |ws: &Path, dir: &Path| strict_tables(n, ws, dir);
+        let expected_required = table_set(&REQUIRED_TABLES);
 
         // Healthy equivalent empty control domain.
         let (ctrl_fx, ctrl_store) = Fx::new();
@@ -1157,7 +1289,7 @@ row! {
         );
         drop(ctrl_store);
         let ctrl_tables = read_strict_tables(ctrl_fx.ws.path(), &ctrl_fx.dir);
-        assert_eq!(ctrl_tables.len(), 12, "{n}: control strict table count: {ctrl_tables:?}");
+        assert_eq!(ctrl_tables.len(), 15, "{n}: control strict table count: {ctrl_tables:?}");
         assert_eq!(ctrl_tables, expected_required, "{n}: control strict table set");
         let ctrl_diag = inspect_start(&ctrl_fx.dir, StartMode::Reopen);
         assert!(
@@ -1184,7 +1316,7 @@ row! {
         let bad_tables = read_strict_tables(bad_ws.path(), &bad_dir);
         let missing_tables: Vec<String> = ctrl_tables.difference(&bad_tables).cloned().collect();
         let extra_tables: Vec<String> = bad_tables.difference(&ctrl_tables).cloned().collect();
-        assert_eq!(bad_tables.len(), 11, "{n}: faulted strict table count: {bad_tables:?}");
+        assert_eq!(bad_tables.len(), 14, "{n}: faulted strict table count: {bad_tables:?}");
         assert_eq!(missing_tables, vec!["stream_grants".to_owned()], "{n}: faulted missing table diff");
         assert!(extra_tables.is_empty(), "{n}: unexpected extra strict tables: {extra_tables:?}");
 
@@ -1195,10 +1327,10 @@ row! {
         let bad_takeover_id = active_meta["takeover_id"].as_str().unwrap().to_owned();
         let bad_profile = active_meta["profile"].as_str().unwrap().to_owned();
         assert_eq!(bad_profile, "normal", "{n}: faulted domain profile");
-        assert_eq!(active_meta["schema_version"], json!(1), "{n}: schema_version");
-        assert_eq!(active_meta["writer_floor"], json!(1), "{n}: writer_floor");
-        assert_eq!(active_meta["object_version"], json!(1), "{n}: object_version");
-        assert_eq!(active_meta["checkpoint_version"], json!(1), "{n}: checkpoint_version");
+        assert_eq!(active_meta["schema_version"], json!(SCHEMA), "{n}: schema_version");
+        assert_eq!(active_meta["writer_floor"], json!(FLOOR), "{n}: writer_floor");
+        assert_eq!(active_meta["object_version"], json!(OBJECT), "{n}: object_version");
+        assert_eq!(active_meta["checkpoint_version"], json!(CHECKPOINT), "{n}: checkpoint_version");
         assert!(
             active_meta.get("completion").and_then(Value::as_str).is_some_and(|c| !c.is_empty()),
             "{n}: active completion proof"
@@ -1208,7 +1340,7 @@ row! {
         let ptr_i = Store::inspect(&bad_dir).unwrap_or_else(|e| panic!("{n}: faulted inspect {e:?}"));
         assert_eq!(
             (ptr_i.writable_format, ptr_i.schema_version, ptr_i.writer_floor),
-            (true, 1, 1),
+            (true, SCHEMA, FLOOR),
             "{n}: active pointer valid on faulted domain"
         );
         let diag = inspect_start(&bad_dir, StartMode::Reopen);
@@ -1325,7 +1457,7 @@ row! {
                 "schema_version": active_meta["schema_version"],
                 "writer_floor": active_meta["writer_floor"],
                 "earlier_checks_passed": [
-                    "user_version=1",
+                    format!("user_version={USER_VERSION}"),
                     "integrity_check=ok",
                     "foreign_key_check=empty",
                     "identity_match",
@@ -1355,6 +1487,121 @@ fn marker_proof(m: &Map<String, Value>) -> String {
     ))
     .unwrap();
     sha(&bytes)
+}
+
+// ------------------------------------------ WP05 E15 storage v2 boundaries
+
+row! {
+    // supported + 1, one field at a time with a valid marker proof:
+    // (schema, floor, object, checkpoint, user_version) = (3, 3, 2, 3, 3).
+    t01_10_format_floor_e15_open_schema_plus_one_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([SCHEMA + 1, FLOOR, OBJECT, CHECKPOINT]), None, decoded(SCHEMA + 1, FLOOR));
+    t01_10_format_floor_e15_open_writer_floor_plus_one_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([SCHEMA, FLOOR + 1, OBJECT, CHECKPOINT]), None, decoded(SCHEMA, FLOOR + 1));
+    t01_10_format_floor_e15_open_object_plus_one_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([SCHEMA, FLOOR, OBJECT + 1, CHECKPOINT]), None, decoded(SCHEMA, FLOOR));
+    t01_10_format_floor_e15_open_checkpoint_plus_one_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([SCHEMA, FLOOR, OBJECT, CHECKPOINT + 1]), None, decoded(SCHEMA, FLOOR));
+    // The marker is untouched, so inspection stays positive (format only);
+    // the shared open validation must refuse the database itself.
+    t01_10_format_floor_e15_open_user_version_plus_one_none_c_normal_wp05 =>
+        |n| version_refused(n, None, Some(USER_VERSION + 1), marker_writable);
+
+    // Mixed v1/v2 combinations. Never writable, never converted.
+    t01_10_format_floor_e15_open_mixed_schema_v1_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([1, FLOOR, OBJECT, CHECKPOINT]), None, decoded(1, FLOOR));
+    t01_10_format_floor_e15_open_mixed_checkpoint_v1_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([SCHEMA, FLOOR, OBJECT, 1]), None, decoded(SCHEMA, FLOOR));
+    t01_10_format_floor_e15_open_mixed_v2_marker_v1_db_none_c_normal_wp05 =>
+        |n| version_refused(n, None, Some(1), marker_writable);
+    t01_10_format_floor_e15_open_mixed_v1_marker_v2_db_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([1, 1, 1, 1]), None, decoded(1, 1));
+    // A v1 marker and v1 header on a v2 table set. Only `Store::inspect` may
+    // decode it; open and create refuse. This is a synthesized sample, not a
+    // domain written by the WP04 binary.
+    t01_10_format_floor_e15_open_v1_marker_and_db_none_c_normal_wp05 =>
+        |n| version_refused(n, Some([1, 1, 1, 1]), Some(1), decoded(1, 1));
+
+    // Product-owned fault `omit_call_tables` installs a fresh domain without
+    // the three Call tables. Marker and user_version stay v2, so only the
+    // required-table check can refuse. Cold open never creates the tables.
+    t01_10_format_floor_e15_open_missing_call_tables_none_c_normal_wp05 => |n| {
+        let required = table_set(&REQUIRED_TABLES);
+        let without_call: std::collections::BTreeSet<String> =
+            required.difference(&table_set(&CALL_TABLES)).cloned().collect();
+        assert_eq!(without_call.len(), 12, "{n}: WP04 table set");
+
+        // Healthy control: exact v2 table set, reopens without the stage.
+        let (ctrl_fx, ctrl_store) = Fx::new();
+        let ctrl_s = ctrl_store.status().unwrap();
+        drop(ctrl_store);
+        assert_eq!(strict_tables(n, ctrl_fx.ws.path(), &ctrl_fx.dir), required, "{n}: control tables");
+        let ctrl_tr = trace();
+        let ctrl_reopen = ctrl_fx.open();
+        assert!(!take(&ctrl_tr).iter().any(|s| s == "missing_required_table"), "{n}: control stage");
+        assert_eq!(ctrl_reopen.status().unwrap(), ctrl_s, "{n}: control cold reopen");
+        drop(ctrl_reopen);
+
+        // Faulted fresh domain. No business operation runs on it.
+        let bad_ws = workspace();
+        let bad_dir = bad_ws.path().join("d");
+        probe::fail_next("omit_call_tables");
+        let (bad_store, _bad_creds) = Store::create(&bad_dir).expect("faulted create");
+        drop(bad_store);
+        // Product clean-close evidence first, before any test-side audit. A
+        // read-only SQLite connection on a WAL-mode file creates an empty
+        // -wal/-shm pair it cannot remove, so the audit must come after.
+        let wal = bad_dir.join("core.sqlite3-wal");
+        assert!(!wal.exists(), "{n}: WAL left after clean close");
+        let db = fs::read(bad_dir.join(DB)).unwrap();
+        assert_eq!(header_user_version(&db), USER_VERSION, "{n}: faulted user_version");
+        let digests = || (sha_file(&bad_dir.join(ACTIVE)), sha_file(&bad_dir.join(DB)));
+        let before = digests();
+        let i = Store::inspect(&bad_dir).unwrap_or_else(|e| panic!("{n}: inspect {e:?}"));
+        assert!(marker_writable(&Ok(i)), "{n}: v2 marker on faulted domain");
+        let bad_tables = strict_tables(n, bad_ws.path(), &bad_dir);
+        assert_eq!(bad_tables, without_call, "{n}: exactly the Call tables are missing");
+        // The read-only audit wrote no frame and did not touch the originals.
+        let wal_len = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0, "{n}: read-only audit wrote WAL frames");
+        assert_eq!(digests(), before, "{n}: read-only audit changed the domain");
+
+        for attempt in ["first", "retry"] {
+            let tr = trace();
+            assert_eq!(Store::open(&bad_dir).err(), Some(Error::Domain), "{n}: {attempt} open");
+            let sites = take(&tr);
+            assert!(
+                sites.iter().any(|s| s == "missing_required_table"),
+                "{n}: {attempt}: missing_required_table not observed in {sites:?}"
+            );
+            assert_eq!(Store::create(&bad_dir).err(), Some(Error::Domain), "{n}: {attempt} create");
+            assert_eq!(digests(), before, "{n}: {attempt}: refusal mutated the domain");
+            let wal_len = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+            assert_eq!(wal_len, 0, "{n}: {attempt}: refusal wrote WAL frames");
+            assert_eq!(strict_tables(n, bad_ws.path(), &bad_dir), without_call, "{n}: {attempt}: tables created");
+        }
+
+        // Unrelated healthy domain progresses.
+        let (other_fx, other_store) = Fx::new();
+        let other_s0 = other_store.status().unwrap();
+        let other_p = other_fx.p(&other_store);
+        let other_r = other_p.append(C_U, u(), None).unwrap();
+        assert_eq!(deltas(&other_s0, &other_store.status().unwrap()), ONE_TEXT, "{n}: unrelated delta");
+        readback_u(n, &other_p, &other_r.source_id);
+
+        emit_fx(n, "e15_missing_call_tables", json!({
+            "fault": "omit_call_tables",
+            "missing_tables": CALL_TABLES,
+            "faulted_strict_table_count": bad_tables.len(),
+            "marker_writable": true,
+            "user_version": USER_VERSION,
+            "open_error": "Domain",
+            "rejection_stage": "missing_required_table",
+            "tables_created_on_refusal": false,
+            "unrelated_domain_progress": true,
+            "recovery": "UNVERIFIED_NO_LAWFUL_RESTORE",
+        }));
+    };
 }
 
 fn wal_checksum_le(mut a: u32, mut b: u32, data: &[u8]) -> (u32, u32) {

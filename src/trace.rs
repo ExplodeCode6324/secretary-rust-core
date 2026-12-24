@@ -2,9 +2,11 @@
 //! never waits for disk, a reader or a diagnostics query. Nothing on this
 //! channel is authoritative for the underlying commands or access policy.
 mod codec;
+mod output;
 mod view;
 mod volume;
 pub use codec::*;
+pub use output::*;
 pub use view::*;
 pub use volume::*;
 
@@ -156,10 +158,56 @@ pub fn safe_metadata(slot: &str, value: &str) -> Option<String> {
 
 fn module(operation: &str) -> &'static str {
     match operation {
+        "call_prepare" | "call_begin" | "call_finish" | "call_snapshot" | "call_output"
+        | "call_reconcile" | "call_renew" | "call_control" | "call_meter" | "call_probe"
+        | "call_status" => "call",
+        "provider" => "provider",
         "issue_withdrawer" | "set_read" | "set_withdraw" | "set_stream" => "grant",
         "lifecycle" | "append" | "receipt" | "read" | "attachment" | "recover" => "store",
         _ => "log",
     }
+}
+
+// No provider-supplied strings, original references, hidden data or wire
+// payloads. Unknown usage is distinct from known zero even after a reopen.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CallFailure {
+    RateLimited,
+    Authentication,
+    Capacity,
+    Refused,
+    Uncertain,
+}
+
+impl CallFailure {
+    fn label(self) -> &'static str {
+        match self {
+            Self::RateLimited => "rate_limited",
+            Self::Authentication => "authentication",
+            Self::Capacity => "capacity",
+            Self::Refused => "refused",
+            Self::Uncertain => "uncertain",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallFacts {
+    state: crate::call::CallState,
+    request: Option<String>,
+    attempt: Option<String>,
+    attempts: Option<u32>,
+    debits: Option<u64>,
+    stop: Option<crate::call::Stop>,
+    usage: Option<crate::call::Usage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer: Option<crate::call::TransferFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_failure: Option<CallFailure>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -206,6 +254,19 @@ pub(crate) struct Event {
     tx_seq: Option<u64>,
     event_seq: Option<u64>,
     decision: Option<Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<CallFacts>,
+    // Producer ordinal, distinct from the sequence assigned after dequeue.
+    // The end marker is issued only with a complete source check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_step: Option<u64>,
+    // Private reference only, never an item body or an observation grant.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "output::reference"
+    )]
+    output: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -333,10 +394,20 @@ impl Sender {
     }
 }
 
+struct CallHistory {
+    request: String,
+    parent: Option<String>,
+    first_failure: Option<CallFailure>,
+}
+
 struct Context {
     sender: Sender,
     base: Event,
     start: Instant,
+    sources_checked: bool,
+    // Read from the verified request's own receipts. A replacement request
+    // may have different dependencies and must not inherit this disclosure.
+    history: Option<CallHistory>,
 }
 thread_local! {
     static CONTEXT: RefCell<Vec<Context>> = const { RefCell::new(Vec::new()) };
@@ -367,6 +438,10 @@ impl Drop for Scope {
 }
 impl Context {
     fn emit(&mut self, stage: &'static str) {
+        if self.base.fixture && matches!(self.base.module.as_str(), "call" | "provider") {
+            self.base.call_step = (stage != "end" || self.sources_checked)
+                .then(|| self.base.call_step.unwrap_or(0).saturating_add(1));
+        }
         let decision = Decision::at(stage, &self.base);
         self.base.stage = stage.into();
         if let Some(d) = &decision {
@@ -437,6 +512,69 @@ pub(crate) fn actor(principal: &str) {
     update(|ctx| {
         if ctx.base.fixture {
             ctx.base.subject = Some(digest(principal.as_bytes()))
+        }
+    });
+}
+pub(crate) fn call_state(snapshot: &crate::call::Snapshot) {
+    update(|ctx| {
+        let history = ctx
+            .history
+            .as_ref()
+            .filter(|h| h.request == snapshot.request_id);
+        ctx.base.call = Some(CallFacts {
+            state: snapshot.state,
+            request: Some(digest(snapshot.request_id.as_bytes())),
+            attempt: snapshot
+                .current_attempt
+                .as_ref()
+                .map(|s| digest(s.as_bytes())),
+            attempts: Some(snapshot.attempts),
+            debits: Some(snapshot.debits),
+            stop: snapshot.saved.as_ref().map(|s| s.stop),
+            usage: snapshot.saved.as_ref().map(|s| s.usage.clone()),
+            transfer: None,
+            retry_parent: history.and_then(|h| h.parent.clone()),
+            first_failure: history.and_then(|h| h.first_failure),
+        });
+    });
+}
+pub(crate) fn call_sources_checked(checked: bool) {
+    update(|ctx| ctx.sources_checked = checked);
+}
+
+pub(crate) fn call_history(
+    request: &str,
+    parent: Option<&str>,
+    first_failure: Option<CallFailure>,
+) {
+    update(|ctx| {
+        if ctx.base.fixture {
+            ctx.history = Some(CallHistory {
+                request: request.to_owned(),
+                parent: parent.map(|id| digest(id.as_bytes())),
+                first_failure,
+            });
+        }
+    });
+}
+
+// Attach transport facts only to the actual local delivery. A replay, lookup,
+// or a marker for a different attempt cannot manufacture an observed send.
+pub(crate) fn call_finish(
+    snapshot: &crate::call::Snapshot,
+    transmission: &crate::call::Transmission,
+) {
+    call_state(snapshot);
+    update(|ctx| {
+        if ctx.base.fixture
+            && let Some(facts) = &mut ctx.base.call
+            && snapshot
+                .current_attempt
+                .as_deref()
+                .is_none_or(|id| id == transmission.attempt_id())
+        {
+            facts.attempt = Some(digest(transmission.attempt_id().as_bytes()));
+            facts.transfer = transmission.facts();
         }
     });
 }
@@ -535,6 +673,7 @@ pub struct Trace {
     security: RefCell<Security>,
     attempts: RefCell<HashMap<String, (u64, String)>>,
     views: RefCell<HashMap<String, view::View>>,
+    outputs: RefCell<HashMap<String, output::Capture>>,
     #[cfg(test)]
     proof_hook: RefCell<Option<ProofHook>>,
     root: PathBuf,
@@ -572,6 +711,7 @@ impl Trace {
             security: RefCell::default(),
             attempts: RefCell::default(),
             views: RefCell::default(),
+            outputs: RefCell::default(),
             #[cfg(test)]
             proof_hook: RefCell::default(),
             root,
@@ -731,6 +871,9 @@ impl Trace {
             tx_seq: None,
             event_seq: None,
             decision: None,
+            call: None,
+            call_step: None,
+            output: None,
         }
     }
     pub(crate) fn operation(
@@ -746,6 +889,8 @@ impl Trace {
                 sender: self.sender.clone(),
                 base,
                 start: Instant::now(),
+                sources_checked: false,
+                history: None,
             };
             ctx.emit("start");
             stack.push(ctx);

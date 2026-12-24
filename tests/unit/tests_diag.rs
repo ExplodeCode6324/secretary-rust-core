@@ -284,7 +284,11 @@ fn t13_05_wal_progress_b30_status_format_none_c_normal_wp04() {
     let (dom, _s0) = Domain::new();
     let orig = fs::read(dom.path("active")).unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&orig).unwrap();
-    v["writer_floor"] = serde_json::json!(2);
+    // WP05: the v2 writer floor is 2, so `supported + 1` keeps this a real
+    // incompatible format instead of the writable value.
+    let floor = v["writer_floor"].as_u64().unwrap();
+    assert_eq!(floor, 2, "{V}: v2 writer_floor control");
+    v["writer_floor"] = serde_json::json!(floor + 1);
     rewrite_keep_mode(&dom.path("active"), &serde_json::to_vec(&v).unwrap());
     let pre = inspect_start(&dom.dir, StartMode::Reopen);
     assert!(

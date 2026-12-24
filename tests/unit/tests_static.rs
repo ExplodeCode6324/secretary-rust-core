@@ -4,6 +4,22 @@
 //! leaks in inner layers, private ChangeSet construction, and absence of client or
 //! adapter write connections directly against the crate source tree and Cargo.toml.
 //! No new dependencies; pure static inspection plus type-boundary assertions.
+//!
+//! WP05 (#14) extends the same seven entries without new names:
+//! - network HTTP/TLS only in `src/call/transport.rs`; the manifest admits exactly one
+//!   network dependency, `ureq` 3.6 with default features off and only its `rustls`
+//!   feature (no direct rustls/crypto-provider dependency); `Cargo.lock` resolves one
+//!   ureq 3.6.x and one rustls 0.23.x, confines the TLS stack and its crypto providers
+//!   to the ureq → rustls edges, and carries no other HTTP/TLS stack, native or
+//!   platform trust store, or high-level model SDK;
+//! - SQL only in the storage adapters plus `src/sqlite/call.rs`, which must reuse the
+//!   store's connection rather than open its own;
+//! - the Call core (`src/call.rs`, `call/{host,provider,transport}.rs`) stays free of
+//!   SQL; `SendPermit`, `Dispatch` and `Transmission` cannot be cloned or serialized,
+//!   `transport`/`host` stay private and the only production endpoint is `OpenCode`.
+//!
+//! Every scanner is a pure function over `(path, text)` pairs and is first run against
+//! a legal sample and single-factor negative controls before the real tree.
 
 use crate::types::Error;
 use crate::{Handle, Store};
@@ -51,6 +67,52 @@ fn strip_comments_and_strings(src: &str) -> String {
             }
             out.push(' ');
             continue;
+        }
+        // Quote character literals (`'"'`, `'\"'`) must not open a string, otherwise
+        // the following code would be hidden from the scanners.
+        if bytes[i] == b'\'' && i + 2 < len && bytes[i + 1] == b'"' && bytes[i + 2] == b'\'' {
+            out.push_str("' '");
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'\''
+            && i + 3 < len
+            && bytes[i + 1] == b'\\'
+            && bytes[i + 2] == b'"'
+            && bytes[i + 3] == b'\''
+        {
+            out.push_str("' '");
+            i += 4;
+            continue;
+        }
+        // Raw strings (`r"…"`, `r#"…"#`, `br#"…"#`) may contain unescaped quotes.
+        if bytes[i] == b'r' {
+            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            let prev_ok = i == 0
+                || !ident(bytes[i - 1])
+                || (bytes[i - 1] == b'b' && (i < 2 || !ident(bytes[i - 2])));
+            let mut j = i + 1;
+            while j < len && bytes[j] == b'#' {
+                j += 1;
+            }
+            let hashes = j - i - 1;
+            if prev_ok && j < len && bytes[j] == b'"' {
+                let mut k = j + 1;
+                let mut end = len;
+                while k < len {
+                    if bytes[k] == b'"'
+                        && k + hashes < len
+                        && bytes[k + 1..k + 1 + hashes].iter().all(|&b| b == b'#')
+                    {
+                        end = k + 1 + hashes;
+                        break;
+                    }
+                    k += 1;
+                }
+                out.push_str("\"\"");
+                i = end;
+                continue;
+            }
         }
         if bytes[i] == b'"' {
             i += 1;
@@ -109,6 +171,14 @@ fn find_forbidden<'a>(code: &str, patterns: &[&'a str]) -> Vec<&'a str> {
         .iter()
         .copied()
         .filter(|pat| code.contains(pat))
+        .collect()
+}
+
+fn find_forbidden_idents<'a>(code: &str, idents: &[&'a str]) -> Vec<&'a str> {
+    idents
+        .iter()
+        .copied()
+        .filter(|ident| contains_ident(code, ident))
         .collect()
 }
 
@@ -376,6 +446,614 @@ fn contains_ident(text: &str, ident: &str) -> bool {
     false
 }
 
+// ---------------------------------------------------------------------------
+// WP05 boundary registry. Exact paths only: submodules are not exempt.
+// ---------------------------------------------------------------------------
+
+/// The single production module allowed to introduce network HTTP/TLS.
+const TRANSPORT_FILE: &str = "src/call/transport.rs";
+/// The single additional storage adapter allowed to issue SQL (1A, may not exist yet).
+const CALL_SQL_FILE: &str = "src/sqlite/call.rs";
+/// Storage adapters allowed to touch rusqlite.
+const SQL_ADAPTERS: [&str; 4] = [
+    "src/sqlite.rs",
+    "src/log_sql.rs",
+    "src/backup.rs",
+    CALL_SQL_FILE,
+];
+/// Call core files that must reach storage only through `CallPort`.
+const CALL_CORE_FILES: [&str; 7] = [
+    "src/call.rs",
+    "src/call/host.rs",
+    "src/call/provider.rs",
+    "src/call/provider/json.rs",
+    "src/call/provider/tools.rs",
+    "src/call/recovery.rs",
+    TRANSPORT_FILE,
+];
+
+/// Forbidden in every production file, the transport included.
+const ALL_FILES_FORBIDDEN: &[&str] = &["std::process::Command", "http://", "https://"];
+/// Network/TLS tokens permitted only in `TRANSPORT_FILE`.
+const NETWORK_TOKENS: &[&str] = &[
+    "ureq",
+    "rustls",
+    "webpki",
+    "std::net",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "UnixStream",
+    "UnixListener",
+    "SocketAddr",
+    "http::",
+    "httparse",
+    "reqwest",
+    "hyper",
+    "tokio",
+    "native_tls",
+    "openssl",
+    "aws_lc",
+    "tonic",
+    "axum",
+    "isahc",
+];
+/// Even the transport may not use another HTTP/TLS stack, a model SDK, or
+/// disable certificate verification.
+const TRANSPORT_FORBIDDEN: &[&str] = &[
+    "reqwest",
+    "hyper",
+    "tokio",
+    "native_tls",
+    "openssl",
+    "aws_lc",
+    "tonic",
+    "axum",
+    "isahc",
+    "openai::",
+    "anthropic::",
+    "genai::",
+    "ollama::",
+    "dangerous",
+    "danger::",
+    "disable_verification",
+];
+
+/// Returns `path: hits` for every network/process violation in `files`.
+fn network_violations(files: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (rel, text) in files {
+        let code = strip_comments_and_strings(text);
+        let mut hits = find_forbidden(&code, ALL_FILES_FORBIDDEN);
+        if rel == TRANSPORT_FILE {
+            hits.extend(find_forbidden(&code, TRANSPORT_FORBIDDEN));
+        } else {
+            hits.extend(find_forbidden(&code, NETWORK_TOKENS));
+        }
+        if !hits.is_empty() {
+            out.push(format!("{rel}: {hits:?}"));
+        }
+    }
+    out
+}
+
+/// Returns `path: hits` for every SQL access outside the storage adapters, and for
+/// `src/sqlite/call.rs` opening its own connection instead of the store's writer.
+fn sql_violations(files: &[(String, String)]) -> Vec<String> {
+    const FORBIDDEN: &[&str] = &[
+        "rusqlite",
+        "Connection::open",
+        "execute_batch",
+        "pragma_update",
+    ];
+    const OWN_CONNECTION: &[&str] = &["Connection::open", "open_with_flags"];
+    let mut out = Vec::new();
+    for (rel, text) in files {
+        let code = strip_comments_and_strings(text);
+        if rel == CALL_SQL_FILE {
+            let hits = find_forbidden(&code, OWN_CONNECTION);
+            if !hits.is_empty() {
+                out.push(format!("{rel}: own connection {hits:?}"));
+            }
+        }
+        if SQL_ADAPTERS.contains(&rel.as_str()) {
+            continue;
+        }
+        let hits = find_forbidden(&code, FORBIDDEN);
+        if !hits.is_empty() {
+            out.push(format!("{rel}: {hits:?}"));
+        }
+    }
+    out
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_str = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => in_str = !in_str,
+            '#' if !in_str => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Parses a single-line TOML inline table `{ k = v, ... }` into raw `(key, value)` pairs.
+fn parse_inline_table(rhs: &str) -> Result<Vec<(String, String)>, String> {
+    let inner = rhs
+        .trim()
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or_else(|| format!("expected single-line inline table, found {rhs:?}"))?;
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut start = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '"' => in_str = !in_str,
+            '[' if !in_str => depth += 1,
+            ']' if !in_str => depth = depth.saturating_sub(1),
+            ',' if !in_str && depth == 0 => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    let mut out = Vec::new();
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (k, v) = part
+            .split_once('=')
+            .ok_or_else(|| format!("malformed inline table item {part:?}"))?;
+        out.push((k.trim().to_owned(), v.trim().to_owned()));
+    }
+    Ok(out)
+}
+
+fn toml_string(v: &str) -> Option<String> {
+    v.strip_prefix('"')?.strip_suffix('"').map(str::to_owned)
+}
+
+fn toml_string_array(v: &str) -> Option<Vec<String>> {
+    let inner = v.strip_prefix('[')?.strip_suffix(']')?;
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(toml_string)
+        .collect()
+}
+
+/// Validates one dependency spec: plain `version` with the given `major.minor`,
+/// `default-features = false`, features sorted-unique, `required` ⊆ features ⊆ `allowed`,
+/// and no other keys (no git/path/registry/package/optional).
+fn check_dep_spec(
+    name: &str,
+    rhs: &str,
+    minor: &str,
+    required: &[&str],
+    allowed: &[&str],
+) -> Result<(), String> {
+    let items = parse_inline_table(rhs).map_err(|e| format!("{name}: {e}"))?;
+    let mut version = None;
+    let mut default_features = None;
+    let mut features = None;
+    for (k, v) in items {
+        let slot = match k.as_str() {
+            "version" => &mut version,
+            "default-features" => &mut default_features,
+            "features" => &mut features,
+            other => return Err(format!("{name}: unexpected key {other:?}")),
+        };
+        if slot.replace(v).is_some() {
+            return Err(format!("{name}: duplicate key {k:?}"));
+        }
+    }
+    let version = version
+        .as_deref()
+        .and_then(toml_string)
+        .ok_or_else(|| format!("{name}: missing plain version"))?;
+    if version != minor && !version.starts_with(&format!("{minor}.")) {
+        return Err(format!("{name}: version {version:?} is not {minor}"));
+    }
+    if default_features.as_deref() != Some("false") {
+        return Err(format!("{name}: default features must be disabled"));
+    }
+    let mut feats = features
+        .as_deref()
+        .and_then(toml_string_array)
+        .ok_or_else(|| format!("{name}: missing features array"))?;
+    let n = feats.len();
+    feats.sort();
+    feats.dedup();
+    if feats.len() != n {
+        return Err(format!("{name}: duplicate features"));
+    }
+    for f in &feats {
+        if !allowed.contains(&f.as_str()) {
+            return Err(format!("{name}: feature {f:?} not allowed"));
+        }
+    }
+    for r in required {
+        if !feats.iter().any(|f| f == r) {
+            return Err(format!("{name}: required feature {r:?} missing"));
+        }
+    }
+    Ok(())
+}
+
+/// Manifest boundary: exactly one `ureq` line under `[dependencies]` with the frozen
+/// spec (`3.6`, `default-features = false`, `features = ["rustls"]`); the rest of the
+/// manifest (comments and every other section included) must not mention ureq, any
+/// direct rustls/webpki/crypto-provider dependency, or a forbidden network/model crate.
+fn audit_cargo_manifest(toml: &str) -> Result<(), String> {
+    const FORBIDDEN: &[&str] = &[
+        // WP04 list, kept verbatim.
+        "openai",
+        "anthropic",
+        "gemini",
+        "genai",
+        "ollama",
+        "llama",
+        "candle",
+        "ort",
+        "reqwest",
+        "hyper",
+        "ureq",
+        "tokio",
+        // WP05: TLS comes only through ureq's `rustls` feature; no direct TLS or
+        // crypto-provider dependency, other HTTP/TLS stacks or model SDKs.
+        "rustls",
+        "webpki",
+        "native-tls",
+        "openssl",
+        "aws-lc",
+        "aws_lc",
+        // `ring` as a quoted value (`package = "ring"`, `features = ["ring"]`); a bare
+        // `ring = …` key is rejected separately to avoid matching words like "string".
+        "\"ring\"",
+        "isahc",
+        "attohttpc",
+        "surf",
+        "curl",
+        "tonic",
+        "axum",
+        "deepseek",
+        "opencode",
+        "mistral",
+        "cohere",
+        "langchain",
+    ];
+    let mut section = String::new();
+    let mut residual = String::new();
+    let mut ureq = 0usize;
+    for line in toml.lines() {
+        let t = strip_toml_comment(line).trim();
+        if t.starts_with('[') {
+            section = t.trim_matches(['[', ']']).trim().to_owned();
+            if section.contains("dependencies")
+                && section
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|k| k.trim_matches('"').eq_ignore_ascii_case("ring"))
+            {
+                return Err(format!(
+                    "direct crypto-provider dependency table [{section}]"
+                ));
+            }
+        } else if let Some((name, rhs)) = t.split_once('=') {
+            let name = name.trim().trim_matches('"');
+            if section.contains("dependencies") && name.eq_ignore_ascii_case("ring") {
+                return Err(format!(
+                    "direct crypto-provider dependency ring in [{section}]"
+                ));
+            }
+            if section == "dependencies" && name == "ureq" {
+                check_dep_spec("ureq", rhs, "3.6", &["rustls"], &["rustls"])?;
+                ureq += 1;
+                continue;
+            }
+        }
+        residual.push_str(line);
+        residual.push('\n');
+    }
+    if ureq != 1 {
+        return Err(format!(
+            "ureq must be declared exactly once under [dependencies], found {ureq}"
+        ));
+    }
+    let lower = residual.to_lowercase();
+    let hits = find_forbidden(&lower, FORBIDDEN);
+    if !hits.is_empty() {
+        return Err(format!(
+            "forbidden dependency mention {hits:?} outside the frozen specs"
+        ));
+    }
+    Ok(())
+}
+
+/// Lockfile boundary: the resolved graph has one ureq 3.6.x and one rustls 0.23.x, no
+/// other HTTP/TLS stack, native/platform trust store or model SDK, and every TLS-stack
+/// or crypto-provider crate is reached only through the frozen edges below (root →
+/// ureq → rustls → provider), so nothing else in the crate graph links TLS directly.
+fn audit_cargo_lock(lock: &str) -> Result<(), String> {
+    /// (crate, the only packages allowed to depend on it).
+    const TLS_EDGES: &[(&str, &[&str])] = &[
+        ("ureq", &["secretary-rust-core"]),
+        ("rustls", &["ureq"]),
+        ("webpki-roots", &["ureq"]),
+        ("rustls-webpki", &["rustls"]),
+        ("aws-lc-rs", &["rustls", "rustls-webpki"]),
+        ("aws-lc-sys", &["aws-lc-rs"]),
+        ("ring", &["rustls", "rustls-webpki"]),
+    ];
+    const FORBIDDEN_EXACT: &[&str] = &[
+        "tokio",
+        "hyper",
+        "hyper-util",
+        "hyper-rustls",
+        "reqwest",
+        "h2",
+        "native-tls",
+        "openssl",
+        "openssl-sys",
+        "curl",
+        "curl-sys",
+        "isahc",
+        "surf",
+        "attohttpc",
+        "rustls-native-certs",
+        "rustls-platform-verifier",
+        "tonic",
+        "axum",
+        "ort",
+        "candle-core",
+    ];
+    const FORBIDDEN_PART: &[&str] = &[
+        "openai",
+        "anthropic",
+        "gemini",
+        "genai",
+        "ollama",
+        "llama",
+        "deepseek",
+        "opencode",
+        "langchain",
+    ];
+    // (name, version, dependency names). Dependency entries may carry a version or
+    // source suffix (`"windows-sys 0.52.0"`); only the name is kept.
+    let mut pkgs: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut in_deps = false;
+    for line in lock.lines() {
+        let t = line.trim();
+        if in_deps {
+            if t == "]" {
+                in_deps = false;
+            } else if let Some(last) = pkgs.last_mut() {
+                let dep = t.trim_end_matches(',').trim_matches('"');
+                let dep = dep.split_whitespace().next().unwrap_or("");
+                last.2.push(dep.to_owned());
+            }
+        } else if t == "[[package]]" {
+            pkgs.push((String::new(), String::new(), Vec::new()));
+        } else if let Some(last) = pkgs.last_mut() {
+            if let Some(v) = t.strip_prefix("name = ") {
+                last.0 = v.trim_matches('"').to_owned();
+            } else if let Some(v) = t.strip_prefix("version = ") {
+                last.1 = v.trim_matches('"').to_owned();
+            } else if t == "dependencies = [" {
+                in_deps = true;
+            }
+        }
+    }
+    if !pkgs.iter().any(|(n, _, _)| n == "secretary-rust-core") {
+        return Err("lockfile scan found no root package".to_owned());
+    }
+    for (n, v, _) in &pkgs {
+        if FORBIDDEN_EXACT.contains(&n.as_str()) || FORBIDDEN_PART.iter().any(|p| n.contains(p)) {
+            return Err(format!("forbidden package {n} {v} in Cargo.lock"));
+        }
+    }
+    for (parent, _, deps) in &pkgs {
+        for dep in deps {
+            if let Some((_, allowed)) = TLS_EDGES.iter().find(|(c, _)| c == dep)
+                && !allowed.contains(&parent.as_str())
+            {
+                return Err(format!(
+                    "{parent} depends on TLS-stack crate {dep}; only {allowed:?} may"
+                ));
+            }
+        }
+    }
+    for (crate_name, prefix) in [("ureq", "3.6."), ("rustls", "0.23.")] {
+        let versions: Vec<&str> = pkgs
+            .iter()
+            .filter(|(n, _, _)| n == crate_name)
+            .map(|(_, v, _)| v.as_str())
+            .collect();
+        if versions.len() != 1 || !versions[0].starts_with(prefix) {
+            return Err(format!(
+                "Cargo.lock must resolve exactly one {crate_name} {prefix}x, found {versions:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Derive idents attached to the item starting at `header` (attributes between the
+/// previous item end and the header, `cfg_attr(…, derive(…))` included).
+fn derives_before(code: &str, header: &str) -> Option<Vec<String>> {
+    let idx = code.find(header)?;
+    let prefix = &code[..idx];
+    let start = prefix.rfind(['}', ';']).map_or(0, |i| i + 1);
+    let mut rest = &prefix[start..];
+    let mut out = Vec::new();
+    while let Some(p) = rest.find("derive(") {
+        let after = &rest[p + "derive(".len()..];
+        let close = after.find(')')?;
+        for d in after[..close].split(',') {
+            let d = d.trim();
+            if !d.is_empty() {
+                out.push(d.rsplit("::").next().unwrap_or(d).trim().to_owned());
+            }
+        }
+        rest = &after[close..];
+    }
+    Some(out)
+}
+
+/// Finds `impl <Trait> for <Type>` anywhere in `files` where Type (last path segment)
+/// is in `types` and the impl header names a banned trait.
+fn banned_trait_impls(files: &[(String, String)], banned: &[(&str, &[&str])]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (rel, text) in files {
+        let code = strip_comments_and_strings(text);
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while let Some(pos) = code[i..].find("impl") {
+            let abs = i + pos;
+            i = abs + 4;
+            let left_ok =
+                abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+            let right_ok = code[abs + 4..].starts_with(|c: char| c.is_whitespace() || c == '<');
+            if !left_ok || !right_ok {
+                continue;
+            }
+            let Some(open) = code[abs..].find(['{', ';']) else {
+                continue;
+            };
+            let header = normalize_sig(&code[abs..abs + open]);
+            let Some((traits, target)) = header.rsplit_once(" for ") else {
+                continue;
+            };
+            let target = target.split(['<', ' ']).next().unwrap_or("");
+            let target = target.rsplit("::").next().unwrap_or(target);
+            for (ty, traits_banned) in banned {
+                if target == *ty
+                    && let Some(t) = traits_banned.iter().find(|t| contains_ident(traits, t))
+                {
+                    out.push(format!("{rel}: impl {t} for {ty}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Requires a strictly private `mod <name>;` / `mod <name> {` declaration.
+fn check_private_mod(code: &str, name: &str) -> Result<(), String> {
+    let pat = format!("mod {name}");
+    let bytes = code.as_bytes();
+    let mut found = false;
+    let mut start = 0;
+    while let Some(pos) = code[start..].find(&pat) {
+        let abs = start + pos;
+        start = abs + 1;
+        let end = abs + pat.len();
+        let left_ok =
+            abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let next = code[end..].trim_start().chars().next();
+        let right_ok = !code[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && matches!(next, Some(';' | '{'));
+        if !left_ok || !right_ok {
+            continue;
+        }
+        found = true;
+        let before = code[..abs].trim_end();
+        if before.ends_with("pub") || before.ends_with(')') {
+            return Err(format!("mod {name} must stay private"));
+        }
+    }
+    if found {
+        Ok(())
+    } else {
+        Err(format!("missing private mod {name}"))
+    }
+}
+
+/// The only production `Endpoint` variant is `OpenCode`; any other variant must be
+/// gated by exactly `#[cfg(test)]` (the loopback controlled peer).
+fn check_endpoint_variants(code: &str) -> Result<(), String> {
+    let body = extract_braced_block(code, "pub enum Endpoint")
+        .ok_or_else(|| "missing pub enum Endpoint".to_owned())?;
+    let mut production = Vec::new();
+    for item in body.split(',') {
+        let mut s = item.trim();
+        let mut attrs = Vec::new();
+        while s.starts_with("#[") {
+            let end = s
+                .find(']')
+                .ok_or_else(|| format!("unclosed attr in {s:?}"))?;
+            attrs.push(normalize_sig(&s[..=end]));
+            s = s[end + 1..].trim();
+        }
+        if s.is_empty() {
+            continue;
+        }
+        if attrs.iter().any(|a| a == "#[cfg(test)]") {
+            continue;
+        }
+        production.push(normalize_sig(s));
+    }
+    if production != ["OpenCode"] {
+        return Err(format!(
+            "production Endpoint variants must be exactly [\"OpenCode\"], found {production:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// WP05 Call boundary over `src/call.rs` plus all production files (for trait impls).
+fn audit_call_boundary(call_raw: &str, files: &[(String, String)]) -> Result<(), String> {
+    const PERMIT_BANNED: &[&str] = &["Clone", "Copy", "Serialize", "Deserialize", "Debug"];
+    const MOVE_ONLY_BANNED: &[&str] = &["Clone", "Copy", "Serialize", "Deserialize"];
+    let code = strip_comments_and_strings(call_raw);
+    check_private_struct_fields(
+        &code,
+        "pub struct SendPermit",
+        &["dispatch", "credential", "active"],
+    )
+    .map_err(|e| format!("SendPermit: {e}"))?;
+    check_private_struct_fields(
+        &code,
+        "pub struct Transmission",
+        &["slot", "attempt_id", "raw", "outcome", "facts"],
+    )
+    .map_err(|e| format!("Transmission: {e}"))?;
+    for (header, banned) in [
+        ("pub struct SendPermit", PERMIT_BANNED),
+        ("pub(crate) struct Dispatch", MOVE_ONLY_BANNED),
+        ("pub struct Transmission", MOVE_ONLY_BANNED),
+    ] {
+        let derives = derives_before(&code, header).ok_or_else(|| format!("missing {header:?}"))?;
+        if let Some(d) = derives.iter().find(|d| banned.contains(&d.as_str())) {
+            return Err(format!("{header} must not derive {d}"));
+        }
+    }
+    let impls = banned_trait_impls(
+        files,
+        &[
+            ("SendPermit", PERMIT_BANNED),
+            ("Dispatch", MOVE_ONLY_BANNED),
+            ("Transmission", MOVE_ONLY_BANNED),
+        ],
+    );
+    if !impls.is_empty() {
+        return Err(format!("banned trait impls {impls:?}"));
+    }
+    check_private_mod(&code, "transport")?;
+    check_private_mod(&code, "host")?;
+    check_endpoint_variants(&code)?;
+    Ok(())
+}
+
 #[test]
 fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
     const V: &str = "t01_04_tx_cut_d04_build_ports_none_c_normal_wp04";
@@ -515,6 +1193,9 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         "files",
         "Local",
         "rusqlite",
+        "CallPort",
+        "transport",
+        "host",
     ];
     let forbidden_mods = [
         "sqlite",
@@ -523,6 +1204,8 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         "application",
         "marker",
         "backup",
+        "transport",
+        "host",
     ];
     for (rel, text) in prod_rs_files() {
         let code = strip_comments_and_strings(&text);
@@ -723,21 +1406,223 @@ fn t01_04_tx_cut_d04_build_ports_none_c_normal_wp04() {
         ),
         "{V}: paging::valid_member must re-validate member correlation via CorrelationId::new"
     );
+
+    // 6. WP05 Call boundary: SendPermit is move-only and unserializable (single
+    //    handover, credential never in evidence), Dispatch cannot be duplicated into a
+    //    second permit, Transmission cannot be forged by deserialization or cloned,
+    //    transport/host stay private, and the only production target is OpenCode.
+    const LEGAL_CALL_SAMPLE: &str = r#"
+mod host;
+pub mod provider;
+mod transport;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Endpoint {
+    OpenCode,
+    #[cfg(test)]
+    Loopback(u16),
+}
+
+/// Move-only.
+pub struct SendPermit {
+    dispatch: Dispatch,
+    credential: String,
+    active: Box<dyn Fn() -> bool + Send>,
+}
+
+impl SendPermit {
+    pub fn attempt_id(&self) -> &str {
+        &self.dispatch.attempt_id
+    }
+}
+
+pub struct Transmission {
+    slot: CallSlot,
+    attempt_id: String,
+    raw: Vec<u8>,
+    outcome: Outcome,
+    facts: Option<TransferFacts>,
+}
+
+pub(crate) struct Dispatch {
+    pub slot: CallSlot,
+    pub attempt_id: String,
+}
+"#;
+    let audit = |call: &str, extra: &[(&str, &str)]| {
+        let mut files = vec![("src/call.rs".to_owned(), call.to_owned())];
+        files.extend(
+            extra
+                .iter()
+                .map(|(r, t)| ((*r).to_owned(), (*t).to_owned())),
+        );
+        audit_call_boundary(call, &files)
+    };
+    audit(LEGAL_CALL_SAMPLE, &[])
+        .unwrap_or_else(|e| panic!("{V}: positive Call boundary control must pass: {e}"));
+    let in_call_negatives = [
+        (
+            "derive_clone_permit",
+            LEGAL_CALL_SAMPLE.replace(
+                "pub struct SendPermit",
+                "#[derive(Clone)]\npub struct SendPermit",
+            ),
+        ),
+        (
+            "cfg_attr_debug_permit",
+            LEGAL_CALL_SAMPLE.replace(
+                "pub struct SendPermit",
+                "#[cfg_attr(test, derive(Debug))]\npub struct SendPermit",
+            ),
+        ),
+        (
+            "pub_credential",
+            LEGAL_CALL_SAMPLE.replace("    credential: String,", "    pub credential: String,"),
+        ),
+        (
+            "pub_crate_dispatch_field",
+            LEGAL_CALL_SAMPLE.replace(
+                "    dispatch: Dispatch,",
+                "    pub(crate) dispatch: Dispatch,",
+            ),
+        ),
+        (
+            "derive_clone_dispatch",
+            LEGAL_CALL_SAMPLE.replace(
+                "pub(crate) struct Dispatch",
+                "#[derive(Clone)]\npub(crate) struct Dispatch",
+            ),
+        ),
+        (
+            "derive_deserialize_transmission",
+            LEGAL_CALL_SAMPLE.replace(
+                "pub struct Transmission",
+                "#[derive(serde::Deserialize)]\npub struct Transmission",
+            ),
+        ),
+        (
+            "pub_facts",
+            LEGAL_CALL_SAMPLE.replace(
+                "    facts: Option<TransferFacts>,",
+                "    pub facts: Option<TransferFacts>,",
+            ),
+        ),
+        (
+            "pub_mod_transport",
+            LEGAL_CALL_SAMPLE.replace("\nmod transport;", "\npub mod transport;"),
+        ),
+        (
+            "pub_crate_mod_host",
+            LEGAL_CALL_SAMPLE.replace("\nmod host;", "\npub(crate) mod host;"),
+        ),
+        (
+            "loopback_in_production",
+            LEGAL_CALL_SAMPLE.replace("    #[cfg(test)]\n    Loopback(u16),", "    Loopback(u16),"),
+        ),
+        (
+            "loopback_wider_cfg",
+            LEGAL_CALL_SAMPLE.replace("#[cfg(test)]", "#[cfg(any(test, feature = \"loop\"))]"),
+        ),
+        (
+            "extra_production_endpoint",
+            LEGAL_CALL_SAMPLE.replace("    OpenCode,", "    OpenCode,\n    Custom(String),"),
+        ),
+    ];
+    for (case, sample) in &in_call_negatives {
+        assert_ne!(
+            sample.as_str(),
+            LEGAL_CALL_SAMPLE,
+            "{V}: negative {case} must mutate the sample"
+        );
+        assert!(
+            audit(sample.as_str(), &[]).is_err(),
+            "{V}: Call boundary negative control {case} must be rejected"
+        );
+    }
+    let cross_file_negatives = [
+        (
+            "impl_clone_permit_elsewhere",
+            "src/call/host.rs",
+            "impl Clone for crate::call::SendPermit { fn clone(&self) -> Self { todo!() } }",
+        ),
+        (
+            "impl_deserialize_transmission_elsewhere",
+            "src/queue.rs",
+            "impl<'de> serde::Deserialize<'de> for Transmission { }",
+        ),
+        (
+            "impl_serialize_dispatch_elsewhere",
+            "src/call/transport.rs",
+            "impl serde::Serialize for super::Dispatch { }",
+        ),
+    ];
+    for (case, rel, text) in cross_file_negatives {
+        assert!(
+            audit(LEGAL_CALL_SAMPLE, &[(rel, text)]).is_err(),
+            "{V}: Call boundary negative control {case} must be rejected"
+        );
+    }
+    audit_call_boundary(&read_src("src/call.rs"), &prod_rs_files())
+        .unwrap_or_else(|e| panic!("{V}: src/call.rs violated the Call boundary: {e}"));
 }
 
 #[test]
 fn t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04() {
     const V: &str = "t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04";
-    let forbidden = [
+    // Keep substring checks for SQL/FFI prefixes (so e.g. `sqlite3_open` is caught);
+    // apply exact identifier boundaries solely to `Connection` to avoid false positives
+    // on transport error variants such as `ConnectionFailed`.
+    let forbidden_substr = [
         "rusqlite",
         "crate::sqlite",
         "Transaction",
-        "Connection",
         "OpenFlags",
         "sqlite3",
         "PRAGMA",
     ];
-    assert_scanner_catches("use rusqlite::Connection;", &forbidden, V);
+    let forbidden_idents = ["Connection"];
+    let scan_sql = |code: &str| {
+        let mut hits = find_forbidden(code, &forbidden_substr);
+        hits.extend(find_forbidden_idents(code, &forbidden_idents));
+        hits
+    };
+    let check_sql_clean = |rel: &str| {
+        let raw = read_src(rel);
+        let code = strip_comments_and_strings(&raw);
+        let hits = scan_sql(&code);
+        assert!(
+            hits.is_empty(),
+            "{V}: forbidden SQL reference {hits:?} found in {rel}"
+        );
+    };
+    // Positive controls: transport error variants sharing the `Connection` prefix,
+    // comments, and string literals must pass.
+    for ok_sample in [
+        "ConnectionFailed | ConnectionRefused | ConnectionAborted | ConnectionReset",
+        "// use rusqlite::Connection;",
+        "let msg = \"sqlite3_open\";",
+    ] {
+        let stripped = strip_comments_and_strings(ok_sample);
+        assert!(
+            scan_sql(&stripped).is_empty(),
+            "{V}: SQL boundary scan must allow {ok_sample:?}"
+        );
+    }
+    // Negative controls: real SQL identifiers and `sqlite3_*` FFI calls must be rejected.
+    for bad_sample in [
+        "use rusqlite::Connection;",
+        "use crate::sqlite::open;",
+        "let tx: Transaction;",
+        "let db: Connection;",
+        "extern \"C\" { fn sqlite3_open(p: *const u8); }",
+        "sqlite3_exec(db, sql);",
+    ] {
+        let stripped = strip_comments_and_strings(bad_sample);
+        assert!(
+            !scan_sql(&stripped).is_empty(),
+            "{V}: SQL boundary scan must reject {bad_sample:?}"
+        );
+    }
     for rel in [
         "src/domain.rs",
         "src/log.rs",
@@ -746,7 +1631,12 @@ fn t01_04_tx_cut_d04_build_domain_sql_none_c_normal_wp04() {
         "src/log/sync.rs",
         "src/log/wal.rs",
     ] {
-        check_file_clean(rel, &forbidden, V);
+        check_sql_clean(rel);
+    }
+    // WP05: the Call core (including recovery and provider submodules) decides through
+    // CallPort only; the transport thread holds no SQL or write connection.
+    for rel in CALL_CORE_FILES {
+        check_sql_clean(rel);
     }
     // Also verify no raw SQL keywords in string literals inside src/domain.rs.
     let domain_raw = read_src("src/domain.rs").to_uppercase();
@@ -794,43 +1684,352 @@ fn t01_04_tx_cut_d04_build_domain_client_none_c_normal_wp04() {
 #[test]
 fn t01_04_tx_cut_d04_build_model_dependency_none_c_normal_wp04() {
     const V: &str = "t01_04_tx_cut_d04_build_model_dependency_none_c_normal_wp04";
-    let cargo = read_src("Cargo.toml").to_lowercase();
-    let forbidden_deps = [
-        "openai",
-        "anthropic",
-        "gemini",
-        "genai",
-        "ollama",
-        "llama",
-        "candle",
-        "ort",
-        "reqwest",
-        "hyper",
-        "ureq",
-        "tokio",
+
+    // 1. Manifest: the WP04 ban list still applies to the whole Cargo.toml, except the
+    //    single frozen transport line, which is validated field by field.
+    const UREQ: &str =
+        r#"ureq = { version = "3.6", default-features = false, features = ["rustls"] }"#;
+    let legal_manifest = format!(
+        "[package]\nname = \"secretary-rust-core\"\nedition = \"2024\"\n\n[dependencies]\nhmac = \"0.12\"\nserde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = {{ version = \"1\", features = [\"raw_value\"] }}\n{UREQ}\n\n[dev-dependencies]\ntempfile = \"3\"\n"
+    );
+    audit_cargo_manifest(&legal_manifest)
+        .unwrap_or_else(|e| panic!("{V}: positive manifest control must pass: {e}"));
+    let line = |base: &str, from: &str, to: &str| {
+        let mutated = base.replace(from, to);
+        assert_ne!(mutated, base, "{V}: manifest mutation {from:?} must apply");
+        legal_manifest.replace(base, &mutated)
+    };
+    let add = |anchor: &str, extra: &str| {
+        let mutated = legal_manifest.replace(anchor, &format!("{anchor}\n{extra}"));
+        assert_ne!(
+            mutated, legal_manifest,
+            "{V}: manifest anchor {anchor:?} must exist"
+        );
+        mutated
+    };
+    let manifest_negatives = [
+        (
+            "ureq_default_features_on",
+            line(UREQ, "default-features = false", "default-features = true"),
+        ),
+        (
+            "ureq_default_features_omitted",
+            line(UREQ, "default-features = false, ", ""),
+        ),
+        (
+            "ureq_native_tls",
+            line(UREQ, "\"rustls\"", "\"native-tls\""),
+        ),
+        (
+            "ureq_extra_native_tls",
+            line(UREQ, "\"rustls\"]", "\"rustls\", \"native-tls\"]"),
+        ),
+        (
+            "ureq_extra_platform_verifier",
+            line(UREQ, "\"rustls\"]", "\"rustls\", \"platform-verifier\"]"),
+        ),
+        (
+            "ureq_extra_native_roots",
+            line(UREQ, "\"rustls\"]", "\"rustls\", \"native-roots\"]"),
+        ),
+        (
+            "ureq_extra_json",
+            line(UREQ, "\"rustls\"]", "\"rustls\", \"json\"]"),
+        ),
+        (
+            "ureq_no_provider_swap",
+            line(UREQ, "\"rustls\"", "\"rustls-no-provider\""),
+        ),
+        (
+            "ureq_duplicate_feature",
+            line(UREQ, "\"rustls\"]", "\"rustls\", \"rustls\"]"),
+        ),
+        (
+            "ureq_no_features",
+            line(UREQ, ", features = [\"rustls\"]", ""),
+        ),
+        ("ureq_wrong_version", line(UREQ, "\"3.6\"", "\"2.12\"")),
+        (
+            "ureq_git_source",
+            line(
+                UREQ,
+                "version = \"3.6\"",
+                "git = \"https://example.invalid/u\", version = \"3.6\"",
+            ),
+        ),
+        (
+            "rustls_direct_dependency",
+            add(
+                "hmac = \"0.12\"",
+                "rustls = { version = \"0.23\", default-features = false, features = [\"ring\"] }",
+            ),
+        ),
+        (
+            "aws_lc_direct_dependency",
+            add("hmac = \"0.12\"", "aws-lc-rs = \"1\""),
+        ),
+        (
+            "ring_direct_dependency",
+            add("hmac = \"0.12\"", "ring = \"0.17\""),
+        ),
+        (
+            "ring_table_form",
+            add(
+                "tempfile = \"3\"",
+                "[dependencies.ring]\nversion = \"0.17\"",
+            ),
+        ),
+        (
+            "ring_renamed_dependency",
+            add(
+                "hmac = \"0.12\"",
+                "crypto = { package = \"ring\", version = \"0.17\" }",
+            ),
+        ),
+        (
+            "webpki_roots_direct_dependency",
+            add("hmac = \"0.12\"", "webpki-roots = \"1\""),
+        ),
+        ("ureq_in_dev_dependencies", add("tempfile = \"3\"", UREQ)),
+        (
+            "ureq_in_target_section",
+            add(
+                "tempfile = \"3\"",
+                "[target.'cfg(unix)'.dependencies]\nureq = \"3.6\"",
+            ),
+        ),
+        (
+            "ureq_renamed",
+            add(
+                "hmac = \"0.12\"",
+                "client = { package = \"ureq\", version = \"3.6\" }",
+            ),
+        ),
+        (
+            "reqwest_added",
+            add("hmac = \"0.12\"", "reqwest = \"0.12\""),
+        ),
+        ("tokio_added", add("hmac = \"0.12\"", "tokio = \"1\"")),
+        (
+            "model_sdk_added",
+            add("hmac = \"0.12\"", "async-openai = \"0.28\""),
+        ),
+        (
+            "ureq_table_form",
+            legal_manifest.replace(UREQ, "[dependencies.ureq]\nversion = \"3.6\""),
+        ),
     ];
-    for dep in forbidden_deps {
+    for (case, sample) in &manifest_negatives {
         assert!(
-            !cargo.contains(dep),
-            "{V}: forbidden model/network dependency {dep:?} in Cargo.toml"
+            audit_cargo_manifest(sample).is_err(),
+            "{V}: manifest negative control {case} must be rejected"
         );
     }
-    let forbidden_code = [
-        "std::net",
-        "std::process::Command",
-        "TcpStream",
-        "http://",
-        "https://",
+    audit_cargo_manifest(&read_src("Cargo.toml"))
+        .unwrap_or_else(|e| panic!("{V}: Cargo.toml violated the dependency boundary: {e}"));
+
+    // 2. Lockfile: the TLS stack (rustls with its aws-lc-rs/ring providers and
+    //    webpki-roots) is reached only via root → ureq → rustls; no other HTTP/TLS
+    //    stack, native/platform trust store or model SDK. The legal sample mirrors the
+    //    edges of the frozen graph.
+    let legal_lock = concat!(
+        "version = 4\n\n",
+        "[[package]]\nname = \"aws-lc-rs\"\nversion = \"1.20.0\"\ndependencies = [\n \"aws-lc-sys\",\n \"zeroize\",\n]\n\n",
+        "[[package]]\nname = \"aws-lc-sys\"\nversion = \"0.48.0\"\ndependencies = [\n \"cc\",\n]\n\n",
+        "[[package]]\nname = \"ring\"\nversion = \"0.17.14\"\ndependencies = [\n \"cc\",\n \"windows-sys 0.52.0\",\n]\n\n",
+        "[[package]]\nname = \"rustls\"\nversion = \"0.23.49\"\ndependencies = [\n \"aws-lc-rs\",\n \"rustls-webpki\",\n]\n\n",
+        "[[package]]\nname = \"rustls-webpki\"\nversion = \"0.103.17\"\ndependencies = [\n \"aws-lc-rs\",\n \"ring\",\n]\n\n",
+        "[[package]]\nname = \"secretary-rust-core\"\nversion = \"0.1.0\"\ndependencies = [\n \"serde_json\",\n \"ureq\",\n]\n\n",
+        "[[package]]\nname = \"ureq\"\nversion = \"3.6.0\"\ndependencies = [\n \"rustls\",\n \"webpki-roots\",\n]\n\n",
+        "[[package]]\nname = \"webpki-roots\"\nversion = \"1.0.12\"\n",
+    );
+    audit_cargo_lock(legal_lock)
+        .unwrap_or_else(|e| panic!("{V}: positive lockfile control must pass: {e}"));
+    let pkg = |n: &str, v: &str, deps: &[&str]| {
+        let deps: String = deps.iter().map(|d| format!(" \"{d}\",\n")).collect();
+        format!(
+            "{legal_lock}\n[[package]]\nname = \"{n}\"\nversion = \"{v}\"\ndependencies = [\n{deps}]\n"
+        )
+    };
+    let root_deps = "dependencies = [\n \"serde_json\",\n \"ureq\",\n]";
+    let lock_negatives = [
+        ("tokio", pkg("tokio", "1.0.0", &[])),
+        ("hyper", pkg("hyper", "1.0.0", &[])),
+        ("openssl", pkg("openssl", "0.10.0", &[])),
+        ("native_certs", pkg("rustls-native-certs", "0.8.0", &[])),
+        (
+            "platform_verifier",
+            pkg("rustls-platform-verifier", "0.5.0", &[]),
+        ),
+        ("model_sdk", pkg("async-openai", "0.28.0", &[])),
+        ("second_ureq", pkg("ureq", "3.6.1", &[])),
+        (
+            "other_crate_pulls_rustls",
+            pkg("tls-helper", "0.1.0", &["rustls"]),
+        ),
+        (
+            "other_crate_pulls_aws_lc",
+            pkg("crypto-helper", "0.1.0", &["aws-lc-rs"]),
+        ),
+        (
+            "other_crate_pulls_ring",
+            pkg("crypto-helper", "0.1.0", &["ring"]),
+        ),
+        (
+            "other_crate_pulls_aws_lc_sys",
+            pkg("crypto-helper", "0.1.0", &["aws-lc-sys"]),
+        ),
+        (
+            "other_crate_pulls_webpki_roots",
+            pkg("roots-helper", "0.1.0", &["webpki-roots"]),
+        ),
+        (
+            "root_direct_rustls",
+            legal_lock.replace(
+                root_deps,
+                "dependencies = [\n \"rustls\",\n \"serde_json\",\n \"ureq\",\n]",
+            ),
+        ),
+        (
+            "root_direct_aws_lc",
+            legal_lock.replace(
+                root_deps,
+                "dependencies = [\n \"aws-lc-rs 1.20.0\",\n \"serde_json\",\n \"ureq\",\n]",
+            ),
+        ),
+        (
+            "ureq_major_2",
+            legal_lock.replace("\"3.6.0\"", "\"2.12.1\""),
+        ),
+        (
+            "rustls_0_22",
+            legal_lock.replace("\"0.23.49\"", "\"0.22.4\""),
+        ),
+        (
+            "no_root_package",
+            legal_lock.replace("\"secretary-rust-core\"", "\"other\""),
+        ),
     ];
-    assert_scanner_catches("use std::process::Command;", &forbidden_code, V);
-    for (rel, text) in prod_rs_files() {
-        let code = strip_comments_and_strings(&text);
-        let hits = find_forbidden(&code, &forbidden_code);
+    for (case, sample) in &lock_negatives {
+        assert_ne!(
+            sample.as_str(),
+            legal_lock,
+            "{V}: lock negative {case} must mutate"
+        );
         assert!(
-            hits.is_empty(),
-            "{V}: forbidden model/network/process call {hits:?} in {rel}"
+            audit_cargo_lock(sample).is_err(),
+            "{V}: lockfile negative control {case} must be rejected"
         );
     }
+    audit_cargo_lock(&read_src("Cargo.lock"))
+        .unwrap_or_else(|e| panic!("{V}: Cargo.lock violated the dependency boundary: {e}"));
+
+    // 3. Code: network only in the transport; process spawning and URL tokens nowhere.
+    assert_scanner_catches("use std::process::Command;", ALL_FILES_FORBIDDEN, V);
+    let files_of = |items: &[(&str, &str)]| {
+        items
+            .iter()
+            .map(|(r, t)| ((*r).to_owned(), (*t).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        network_violations(&files_of(&[(
+            TRANSPORT_FILE,
+            "use ureq::Agent; use rustls::ClientConfig; use std::net::SocketAddr; const U: &str = \"https://opencode.ai/inference/openai/v1\";"
+        )]))
+        .is_empty(),
+        "{V}: positive control: transport may use ureq/rustls/std::net and URL strings"
+    );
+    assert!(
+        network_violations(&files_of(&[(
+            "src/call/provider.rs",
+            "// the transport uses ureq\nlet s = \"rustls\"; let r = r#\"use ureq::Agent \"x\"\"#;"
+        )]))
+        .is_empty(),
+        "{V}: comments, strings and raw strings must not count as code"
+    );
+    let network_negatives = [
+        (
+            "provider_imports_ureq",
+            "src/call/provider.rs",
+            "use ureq::Agent;",
+        ),
+        (
+            "host_imports_rustls",
+            "src/call/host.rs",
+            "use rustls::ClientConfig;",
+        ),
+        (
+            "transport_submodule_not_exempt",
+            "src/call/transport/tls.rs",
+            "use rustls::ClientConfig;",
+        ),
+        (
+            "storage_adapter_socket",
+            "src/sqlite/call.rs",
+            "use std::net::TcpStream;",
+        ),
+        ("queue_http_types", "src/queue.rs", "use http::Request;"),
+        (
+            "hidden_after_quote_char",
+            "src/call/provider.rs",
+            "let q = '\"'; use ureq::Agent;",
+        ),
+        (
+            "transport_reqwest",
+            TRANSPORT_FILE,
+            "use reqwest::blocking::Client;",
+        ),
+        (
+            "transport_tokio",
+            TRANSPORT_FILE,
+            "use tokio::net::TcpStream;",
+        ),
+        (
+            "transport_model_sdk",
+            TRANSPORT_FILE,
+            "use async_openai::Client;",
+        ),
+        (
+            "transport_disables_tls_verify",
+            TRANSPORT_FILE,
+            "let c = config.dangerous().set_certificate_verifier(v);",
+        ),
+        (
+            "transport_ureq_no_verify",
+            TRANSPORT_FILE,
+            "let tls = TlsConfig::builder().disable_verification(true);",
+        ),
+        (
+            "transport_spawns_process",
+            TRANSPORT_FILE,
+            "std::process::Command::new(\"curl\");",
+        ),
+    ];
+    for (case, rel, text) in network_negatives {
+        assert!(
+            !network_violations(&files_of(&[(rel, text)])).is_empty(),
+            "{V}: network negative control {case} must be rejected"
+        );
+    }
+    let files = prod_rs_files();
+    for required in CALL_CORE_FILES {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: scanner must enumerate {required}"
+        );
+    }
+    for required in ["src/sqlite/call.rs", "src/sqlite/call/recovery.rs"] {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: scanner must enumerate {required}"
+        );
+    }
+    let violations = network_violations(&files);
+    assert!(
+        violations.is_empty(),
+        "{V}: forbidden model/network/process call {violations:?}"
+    );
 }
 
 /// Strips `//` line comments and nested `/* ... */` block comments while preserving
@@ -1287,8 +2486,9 @@ fn audit_backup_sql_boundary(raw: &str) -> Result<(), String> {
 #[test]
 fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
     const V: &str = "t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04";
-    // 1. Only the storage adapters (sqlite.rs, log_sql.rs, backup.rs) may touch rusqlite.
-    let allowed_sql_files = ["src/sqlite.rs", "src/log_sql.rs", "src/backup.rs"];
+    // 1. Only the storage adapters (sqlite.rs, log_sql.rs, backup.rs and, from WP05,
+    //    sqlite/call.rs) may touch rusqlite; sqlite/call.rs must reuse the store's
+    //    single writer connection instead of opening its own.
     let forbidden = [
         "rusqlite",
         "Connection::open",
@@ -1296,17 +2496,95 @@ fn t01_04_tx_cut_d04_build_cross_table_none_c_normal_wp04() {
         "pragma_update",
     ];
     assert_scanner_catches("rusqlite::Connection::open(p)", &forbidden, V);
-    for (rel, text) in prod_rs_files() {
-        if allowed_sql_files.contains(&rel.as_str()) {
-            continue;
-        }
-        let code = strip_comments_and_strings(&text);
-        let hits = find_forbidden(&code, &forbidden);
+    let files_of = |items: &[(&str, &str)]| {
+        items
+            .iter()
+            .map(|(r, t)| ((*r).to_owned(), (*t).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        sql_violations(&files_of(&[
+            ("src/sqlite.rs", "use rusqlite::Connection; db.execute_batch(s)?;"),
+            (
+                CALL_SQL_FILE,
+                "use rusqlite::{Transaction, TransactionBehavior}; let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;"
+            ),
+            ("src/call/host.rs", "// rusqlite is reached only through CallPort"),
+        ]))
+        .is_empty(),
+        "{V}: positive control: storage adapters may use rusqlite on the store connection"
+    );
+    let sql_negatives = [
+        (
+            "transport_rusqlite",
+            TRANSPORT_FILE,
+            "use rusqlite::Connection;",
+        ),
+        (
+            "host_opens_db",
+            "src/call/host.rs",
+            "let db = Connection::open(p)?;",
+        ),
+        (
+            "provider_pragma",
+            "src/call/provider.rs",
+            "db.pragma_update(None, \"x\", 1)?;",
+        ),
+        (
+            "sibling_not_exempt",
+            "src/sqlite/other.rs",
+            "use rusqlite::Connection;",
+        ),
+        (
+            "nested_not_exempt",
+            "src/sqlite/call/extra.rs",
+            "use rusqlite::Connection;",
+        ),
+        (
+            "call_sql_own_connection",
+            CALL_SQL_FILE,
+            "let db = rusqlite::Connection::open(p)?;",
+        ),
+        (
+            "call_sql_own_flags_connection",
+            CALL_SQL_FILE,
+            "let db = rusqlite::Connection::open_with_flags(p, f)?;",
+        ),
+    ];
+    for (case, rel, text) in sql_negatives {
         assert!(
-            hits.is_empty(),
-            "{V}: direct SQL/table access {hits:?} outside storage adapter in {rel}"
+            !sql_violations(&files_of(&[(rel, text)])).is_empty(),
+            "{V}: SQL negative control {case} must be rejected"
         );
     }
+    let files = prod_rs_files();
+    for adapter in SQL_ADAPTERS {
+        // 1A's sqlite/call.rs is optional until it lands; the WP04 adapters must exist
+        // so the allowlist never names a dead path.
+        if adapter != CALL_SQL_FILE {
+            assert!(
+                files.iter().any(|(rel, _)| rel == adapter),
+                "{V}: allowlisted storage adapter {adapter} missing from scan"
+            );
+        }
+    }
+    for required in CALL_CORE_FILES {
+        assert!(
+            files.iter().any(|(rel, _)| rel == required),
+            "{V}: SQL scanner must enumerate {required}"
+        );
+    }
+    assert!(
+        files
+            .iter()
+            .any(|(rel, _)| rel == "src/sqlite/call/recovery.rs"),
+        "{V}: SQL scanner must enumerate src/sqlite/call/recovery.rs"
+    );
+    let violations = sql_violations(&files);
+    assert!(
+        violations.is_empty(),
+        "{V}: direct SQL/table access outside storage adapter {violations:?}"
+    );
 
     // 2. Positive control + single-factor negative controls for backup.rs SQL boundary.
     const LEGAL_BACKUP_SAMPLE: &str = r#"

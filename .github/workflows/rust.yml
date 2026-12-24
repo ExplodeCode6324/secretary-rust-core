@@ -27,6 +27,11 @@ jobs:
           # A libtest filter matching zero tests also exits successfully.
           cargo test --locked --lib -- --list > "$RUNNER_TEMP/lib-tests"
           for file in tests/unit/tests_pressure.rs tests/unit/tests_lockloss.rs \
+                      tests/unit/tests_call.rs tests/unit/tests_call_wire.rs tests/unit/tests_call_stream.rs \
+                      tests/unit/tests_call_catalog.rs tests/unit/tests_call_live.rs \
+                      tests/unit/tests_call_backup.rs tests/unit/tests_call_budget.rs \
+                      tests/unit/tests_call_output.rs tests/unit/call_controlled/recovery.rs \
+                      tests/unit/call_controlled/system.rs \
                       tests/correlation.rs tests/pagination.rs tests/reader_health.rs; do
             test -s "$file" || { echo "Missing $file"; exit 1; }
           done
@@ -37,10 +42,22 @@ jobs:
               exit 1
             }
           done
-          grep -q '^tests_rotation::rotation_windows::.*: test$' "$RUNNER_TEMP/lib-tests" || {
-            echo "No tests registered for tests_rotation::rotation_windows (tests/unit/rotation_windows.rs)"
-            exit 1
-          }
+          for module in tests_rotation::rotation_windows tests_call::recover tests_call::recovery \
+                        tests_call::system tests_call_output::tests_lockloss; do
+            grep -q "^${module}::.*: test$" "$RUNNER_TEMP/lib-tests" || {
+              echo "No tests registered for $module"
+              exit 1
+            }
+          done
+          # List only. Both K1 entry points are manual. The loopback rehearsal runs in CI.
+          live=tests_call_live::t02_02_send_save_cut_a01_save_live_after_save_l_normal_wp05
+          offline=tests_call_live::t02_02_send_save_cut_a01_steps_9_to_13_offline_k1_copy_fixture_wp05
+          rehearsal=tests_call_live::t02_02_send_save_cut_a01_save_rehearsal_after_save_c_normal_wp05
+          grep -Fxq "$rehearsal: test" "$RUNNER_TEMP/lib-tests"
+          cargo test --locked --lib -- --ignored --list > "$RUNNER_TEMP/lib-ignored"
+          printf '%s: test\n' "$live" "$offline" | LC_ALL=C sort > "$RUNNER_TEMP/expected-ignored"
+          grep ': test$' "$RUNNER_TEMP/lib-ignored" | LC_ALL=C sort > "$RUNNER_TEMP/actual-ignored"
+          diff -u "$RUNNER_TEMP/expected-ignored" "$RUNNER_TEMP/actual-ignored"
           for file in tests/*.rs; do
             suite=$(basename "$file" .rs)
             cargo test --locked --test "$suite" -- --list > "$RUNNER_TEMP/$suite-tests"
